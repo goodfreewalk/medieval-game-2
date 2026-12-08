@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Битва замков — выбор игры</title>
+  <meta name="description" content="Битва замков: пошаговая стратегия и изометрическая RTS о Средневековье.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏰</text></svg>">
+  <link rel="stylesheet" href="portal.css">
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true"></div>
+
+  <header class="masthead">
+    <div class="crown" aria-hidden="true">
+      <svg viewBox="0 0 64 40" width="54" height="34" fill="none">
+        <path d="M6 34 3 12l12 8 8-16 10 14 10-14 8 16 12-8-3 22H6Z" fill="#d8b45d" stroke="#f1d793" stroke-width="2" stroke-linejoin="round"/>
+        <circle cx="32" cy="10" r="3" fill="#f1d793"/>
+        <circle cx="12" cy="15" r="2.4" fill="#f1d793"/>
+        <circle cx="52" cy="15" r="2.4" fill="#f1d793"/>
+      </svg>
+    </div>
+    <p class="eyebrow">Серия игр</p>
+    <h1>Битва замков</h1>
+    <p class="lead">Выберите, во что играть</p>
+  </header>
+
+  <main class="games">
+    <a class="card card-v1" href="/v1/">
+      <div class="art art-v1" aria-hidden="true">
+        <span class="art-emoji">🏰</span>
+        <span class="art-grid"></span>
+      </div>
+      <div class="card-body">
+        <div class="card-heading">
+          <h2>Битва замков</h2>
+          <span class="tag tag-live">Доступна</span>
+        </div>
+        <p class="card-text">Пошаговая стратегия за территории. Стройте замки, захватывайте земли и перехитрите соседей.</p>
+        <ul class="card-meta">
+          <li>2–4 игрока</li>
+          <li>Пошаговый режим</li>
+          <li>Классика серии</li>
+        </ul>
+        <span class="card-action">Играть <span aria-hidden="true">→</span></span>
+      </div>
+    </a>
+
+    <a class="card card-v2" href="/v2/">
+      <div class="art art-v2" aria-hidden="true">
+        <span class="art-emoji">⚔️</span>
+        <span class="art-grid"></span>
+      </div>
+      <div class="card-body">
+        <div class="card-heading">
+          <h2>Битва замков II</h2>
+          <span class="tag tag-dev">В разработке</span>
+        </div>
+        <p class="card-text">Изометрическая стратегия в реальном времени о Средневековье. Экономика, армии, осады и три эпохи.</p>
+        <ul class="card-meta">
+          <li>1v1 и 2v2</li>
+          <li>Три эпохи</li>
+          <li>ПК и мобильные</li>
+        </ul>
+        <span class="card-action">Открыть разработку <span aria-hidden="true">→</span></span>
+      </div>
+    </a>
+  </main>
+
+  <footer class="footer">
+    <p>Серия «Битва замков» • средневековые стратегии</p>
+    <p id="footerStatus">проверяем доступность серверов…</p>
+  </footer>
+
+  <script type="module" src="portal.js"></script>
+</body>
+</html>

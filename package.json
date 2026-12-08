@@ -1,0 +1,20 @@
+{
+  "name": "medieval-game-2",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Битва замков II — изометрическая RTS о Средневековье",
+  "scripts": {
+    "dev": "node tools/dev.mjs",
+    "start": "node server/index.js",
+    "check": "node tools/check.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:all": "npm run check && npm test"
+  },
+  "dependencies": {
+    "http-proxy": "^1.18.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

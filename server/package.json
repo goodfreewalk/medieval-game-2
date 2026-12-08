@@ -1,0 +1,15 @@
+{
+  "name": "medieval-game-2-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Сервер «Битвы замков II»",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^5.2.1",
+    "ws": "^8.21.3"
+  }
+}
