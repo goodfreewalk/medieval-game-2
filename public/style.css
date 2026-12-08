@@ -168,25 +168,54 @@ h1 {
 }
 
 @media (max-width: 720px) {
-  .hud-hint {
+  .hud-hint,
+  .hud-tile {
     display: none;
   }
 
-  h1 {
-    font-size: 16px;
+  .hud-top {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .brand {
+    min-width: 0;
+    gap: 8px;
   }
 
   .brand-mark {
-    font-size: 24px;
+    font-size: 22px;
+  }
+
+  h1 {
+    font-size: 14px;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+
+  #buildLine {
+    max-width: 46vw;
+    overflow: hidden;
+    font-size: 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .status {
-    padding: 6px 9px;
-    font-size: 11px;
+    max-width: 44vw;
+    padding: 5px 8px;
+    font-size: 10px;
   }
 
-  .hud-tile {
+  #netText {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hud-debug {
+    right: 10px;
     bottom: 10px;
-    left: 10px;
+    max-width: calc(100vw - 20px);
   }
 }

@@ -14,6 +14,7 @@ const map = createMap(64, 64, 20261208);
 const mapChecksum = checksumBytes(map.tiles);
 const camera = new Camera();
 camera.centerOn(16, 16);
+if (window.innerWidth < 720) camera.zoom = 0.8;
 
 const renderer = new WorldRenderer(map);
 const view = { width: 0, height: 0, dpr: 1 };
@@ -44,6 +45,10 @@ let frames = 0;
 let fpsTime = 0;
 let fps = 0;
 let serverBuild = "—";
+
+function isCompactHud() {
+  return window.innerWidth < 720;
+}
 
 function updateHud(dt) {
   frames += 1;
@@ -91,12 +96,19 @@ function frame(now) {
 connectNetwork({
   onStatus(status, text) {
     netDot.className = `dot ${status}`;
-    netText.textContent = text;
+    if (!isCompactHud()) {
+      netText.textContent = text;
+    } else {
+      netText.textContent =
+        status === "online" ? "онлайн" : status === "pending" ? "подключение…" : "нет связи";
+    }
   },
   onMessage(message) {
     if (message.type === "hello" && message.build) {
       serverBuild = `${message.build}`;
-      netText.textContent = `сервер онлайн • ${message.build}`;
+      netText.textContent = isCompactHud()
+        ? "онлайн"
+        : `сервер онлайн • ${message.build}`;
     }
   }
 });
