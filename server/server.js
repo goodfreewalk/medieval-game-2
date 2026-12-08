@@ -2,6 +2,7 @@
 // В M0 отдаёт статику, /health и приветствие по WebSocket.
 import express from "express";
 import { WebSocketServer } from "ws";
+import fs from "node:fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -13,6 +14,8 @@ const PORT = Number(process.env.PORT || 8092);
 const SAVES_DIR = process.env.SAVES_DIR
   ? path.resolve(process.env.SAVES_DIR)
   : path.join(__dirname, "..", "saves");
+
+fs.mkdirSync(SAVES_DIR, { recursive: true });
 
 const app = express();
 app.disable("x-powered-by");
