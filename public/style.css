@@ -151,8 +151,8 @@ h1 {
 }
 
 .hud-debug {
-  right: 14px;
-  bottom: 14px;
+  left: 14px;
+  bottom: 54px;
   min-width: 230px;
   padding: 10px 12px;
   border: 1px solid var(--line);
@@ -163,14 +163,42 @@ h1 {
   white-space: pre;
 }
 
+.hud-minimap {
+  right: 14px;
+  bottom: 14px;
+  width: 190px;
+  height: 190px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(8, 12, 8, 0.86);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+
 .hidden {
   display: none !important;
 }
 
+@media (max-width: 1100px) {
+  .hud-hint {
+    display: none;
+  }
+}
+
 @media (max-width: 720px) {
   .hud-hint,
-  .hud-tile {
+  .hud-tile,
+  .hud-debug {
     display: none;
+  }
+
+  .hud-minimap {
+    right: 10px;
+    bottom: 10px;
+    width: 132px;
+    height: 132px;
   }
 
   .hud-top {

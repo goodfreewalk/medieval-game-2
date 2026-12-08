@@ -20,11 +20,11 @@ export class Camera {
     this.clamp();
   }
 
-  clamp() {
-    const minX = -(MAP_H * TILE_W) / 2 - this.margin;
-    const maxX = (MAP_W * TILE_W) / 2 + this.margin;
-    const minY = -this.margin;
-    const maxY = ((MAP_W + MAP_H) * TILE_H) / 2 + this.margin;
+  clamp(margin = this.margin) {
+    const minX = -(MAP_H * TILE_W) / 2 - margin;
+    const maxX = (MAP_W * TILE_W) / 2 + margin;
+    const minY = -margin;
+    const maxY = ((MAP_W + MAP_H) * TILE_H) / 2 + margin;
     this.x = Math.min(maxX, Math.max(minX, this.x));
     this.y = Math.min(maxY, Math.max(minY, this.y));
     this.zoom = Math.min(this.maxZoom, Math.max(this.minZoom, this.zoom));

@@ -1,5 +1,6 @@
 import { TILE_W, TILE_H, TERRAIN } from "./shared/constants.js";
 import { tileToProjected } from "./shared/iso.js";
+import { SUB, UNIT_DEFS } from "./shared/world.js";
 
 const TILE_COLORS = {
   [TERRAIN.GRASS]: ["#6f9b4a", "#74a04e", "#6a9446", "#78a552"],
@@ -119,7 +120,6 @@ function bakeTerrain(map) {
     }
   }
 
-  // Тонкая сетка поверх готового поля
   ctx.strokeStyle = "rgba(0, 0, 0, 0.07)";
   ctx.lineWidth = 1;
   for (let y = 0; y < map.height; y++) {
@@ -133,42 +133,14 @@ function bakeTerrain(map) {
   return { canvas, offsetX, width, height };
 }
 
-function createDemoObjects(map) {
+function createStaticObjects(map) {
   const objects = [];
-  const width = map.width;
-  const height = map.height;
 
-  function building(kind, tx, ty, w, h, team = 0) {
-    objects.push({
-      type: "building",
-      kind,
-      tx,
-      ty,
-      w,
-      h,
-      team,
-      depth: tx + w + ty + h
-    });
-  }
+  for (let y = 0; y < map.height; y++) {
+    for (let x = 0; x < map.width; x++) {
+      const tile = map.tiles[y * map.width + x];
 
-  // Своя база
-  building("town", 5, 5, 3, 3, 0);
-  building("house", 11, 6, 2, 2, 0);
-  building("house", 12, 10, 2, 2, 0);
-  building("house", 6, 12, 2, 2, 0);
-  building("tower", 3, 11, 1, 1, 0);
-  building("barracks", 10, 12, 2, 2, 0);
-
-  // База противника
-  building("town", width - 9, height - 9, 3, 3, 1);
-  building("house", width - 13, height - 7, 2, 2, 1);
-  building("house", width - 6, height - 13, 2, 2, 1);
-  building("tower", width - 4, height - 6, 1, 1, 1);
-
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const tile = map.tiles[y * width + x];
-      if (tile === TERRAIN.FOREST && hash2(x, y) < 0.42) {
+      if (tile === TERRAIN.FOREST && hash2(x, y) < 0.36) {
         objects.push({
           type: "tree",
           tx: x + 0.5,
@@ -196,27 +168,6 @@ function createDemoObjects(map) {
     }
   }
 
-  for (let i = 0; i < 6; i++) {
-    objects.push({
-      type: "unit",
-      tx: 10 + (i % 3) * 0.9,
-      ty: 9 + Math.floor(i / 3) * 0.9,
-      team: 0,
-      depth: 19 + i * 0.1
-    });
-  }
-
-  for (let i = 0; i < 5; i++) {
-    objects.push({
-      type: "unit",
-      tx: width - 11 + (i % 3) * 0.9,
-      ty: height - 11 + Math.floor(i / 3) * 0.9,
-      team: 1,
-      depth: width + height - 22 + i * 0.1
-    });
-  }
-
-  objects.sort((a, b) => a.depth - b.depth);
   return objects;
 }
 
@@ -264,22 +215,18 @@ function drawBuilding(ctx, object, offsetX) {
   const wall = kind === "town" ? "#c8b184" : kind === "tower" ? "#9a978a" : "#b99a6b";
   const roof = kind === "town" ? "#8b3a2f" : kind === "tower" ? "#4e585d" : "#704a33";
 
-  // Тень
   polygon(
     ctx,
     [top, right, bottom, left].map((point) => ({ x: point.x, y: point.y + 5 })),
     "rgba(0, 0, 0, 0.24)"
   );
 
-  // Стены: юго-западная и юго-восточная
   polygon(ctx, [left, bottom, lift(bottom, height), lift(left, height)], shade(wall, -0.24));
   polygon(ctx, [bottom, right, lift(right, height), lift(bottom, height)], shade(wall, 0.04));
 
-  // Верхняя площадка
   const topFace = [lift(top, height), lift(right, height), lift(bottom, height), lift(left, height)];
   polygon(ctx, topFace, shade(wall, 0.18));
 
-  // Окна и дверь
   const wallMid = midpoint(lift(bottom, height * 0.55), lift(right, height * 0.55));
   ctx.fillStyle = "rgba(38, 30, 20, 0.75)";
   ctx.fillRect(wallMid.x - 3, wallMid.y - 5, 6, 10);
@@ -290,12 +237,12 @@ function drawBuilding(ctx, object, offsetX) {
     ctx.fillRect(windowPoint.x - 3, windowPoint.y - 3, 5, 6);
   }
 
-  // Крыша-шатёр
   const center = lift(midpoint(top, bottom), height);
   const roofHeight = kind === "town" ? 34 : kind === "tower" ? 26 : 22;
   const apex = { x: center.x, y: center.y - roofHeight };
   const corners = topFace;
   const roofShades = [-0.12, 0.04, 0.16, -0.2];
+
   for (let i = 0; i < corners.length; i++) {
     polygon(
       ctx,
@@ -399,16 +346,26 @@ function drawResource(ctx, object, offsetX) {
   }
 }
 
-function drawUnit(ctx, object, offsetX) {
-  const point = pointAt(object.tx, object.ty, offsetX);
-  const color = TEAM_COLORS[object.team] || TEAM_COLORS[0];
+function drawUnit(ctx, object, offsetX, selected) {
+  const unit = object.unit;
+  const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
+  const color = TEAM_COLORS[unit.team] || TEAM_COLORS[0];
+  const def = UNIT_DEFS[unit.type] || {};
+
+  if (selected) {
+    ctx.strokeStyle = "rgba(255, 224, 138, 0.95)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y, 9, 4.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
 
   ctx.fillStyle = "rgba(0, 0, 0, 0.25)";
   ctx.beginPath();
   ctx.ellipse(point.x, point.y + 2, 7, 3, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Копьё
+  // Оружие
   ctx.strokeStyle = "#6b5438";
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -417,7 +374,7 @@ function drawUnit(ctx, object, offsetX) {
   ctx.stroke();
 
   // Тело
-  ctx.fillStyle = color;
+  ctx.fillStyle = def.military ? color : "#8a6b46";
   ctx.beginPath();
   ctx.arc(point.x, point.y - 10, 6.5, 0, Math.PI * 2);
   ctx.fill();
@@ -428,27 +385,98 @@ function drawUnit(ctx, object, offsetX) {
   ctx.arc(point.x, point.y - 19, 4.2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Шлем
-  ctx.fillStyle = "#8d9499";
+  if (def.military) {
+    ctx.fillStyle = "#8d9499";
+    ctx.beginPath();
+    ctx.arc(point.x, point.y - 20, 4.4, Math.PI, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.fillStyle = "#5b442d";
+    ctx.beginPath();
+    ctx.arc(point.x, point.y - 21, 4, Math.PI, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawPath(ctx, unit, offsetX) {
+  if (unit.path.length === 0) return;
+
+  ctx.strokeStyle = "rgba(255, 224, 138, 0.4)";
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([4, 4]);
   ctx.beginPath();
-  ctx.arc(point.x, point.y - 20, 4.4, Math.PI, Math.PI * 2);
-  ctx.fill();
+
+  const start = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
+  ctx.moveTo(start.x, start.y);
+
+  for (let index = unit.pathIndex; index < unit.path.length; index++) {
+    const waypoint = unit.path[index];
+    const point = pointAt(waypoint.x / SUB, waypoint.y / SUB, offsetX);
+    ctx.lineTo(point.x, point.y);
+  }
+
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function drawMarker(ctx, marker, offsetX, now) {
+  const point = pointAt(marker.x / SUB, marker.y / SUB, offsetX);
+  const pulse = 0.5 + 0.5 * Math.sin(now * 0.012);
+
+  ctx.strokeStyle = `rgba(255, 224, 138, ${0.35 + pulse * 0.45})`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y, 10 + pulse * 4, 5 + pulse * 2, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = "rgba(255, 224, 138, 0.9)";
+  ctx.beginPath();
+  ctx.moveTo(point.x, point.y - 4);
+  ctx.lineTo(point.x, point.y - 24);
+  ctx.stroke();
+
+  ctx.fillStyle = "rgba(255, 224, 138, 0.9)";
+  polygon(
+    ctx,
+    [
+      { x: point.x, y: point.y - 24 },
+      { x: point.x + 10, y: point.y - 20 },
+      { x: point.x, y: point.y - 16 }
+    ],
+    "rgba(255, 224, 138, 0.9)"
+  );
+}
+
+function drawSelectionBox(ctx, view, rectangle) {
+  ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+  ctx.fillStyle = "rgba(255, 224, 138, 0.08)";
+  ctx.fillRect(rectangle.x, rectangle.y, rectangle.w, rectangle.h);
+
+  ctx.strokeStyle = "rgba(255, 224, 138, 0.9)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([5, 4]);
+  ctx.strokeRect(rectangle.x, rectangle.y, rectangle.w, rectangle.h);
+  ctx.setLineDash([]);
 }
 
 export class WorldRenderer {
-  constructor(map) {
+  constructor(map, world) {
     const baked = bakeTerrain(map);
     this.map = map;
+    this.world = world;
     this.terrain = baked.canvas;
     this.offsetX = baked.offsetX;
     this.worldWidth = baked.width;
     this.worldHeight = baked.height;
-    this.objects = createDemoObjects(map);
+    this.staticObjects = createStaticObjects(map);
   }
 
   drawHover(ctx, hover, zoom) {
     const point = tileToProjected(hover.x, hover.y);
-    diamondPath(ctx, point.x + this.offsetX, point.y);
+    const x = point.x + this.offsetX;
+    const y = point.y;
+
+    diamondPath(ctx, x, y);
     ctx.fillStyle = "rgba(255, 224, 138, 0.14)";
     ctx.fill();
     ctx.strokeStyle = "rgba(255, 224, 138, 0.95)";
@@ -456,7 +484,7 @@ export class WorldRenderer {
     ctx.stroke();
   }
 
-  render(ctx, view, camera, hover) {
+  render(ctx, view, camera, state) {
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
     ctx.fillStyle = "#0a0d0b";
     ctx.fillRect(0, 0, view.width, view.height);
@@ -476,7 +504,31 @@ export class WorldRenderer {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.terrain, 0, 0);
 
-    for (const object of this.objects) {
+    for (const unit of this.world.units) {
+      if (state.selected.has(unit.id)) drawPath(ctx, unit, this.offsetX);
+    }
+
+    const drawables = [...this.staticObjects];
+
+    for (const building of this.world.buildings) {
+      drawables.push({
+        type: "building",
+        ...building,
+        depth: building.tx + building.w + building.ty + building.h
+      });
+    }
+
+    for (const unit of this.world.units) {
+      drawables.push({
+        type: "unit",
+        unit,
+        depth: (unit.x + unit.y) / SUB
+      });
+    }
+
+    drawables.sort((first, second) => first.depth - second.depth);
+
+    for (const object of drawables) {
       if (object.type === "building") {
         drawBuilding(ctx, object, this.offsetX);
       } else if (object.type === "tree") {
@@ -486,13 +538,13 @@ export class WorldRenderer {
       } else if (object.type === "resource") {
         drawResource(ctx, object, this.offsetX);
       } else if (object.type === "unit") {
-        drawUnit(ctx, object, this.offsetX);
+        drawUnit(ctx, object, this.offsetX, state.selected.has(object.unit.id));
       }
     }
 
-    if (hover) this.drawHover(ctx, hover, zoom);
+    if (state.hover) this.drawHover(ctx, state.hover, zoom);
+    if (state.marker) drawMarker(ctx, state.marker, this.offsetX, state.now);
 
-    // Виньетка поверх мира
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
     const radius = Math.max(view.width, view.height) * 0.75;
     const gradient = ctx.createRadialGradient(
@@ -507,5 +559,7 @@ export class WorldRenderer {
     gradient.addColorStop(1, "rgba(0, 0, 0, 0.32)");
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, view.width, view.height);
+
+    if (state.selectionRect) drawSelectionBox(ctx, view, state.selectionRect);
   }
 }
