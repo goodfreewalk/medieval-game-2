@@ -57,6 +57,14 @@ npm start
 
 и открыть <http://localhost:8092/>.
 
+## Тестовый контур
+
+- Портал: <http://bitva-zamkov.ru:8081/>
+- Первая игра: <http://bitva-zamkov.ru:8081/v1/> (`game-test`, порт 8091)
+- Вторая игра: <http://bitva-zamkov.ru:8081/v2/> (`game2-test`, порт 8083)
+- Деплой второй игры: `powershell -File scripts/deploy-test.ps1`
+- Nginx-конфиг теста: `deploy/nginx/bitva-zamkov-test.conf`
+
 ## Проверки
 
 ```powershell
