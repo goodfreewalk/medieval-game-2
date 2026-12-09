@@ -24,6 +24,15 @@
     </div>
   </header>
 
+  <div id="resourceBar" class="hud hud-resources">
+    <span class="res" title="Еда"><i class="res-dot food"></i><b id="resFood">0</b><small>ед.</small></span>
+    <span class="res" title="Дерево"><i class="res-dot wood"></i><b id="resWood">0</b><small>дер.</small></span>
+    <span class="res" title="Золото"><i class="res-dot gold"></i><b id="resGold">0</b><small>зол.</small></span>
+    <span class="res" title="Камень"><i class="res-dot stone"></i><b id="resStone">0</b><small>кам.</small></span>
+    <span class="res" title="Железо"><i class="res-dot iron"></i><b id="resIron">0</b><small>жел.</small></span>
+    <span class="res res-pop" title="Население"><i class="res-dot pop"></i><b id="resPop">0/0</b><small>чел.</small></span>
+  </div>
+
   <div class="hud hud-hint">
     <span><b>ЛКМ</b> — выбор и рамка</span>
     <span><b>ПКМ</b> — приказ</span>
@@ -33,6 +42,7 @@
   </div>
 
   <canvas id="minimap" class="hud hud-minimap" width="190" height="190" aria-label="Миникарта"></canvas>
+  <div id="commandPanel" class="hud hud-commands hidden"></div>
   <div id="tileInfo" class="hud hud-tile"></div>
   <div id="debug" class="hud hud-debug hidden"></div>
 

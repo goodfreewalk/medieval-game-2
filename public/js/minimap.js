@@ -26,6 +26,10 @@ export class Minimap {
     this.dragging = false;
   }
 
+  setTerrain(terrain) {
+    this.terrain = terrain;
+  }
+
   bind(camera, getView) {
     this.camera = camera;
     this.getView = getView;

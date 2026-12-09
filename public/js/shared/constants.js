@@ -13,7 +13,8 @@ export const TERRAIN = Object.freeze({
   FOREST: 4,
   ROCK: 5,
   GOLD: 6,
-  IRON: 7
+  IRON: 7,
+  BERRY: 8
 });
 
 export const TERRAIN_INFO = Object.freeze({
@@ -24,5 +25,6 @@ export const TERRAIN_INFO = Object.freeze({
   [TERRAIN.FOREST]: { name: "Лес", color: "#4b7440", walkable: true },
   [TERRAIN.ROCK]: { name: "Камни", color: "#7d7b72", walkable: true },
   [TERRAIN.GOLD]: { name: "Золото", color: "#b99a3f", walkable: true },
-  [TERRAIN.IRON]: { name: "Железо", color: "#6f7780", walkable: true }
+  [TERRAIN.IRON]: { name: "Железо", color: "#6f7780", walkable: true },
+  [TERRAIN.BERRY]: { name: "Ягоды", color: "#5f8f4a", walkable: true }
 });

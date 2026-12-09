@@ -86,6 +86,11 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337) {
     }
   }
 
+  // Ягодники рядом со стартовыми площадками — источник еды в раннем матче
+  blob(8, 15, 3, TERRAIN.BERRY, 75);
+  blob(width - 9, height - 15, 3, TERRAIN.BERRY, 75);
+  blob(Math.floor(width / 2), Math.floor(height / 2), 2, TERRAIN.BERRY, 70);
+
   placeResource(TERRAIN.GOLD, 4);
   placeResource(TERRAIN.IRON, 5);
 

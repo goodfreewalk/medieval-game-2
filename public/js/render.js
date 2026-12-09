@@ -1,6 +1,6 @@
 import { TILE_W, TILE_H, TERRAIN } from "./shared/constants.js";
 import { tileToProjected } from "./shared/iso.js";
-import { SUB, UNIT_DEFS } from "./shared/world.js";
+import { SUB, UNIT_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
 
 const TILE_COLORS = {
   [TERRAIN.GRASS]: ["#6f9b4a", "#74a04e", "#6a9446", "#78a552"],
@@ -10,7 +10,8 @@ const TILE_COLORS = {
   [TERRAIN.FOREST]: ["#4b7440", "#507a44", "#476d3c"],
   [TERRAIN.ROCK]: ["#7d7b72", "#848278", "#76746b"],
   [TERRAIN.GOLD]: ["#8a7248", "#90794e"],
-  [TERRAIN.IRON]: ["#777d75", "#7f857d"]
+  [TERRAIN.IRON]: ["#777d75", "#7f857d"],
+  [TERRAIN.BERRY]: ["#5f8f4a", "#588547", "#669550"]
 };
 
 const TEAM_COLORS = ["#4f7fc9", "#b6543f"];
@@ -133,38 +134,47 @@ function bakeTerrain(map) {
   return { canvas, offsetX, width, height };
 }
 
-function createStaticObjects(map) {
+function createResourceDrawables(world) {
   const objects = [];
 
-  for (let y = 0; y < map.height; y++) {
-    for (let x = 0; x < map.width; x++) {
-      const tile = map.tiles[y * map.width + x];
+  for (const node of world.resourceNodes) {
+    if (node.source === "farm") continue;
 
-      if (tile === TERRAIN.FOREST && hash2(x, y) < 0.36) {
-        objects.push({
-          type: "tree",
-          tx: x + 0.5,
-          ty: y + 0.5,
-          scale: 0.75 + hash2(y, x) * 0.5,
-          depth: x + y + 0.5
-        });
-      } else if (tile === TERRAIN.ROCK && hash2(x + 7, y + 3) < 0.5) {
-        objects.push({
-          type: "rock",
-          tx: x + 0.5,
-          ty: y + 0.5,
-          scale: 0.7 + hash2(y + 2, x + 5) * 0.5,
-          depth: x + y + 0.5
-        });
-      } else if (tile === TERRAIN.GOLD || tile === TERRAIN.IRON) {
-        objects.push({
-          type: "resource",
-          kind: tile === TERRAIN.GOLD ? "gold" : "iron",
-          tx: x + 0.5,
-          ty: y + 0.5,
-          depth: x + y + 0.5
-        });
-      }
+    const scale = 0.75 + hash2(node.tx, node.ty) * 0.5;
+    const depth = node.tx + node.ty + 0.5;
+
+    if (node.type === "wood") {
+      objects.push({
+        type: "tree",
+        tx: node.tx + 0.5,
+        ty: node.ty + 0.5,
+        scale,
+        depth
+      });
+    } else if (node.type === "stone") {
+      objects.push({
+        type: "rock",
+        tx: node.tx + 0.5,
+        ty: node.ty + 0.5,
+        scale: scale * 0.9,
+        depth
+      });
+    } else if (node.type === "food") {
+      objects.push({
+        type: "berry",
+        tx: node.tx + 0.5,
+        ty: node.ty + 0.5,
+        scale,
+        depth
+      });
+    } else {
+      objects.push({
+        type: "resource",
+        kind: node.type,
+        tx: node.tx + 0.5,
+        ty: node.ty + 0.5,
+        depth
+      });
     }
   }
 
@@ -346,6 +356,94 @@ function drawResource(ctx, object, offsetX) {
   }
 }
 
+function drawBerry(ctx, object, offsetX) {
+  const point = pointAt(object.tx, object.ty, offsetX);
+  const scale = object.scale;
+
+  ctx.fillStyle = "rgba(0, 0, 0, 0.18)";
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y + 2, 10 * scale, 4 * scale, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#4f7d3f";
+  ctx.beginPath();
+  ctx.arc(point.x - 6 * scale, point.y - 5 * scale, 7 * scale, 0, Math.PI * 2);
+  ctx.arc(point.x + 5 * scale, point.y - 6 * scale, 8 * scale, 0, Math.PI * 2);
+  ctx.arc(point.x, point.y - 12 * scale, 7 * scale, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#b84a4a";
+  for (let index = 0; index < 5; index++) {
+    const angle = (index * 1.7) % (Math.PI * 2);
+    const radius = 5 * scale;
+    ctx.beginPath();
+    ctx.arc(
+      point.x + Math.cos(angle) * radius,
+      point.y - 7 * scale + Math.sin(angle) * radius * 0.6,
+      1.8 * scale,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  }
+}
+
+function drawBuildingProgress(ctx, building, offsetX) {
+  const point = pointAt(
+    building.tx + building.w / 2,
+    building.ty + building.h / 2,
+    offsetX
+  );
+  const width = 40;
+  const height = 5;
+  const y = point.y - (building.kind === "town" ? 96 : 56);
+
+  ctx.fillStyle = "rgba(0, 0, 0, 0.65)";
+  ctx.fillRect(point.x - width / 2, y, width, height);
+  ctx.fillStyle = "#7fd05c";
+  ctx.fillRect(
+    point.x - width / 2,
+    y,
+    width * (building.progress / BUILD_PROGRESS_MAX),
+    height
+  );
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(point.x - width / 2, y, width, height);
+}
+
+function drawBuildingSelection(ctx, building, offsetX) {
+  const top = pointAt(building.tx, building.ty, offsetX);
+  const right = pointAt(building.tx + building.w, building.ty, offsetX);
+  const bottom = pointAt(building.tx + building.w, building.ty + building.h, offsetX);
+  const left = pointAt(building.tx, building.ty + building.h, offsetX);
+
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "rgba(255, 224, 138, 0.95)";
+  polygon(ctx, [top, right, bottom, left], null, "rgba(255, 224, 138, 0.95)");
+}
+
+function drawPlacementGhost(ctx, placement, offsetX, zoom) {
+  const fill = placement.valid
+    ? "rgba(120, 220, 120, 0.3)"
+    : "rgba(220, 90, 70, 0.32)";
+  const stroke = placement.valid
+    ? "rgba(160, 255, 160, 0.95)"
+    : "rgba(255, 120, 100, 0.95)";
+
+  for (let y = placement.ty; y < placement.ty + placement.h; y++) {
+    for (let x = placement.tx; x < placement.tx + placement.w; x++) {
+      const point = tileToProjected(x, y);
+      diamondPath(ctx, point.x + offsetX, point.y);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.lineWidth = 1.5 / zoom;
+      ctx.strokeStyle = stroke;
+      ctx.stroke();
+    }
+  }
+}
+
 function drawUnit(ctx, object, offsetX, selected) {
   const unit = object.unit;
   const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
@@ -468,7 +566,16 @@ export class WorldRenderer {
     this.offsetX = baked.offsetX;
     this.worldWidth = baked.width;
     this.worldHeight = baked.height;
-    this.staticObjects = createStaticObjects(map);
+    this.terrainVersion = world.terrainVersion;
+  }
+
+  rebake() {
+    const baked = bakeTerrain(this.map);
+    this.terrain = baked.canvas;
+    this.offsetX = baked.offsetX;
+    this.worldWidth = baked.width;
+    this.worldHeight = baked.height;
+    this.terrainVersion = this.world.terrainVersion;
   }
 
   drawHover(ctx, hover, zoom) {
@@ -508,7 +615,7 @@ export class WorldRenderer {
       if (state.selected.has(unit.id)) drawPath(ctx, unit, this.offsetX);
     }
 
-    const drawables = [...this.staticObjects];
+    const drawables = createResourceDrawables(this.world);
 
     for (const building of this.world.buildings) {
       drawables.push({
@@ -530,16 +637,32 @@ export class WorldRenderer {
 
     for (const object of drawables) {
       if (object.type === "building") {
+        if (object.progress < BUILD_PROGRESS_MAX) ctx.globalAlpha = 0.55;
         drawBuilding(ctx, object, this.offsetX);
+        ctx.globalAlpha = 1;
+        if (object.progress < BUILD_PROGRESS_MAX) {
+          drawBuildingProgress(ctx, object, this.offsetX);
+        }
       } else if (object.type === "tree") {
         drawTree(ctx, object, this.offsetX);
       } else if (object.type === "rock") {
         drawRock(ctx, object, this.offsetX);
+      } else if (object.type === "berry") {
+        drawBerry(ctx, object, this.offsetX);
       } else if (object.type === "resource") {
         drawResource(ctx, object, this.offsetX);
       } else if (object.type === "unit") {
         drawUnit(ctx, object, this.offsetX, state.selected.has(object.unit.id));
       }
+    }
+
+    if (state.selectedBuildingId) {
+      const building = this.world.buildings.find((item) => item.id === state.selectedBuildingId);
+      if (building) drawBuildingSelection(ctx, building, this.offsetX);
+    }
+
+    if (state.placement) {
+      drawPlacementGhost(ctx, state.placement, this.offsetX, zoom);
     }
 
     if (state.hover) this.drawHover(ctx, state.hover, zoom);
