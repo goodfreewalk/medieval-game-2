@@ -7,6 +7,7 @@ import {
   tickWorld,
   isTileWalkable,
   getPopulation,
+  getResources,
   SUB
 } from "../public/js/shared/world.js";
 
@@ -140,4 +141,34 @@ test("ИИ отправляет армию в атаку", () => {
   }
 
   assert.ok(attacked, "ИИ должен отдать приказ на атаку");
+});
+
+test("ИИ соблюдает начальное перемирие", () => {
+  const world = createDemoWorld(createMap(48, 48, 7), {
+    ai: true,
+    aiTruceTicks: 6000
+  });
+  let attacked = false;
+
+  for (let tick = 0; tick < 5000 && !attacked; tick++) {
+    tickWorld(world);
+    attacked = world.units.some(
+      (unit) => unit.team === 1 && unit.task?.type === "attack"
+    );
+  }
+
+  assert.equal(attacked, false, "до конца перемирия ИИ не должен атаковать");
+});
+
+test("множитель стартовых ресурсов человека", () => {
+  const world = createDemoWorld(createMap(48, 48, 7), {
+    playerResourceMultiplier: 10
+  });
+  const resources = getResources(world, 0);
+
+  assert.equal(resources.food, 2000);
+  assert.equal(resources.wood, 2000);
+  assert.equal(resources.gold, 1000);
+  assert.equal(resources.stone, 1000);
+  assert.equal(resources.iron, 500);
 });

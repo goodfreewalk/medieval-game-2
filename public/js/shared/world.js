@@ -300,6 +300,7 @@ function findAdjacentTile(world, tx, ty, w, h, preferredIndex = 0) {
 }
 
 export function createDemoWorld(map, options = {}) {
+  const playerMultiplier = options.playerResourceMultiplier ?? 1;
   const world = {
     map,
     blocked: new Uint8Array(map.width * map.height),
@@ -310,13 +311,25 @@ export function createDemoWorld(map, options = {}) {
     effects: [],
     result: null,
     ai: options.ai
-      ? { team: 1, decisionTimer: 0, attackTimer: 0, unitToggle: 0 }
+      ? {
+          team: 1,
+          decisionTimer: 0,
+          attackTimer: 0,
+          unitToggle: 0,
+          truceUntil: options.aiTruceTicks ?? 0
+        }
       : null,
     players: [
       {
         id: 0,
         team: 0,
-        resources: { food: 200, wood: 200, gold: 100, stone: 100, iron: 50 }
+        resources: {
+          food: 200 * playerMultiplier,
+          wood: 200 * playerMultiplier,
+          gold: 100 * playerMultiplier,
+          stone: 100 * playerMultiplier,
+          iron: 50 * playerMultiplier
+        }
       },
       {
         id: 1,
@@ -1123,7 +1136,7 @@ function tickAI(world) {
     (unit) => unit.team === team && UNIT_DEFS[unit.type]?.military
   );
 
-  if (army.length >= 4 && ai.attackTimer <= 0) {
+  if (world.tick >= ai.truceUntil && army.length >= 4 && ai.attackTimer <= 0) {
     const playerTown = world.buildings.find(
       (building) => building.team === 0 && building.kind === "town"
     );
@@ -1563,7 +1576,9 @@ export function worldChecksum(world) {
   }
 
   if (world.ai) {
-    parts.push(`ai:${world.ai.attackTimer}:${world.ai.decisionTimer}:${world.ai.unitToggle}`);
+    parts.push(
+      `ai:${world.ai.attackTimer}:${world.ai.decisionTimer}:${world.ai.unitToggle}:${world.ai.truceUntil}`
+    );
   }
 
   if (world.result) {

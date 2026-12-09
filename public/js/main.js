@@ -49,7 +49,11 @@ const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d", { alpha: false });
 
 const map = createMap(64, 64, 20261208);
-const world = createDemoWorld(map, { ai: true });
+const world = createDemoWorld(map, {
+  ai: true,
+  aiTruceTicks: 5 * 60 * 20,
+  playerResourceMultiplier: 10
+});
 const mapChecksum = checksumBytes(map.tiles);
 
 const camera = new Camera();
@@ -86,7 +90,18 @@ const resourceElements = {
   population: document.getElementById("resPop")
 };
 
-buildLine.textContent = `сборка ${BUILD} • M3 — бой и ИИ`;
+function updateBuildLine() {
+  let text = `сборка ${BUILD} • M3 — бой и ИИ`;
+
+  if (world.ai && world.tick < world.ai.truceUntil) {
+    const remaining = Math.ceil(((world.ai.truceUntil - world.tick) * TICK_MS) / 1000);
+    const minutes = Math.floor(remaining / 60);
+    const seconds = String(remaining % 60).padStart(2, "0");
+    text += ` • перемирие ${minutes}:${seconds}`;
+  }
+
+  buildLine.textContent = text;
+}
 
 const input = createInput(canvas, camera, () => view, {
   onClick(point, additive, isTouch) {
@@ -121,6 +136,8 @@ const input = createInput(canvas, camera, () => view, {
       if (additive) {
         if (selected.has(unit.id)) selected.delete(unit.id);
         else selected.add(unit.id);
+      } else if (selected.has(unit.id)) {
+        selected.delete(unit.id);
       } else {
         selected.clear();
         selected.add(unit.id);
@@ -552,6 +569,7 @@ function updateResourceBar() {
 }
 
 function updateHud(dt) {
+  updateBuildLine();
   frames += 1;
   fpsTime += dt;
   if (fpsTime >= 0.5) {
