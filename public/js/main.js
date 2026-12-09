@@ -88,6 +88,23 @@ const input = createInput(canvas, camera, () => view, {
       return;
     }
 
+    // На телефоне касание ресурса или недостроенного здания — это приказ,
+    // если уже выбраны юниты. Иначе касание просто выбирает объект.
+    if (isTouch && selected.size > 0) {
+      const target = screenToWorld(point.x, point.y, camera, view, SUB);
+      const node = resourceAt(world, target.tileX, target.tileY);
+      const targetBuilding = buildingAtTile(world, target.tileX, target.tileY);
+      const incompleteOwn =
+        targetBuilding &&
+        targetBuilding.team === 0 &&
+        !isBuildingComplete(targetBuilding);
+
+      if (node || incompleteOwn) {
+        commandAt(point);
+        return;
+      }
+    }
+
     const unit = pickUnit(point);
     const building = pickBuilding(point);
 
