@@ -105,8 +105,9 @@ const input = createInput(canvas, camera, () => view, {
         targetBuilding &&
         targetBuilding.team === 0 &&
         !isBuildingComplete(targetBuilding);
+      const enemyBuilding = targetBuilding && targetBuilding.team !== 0;
 
-      if (node || incompleteOwn) {
+      if (node || incompleteOwn || enemyBuilding) {
         commandAt(point);
         return;
       }
