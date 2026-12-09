@@ -7,6 +7,7 @@ import {
   issueMove,
   issueGather,
   issueBuild,
+  issueAttack,
   tickWorld,
   placeBuilding,
   canPlaceBuilding,
@@ -19,6 +20,7 @@ import {
   resourceAt,
   buildingAtTile,
   buildingById,
+  unitNearTile,
   isBuildingComplete,
   BUILDING_DEFS,
   UNIT_DEFS,
@@ -47,7 +49,7 @@ const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d", { alpha: false });
 
 const map = createMap(64, 64, 20261208);
-const world = createDemoWorld(map);
+const world = createDemoWorld(map, { ai: true });
 const mapChecksum = checksumBytes(map.tiles);
 
 const camera = new Camera();
@@ -70,6 +72,11 @@ const netText = document.getElementById("netText");
 const tileInfo = document.getElementById("tileInfo");
 const debugBox = document.getElementById("debug");
 const commandPanel = document.getElementById("commandPanel");
+const gameOverOverlay = document.getElementById("gameOverOverlay");
+const gameOverTitle = document.getElementById("gameOverTitle");
+const gameOverReason = document.getElementById("gameOverReason");
+const playAgainBtn = document.getElementById("playAgainBtn");
+let gameOverShown = false;
 const resourceElements = {
   food: document.getElementById("resFood"),
   wood: document.getElementById("resWood"),
@@ -79,7 +86,7 @@ const resourceElements = {
   population: document.getElementById("resPop")
 };
 
-buildLine.textContent = `сборка ${BUILD} • M2 — экономика и строительство`;
+buildLine.textContent = `сборка ${BUILD} • M3 — бой и ИИ`;
 
 const input = createInput(canvas, camera, () => view, {
   onClick(point, additive, isTouch) {
@@ -232,11 +239,17 @@ function commandAt(point) {
   const target = screenToWorld(point.x, point.y, camera, view, SUB);
   const node = resourceAt(world, target.tileX, target.tileY);
   const building = buildingAtTile(world, target.tileX, target.tileY);
+  const enemyUnit = unitNearTile(world, target.tileX, target.tileY, 1, 1);
+  const enemyBuilding = building && building.team !== 0 ? building : null;
   const villagers = selectedVillagerIds();
 
   let handled = false;
 
-  if (node && villagers.length > 0) {
+  if (enemyBuilding || enemyUnit) {
+    const targetKind = enemyBuilding ? "building" : "unit";
+    const targetId = enemyBuilding ? enemyBuilding.id : enemyUnit.id;
+    handled = issueAttack(world, [...selected], targetKind, targetId);
+  } else if (node && villagers.length > 0) {
     handled = issueGather(world, villagers, node.id);
   } else if (
     building &&
@@ -255,7 +268,8 @@ function commandAt(point) {
     marker = {
       x: target.tileX * SUB + SUB / 2,
       y: target.tileY * SUB + SUB / 2,
-      until: performance.now() + 900
+      until: performance.now() + 900,
+      attack: Boolean(enemyBuilding || enemyUnit)
     };
   }
 }
@@ -348,7 +362,10 @@ function renderCommandPanel() {
     const complete = isBuildingComplete(building);
     const percent = Math.floor((building.progress / BUILD_PROGRESS_MAX) * 100);
 
-    html += `<div class="panel-title">${def.name}</div>`;
+    html += `<div class="panel-title">${def.name} <span class="panel-hp" data-hp>${Math.max(
+      0,
+      Math.ceil(building.hp)
+    )}/${building.maxHp}</span></div>`;
 
     if (building.team !== 0) {
       html += `<div class="panel-note">Чужое здание</div>`;
@@ -381,8 +398,12 @@ function renderCommandPanel() {
     const villagers = units.filter((unit) => unit.type === "villager");
     const carrying = villagers.find((unit) => unit.carry > 0);
 
+    const totalHp = units.reduce((sum, unit) => sum + Math.max(0, unit.hp), 0);
+    const totalMaxHp = units.reduce((sum, unit) => sum + unit.maxHp, 0);
+
     if (villagers.length > 0) {
       html += `<div class="panel-title">Крестьяне: ${villagers.length}</div>`;
+      html += `<div class="panel-note" data-hp>Здоровье: ${Math.ceil(totalHp)}/${totalMaxHp}</div>`;
       if (carrying) {
         html += `<div class="panel-note">Несёт: ${carrying.carry} ${RESOURCE_NAMES[carrying.carryType]}</div>`;
       }
@@ -399,6 +420,7 @@ function renderCommandPanel() {
         counts.set(name, (counts.get(name) || 0) + 1);
       }
       html += `<div class="panel-title">Выбрано: ${units.length}</div>`;
+      html += `<div class="panel-note" data-hp>Здоровье: ${Math.ceil(totalHp)}/${totalMaxHp}</div>`;
       html += `<div class="panel-note">${[...counts.entries()]
         .map(([name, count]) => `${name} ×${count}`)
         .join(" · ")}</div>`;
@@ -418,6 +440,17 @@ function refreshCommandPanel() {
   if (commandPanel.classList.contains("hidden")) return;
 
   const building = getSelectedBuilding();
+  const units = getSelectedUnits();
+  const hpElement = commandPanel.querySelector("[data-hp]");
+
+  if (building && hpElement) {
+    hpElement.textContent = `${Math.max(0, Math.ceil(building.hp))}/${building.maxHp}`;
+  } else if (units.length > 0 && hpElement) {
+    const totalHp = units.reduce((sum, unit) => sum + Math.max(0, unit.hp), 0);
+    const totalMaxHp = units.reduce((sum, unit) => sum + unit.maxHp, 0);
+    hpElement.textContent = `Здоровье: ${Math.ceil(totalHp)}/${totalMaxHp}`;
+  }
+
   if (building && !isBuildingComplete(building)) {
     const progress = commandPanel.querySelector("[data-progress]");
     if (progress) {
@@ -574,6 +607,40 @@ function updateHud(dt) {
   }
 }
 
+playAgainBtn.addEventListener("click", () => location.reload());
+
+function pruneSelection() {
+  let changed = false;
+
+  for (const id of [...selected]) {
+    if (!world.units.some((unit) => unit.id === id)) {
+      selected.delete(id);
+      changed = true;
+    }
+  }
+
+  if (selectedBuildingId && !buildingById(world, selectedBuildingId)) {
+    selectedBuildingId = null;
+    changed = true;
+  }
+
+  if (changed) syncCommandPanel();
+}
+
+function updateGameOver() {
+  if (!world.result || gameOverShown) return;
+  gameOverShown = true;
+  placement = null;
+  commandPanel.classList.add("hidden");
+
+  gameOverOverlay.classList.remove("hidden");
+  gameOverTitle.textContent =
+    world.result.winner === 0 ? "Победа!" : world.result.winner === 1 ? "Поражение" : "Ничья";
+  gameOverTitle.className =
+    world.result.winner === 0 ? "game-over-victory" : "game-over-defeat";
+  gameOverReason.textContent = world.result.reason;
+}
+
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
@@ -588,6 +655,9 @@ function frame(now) {
     steps += 1;
   }
   if (steps === 5) tickAccumulator = 0;
+
+  pruneSelection();
+  updateGameOver();
 
   if (world.terrainVersion !== renderer.terrainVersion) {
     renderer.rebake();
@@ -673,6 +743,9 @@ window.__bz2 = {
   build(ids, buildingId) {
     return issueBuild(world, ids, buildingId);
   },
+  attack(ids, targetKind, targetId) {
+    return issueAttack(world, ids, targetKind, targetId);
+  },
   place(kind, tx, ty) {
     const building = placeBuilding(world, 0, kind, tx, ty);
     if (building) {
@@ -695,6 +768,9 @@ window.__bz2 = {
   },
   get marker() {
     return marker;
+  },
+  get result() {
+    return world.result;
   }
 };
 

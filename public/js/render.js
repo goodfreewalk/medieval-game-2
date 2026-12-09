@@ -520,20 +520,20 @@ function drawPath(ctx, unit, offsetX) {
 function drawMarker(ctx, marker, offsetX, now) {
   const point = pointAt(marker.x / SUB, marker.y / SUB, offsetX);
   const pulse = 0.5 + 0.5 * Math.sin(now * 0.012);
+  const color = marker.attack ? "255, 110, 90" : "255, 224, 138";
 
-  ctx.strokeStyle = `rgba(255, 224, 138, ${0.35 + pulse * 0.45})`;
+  ctx.strokeStyle = `rgba(${color}, ${0.35 + pulse * 0.45})`;
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.ellipse(point.x, point.y, 10 + pulse * 4, 5 + pulse * 2, 0, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = "rgba(255, 224, 138, 0.9)";
+  ctx.strokeStyle = `rgba(${color}, 0.9)`;
   ctx.beginPath();
   ctx.moveTo(point.x, point.y - 4);
   ctx.lineTo(point.x, point.y - 24);
   ctx.stroke();
 
-  ctx.fillStyle = "rgba(255, 224, 138, 0.9)";
   polygon(
     ctx,
     [
@@ -541,8 +541,63 @@ function drawMarker(ctx, marker, offsetX, now) {
       { x: point.x + 10, y: point.y - 20 },
       { x: point.x, y: point.y - 16 }
     ],
-    "rgba(255, 224, 138, 0.9)"
+    `rgba(${color}, 0.9)`
   );
+}
+
+function drawHealthBar(ctx, x, y, width, ratio) {
+  const clamped = Math.max(0, Math.min(1, ratio));
+  ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+  ctx.fillRect(x - width / 2, y, width, 4);
+  ctx.fillStyle = clamped > 0.6 ? "#6fca5a" : clamped > 0.3 ? "#d8b44d" : "#c75a4a";
+  ctx.fillRect(x - width / 2, y, width * clamped, 4);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+  ctx.lineWidth = 0.7;
+  ctx.strokeRect(x - width / 2, y, width, 4);
+}
+
+function drawHealthBars(ctx, world, state, offsetX) {
+  for (const unit of world.units) {
+    if (unit.hp >= unit.maxHp && !state.selected.has(unit.id)) continue;
+    const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
+    drawHealthBar(ctx, point.x, point.y - 34, 22, unit.hp / unit.maxHp);
+  }
+
+  for (const building of world.buildings) {
+    if (building.hp >= building.maxHp && state.selectedBuildingId !== building.id) continue;
+    const point = pointAt(
+      building.tx + building.w / 2,
+      building.ty + building.h / 2,
+      offsetX
+    );
+    const bodyHeight =
+      building.kind === "town" ? 88 : building.kind === "tower" ? 94 : 56;
+    const width = building.kind === "town" ? 58 : 40;
+    drawHealthBar(ctx, point.x, point.y - bodyHeight - 6, width, building.hp / building.maxHp);
+  }
+}
+
+function drawEffects(ctx, effects, offsetX) {
+  for (const effect of effects) {
+    const point = pointAt(effect.x1 / SUB, effect.y1 / SUB, offsetX);
+    const target = pointAt(effect.x2 / SUB, effect.y2 / SUB, offsetX);
+    const alpha = Math.max(0.15, effect.ttl / 5);
+
+    if (effect.type === "arrow") {
+      ctx.strokeStyle = `rgba(255, 236, 170, ${alpha})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(point.x, point.y - 14);
+      ctx.lineTo(target.x, target.y - 12);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = `rgba(255, 180, 120, ${alpha})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(target.x, target.y - 10, 7 + (3 - effect.ttl) * 2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
 }
 
 function drawSelectionBox(ctx, view, rectangle) {
@@ -713,6 +768,9 @@ export class WorldRenderer {
         drawUnit(ctx, object, this.offsetX, state.selected.has(object.unit.id));
       }
     }
+
+    drawHealthBars(ctx, this.world, state, this.offsetX);
+    drawEffects(ctx, this.world.effects, this.offsetX);
 
     if (state.selectedBuildingId) {
       const building = this.world.buildings.find((item) => item.id === state.selectedBuildingId);

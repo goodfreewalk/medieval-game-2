@@ -43,6 +43,12 @@ export const UNIT_DEFS = Object.freeze({
     name: "Крестьянин",
     speed: 20,
     military: false,
+    hp: 25,
+    attack: 3,
+    armor: 0,
+    range: 1,
+    cooldown: 30,
+    aggro: 6,
     cost: { food: 50 },
     trainTime: 240,
     pop: 1
@@ -51,6 +57,12 @@ export const UNIT_DEFS = Object.freeze({
     name: "Ополченец",
     speed: 20,
     military: true,
+    hp: 45,
+    attack: 6,
+    armor: 1,
+    range: 1,
+    cooldown: 30,
+    aggro: 7,
     cost: { food: 60, wood: 20 },
     trainTime: 300,
     pop: 1
@@ -59,6 +71,12 @@ export const UNIT_DEFS = Object.freeze({
     name: "Лучник",
     speed: 20,
     military: true,
+    hp: 35,
+    attack: 5,
+    armor: 0,
+    range: 5,
+    cooldown: 40,
+    aggro: 7,
     cost: { food: 40, wood: 40 },
     trainTime: 360,
     pop: 1
@@ -67,30 +85,54 @@ export const UNIT_DEFS = Object.freeze({
     name: "Мечник",
     speed: 20,
     military: true,
+    hp: 65,
+    attack: 10,
+    armor: 2,
+    range: 1,
+    cooldown: 30,
+    aggro: 7,
     cost: { food: 60, iron: 20 },
     trainTime: 360,
     pop: 1
   },
   lightCavalry: {
     name: "Конный ополченец",
-    speed: 20,
+    speed: 30,
     military: true,
+    hp: 55,
+    attack: 7,
+    armor: 1,
+    range: 1,
+    cooldown: 28,
+    aggro: 8,
     cost: { food: 80, gold: 20 },
     trainTime: 360,
     pop: 1
   },
   horseArcher: {
     name: "Конный лучник",
-    speed: 20,
+    speed: 30,
     military: true,
+    hp: 50,
+    attack: 6,
+    armor: 0,
+    range: 4,
+    cooldown: 36,
+    aggro: 8,
     cost: { food: 40, wood: 60, gold: 20 },
     trainTime: 420,
     pop: 1
   },
   knight: {
     name: "Тяжёлый рыцарь",
-    speed: 20,
+    speed: 28,
     military: true,
+    hp: 95,
+    attack: 13,
+    armor: 3,
+    range: 1,
+    cooldown: 32,
+    aggro: 8,
     cost: { food: 60, gold: 75, iron: 40 },
     trainTime: 480,
     pop: 1
@@ -103,6 +145,8 @@ export const BUILDING_DEFS = Object.freeze({
     w: 3,
     h: 3,
     cost: {},
+    hp: 2000,
+    armor: 0,
     pop: 10,
     dropOff: RESOURCE_KEYS,
     trains: ["villager"]
@@ -112,6 +156,8 @@ export const BUILDING_DEFS = Object.freeze({
     w: 2,
     h: 2,
     cost: { wood: 30 },
+    hp: 600,
+    armor: 0,
     pop: 5
   },
   barracks: {
@@ -119,6 +165,8 @@ export const BUILDING_DEFS = Object.freeze({
     w: 2,
     h: 2,
     cost: { wood: 100 },
+    hp: 1000,
+    armor: 0,
     trains: ["militia", "archer"]
   },
   lumberCamp: {
@@ -126,6 +174,8 @@ export const BUILDING_DEFS = Object.freeze({
     w: 2,
     h: 2,
     cost: { wood: 60 },
+    hp: 500,
+    armor: 0,
     dropOff: ["wood"]
   },
   mill: {
@@ -133,6 +183,8 @@ export const BUILDING_DEFS = Object.freeze({
     w: 2,
     h: 2,
     cost: { wood: 80 },
+    hp: 500,
+    armor: 0,
     dropOff: ["food"]
   },
   mine: {
@@ -140,6 +192,8 @@ export const BUILDING_DEFS = Object.freeze({
     w: 2,
     h: 2,
     cost: { wood: 75 },
+    hp: 600,
+    armor: 0,
     dropOff: ["gold", "stone", "iron"]
   },
   farm: {
@@ -147,6 +201,8 @@ export const BUILDING_DEFS = Object.freeze({
     w: 2,
     h: 2,
     cost: { wood: 60 },
+    hp: 400,
+    armor: 0,
     food: 250
   }
 });
@@ -243,7 +299,7 @@ function findAdjacentTile(world, tx, ty, w, h, preferredIndex = 0) {
   return candidates[preferredIndex % candidates.length];
 }
 
-export function createDemoWorld(map) {
+export function createDemoWorld(map, options = {}) {
   const world = {
     map,
     blocked: new Uint8Array(map.width * map.height),
@@ -251,6 +307,11 @@ export function createDemoWorld(map) {
     units: [],
     resourceNodes: [],
     resourceByTile: new Map(),
+    effects: [],
+    result: null,
+    ai: options.ai
+      ? { team: 1, decisionTimer: 0, attackTimer: 0, unitToggle: 0 }
+      : null,
     players: [
       {
         id: 0,
@@ -260,7 +321,7 @@ export function createDemoWorld(map) {
       {
         id: 1,
         team: 1,
-        resources: { food: 200, wood: 200, gold: 100, stone: 100, iron: 50 }
+        resources: { food: 300, wood: 300, gold: 200, stone: 100, iron: 50 }
       }
     ],
     nextUnitId: 1,
@@ -282,6 +343,8 @@ export function createDemoWorld(map) {
   // База противника
   addPrebuilt("town", map.width - 9, map.height - 9, 1);
   addPrebuilt("house", map.width - 13, map.height - 7, 1);
+  addPrebuilt("house", map.width - 6, map.height - 13, 1);
+  addPrebuilt("barracks", map.width - 13, map.height - 12, 1);
 
   // Ресурсные жилы
   for (let y = 0; y < map.height; y++) {
@@ -334,6 +397,8 @@ function createBuilding(world, kind, tx, ty, team, progress, prebuilt = false) {
     h: def.h,
     team,
     progress,
+    hp: def.hp,
+    maxHp: def.hp,
     queue: []
   };
 
@@ -418,6 +483,23 @@ export function buildingAtTile(world, tx, ty) {
   return null;
 }
 
+export function unitNearTile(world, tx, ty, team = null, radius = 1) {
+  let best = null;
+  let bestDistance = Infinity;
+
+  for (const unit of world.units) {
+    if (team !== null && unit.team !== team) continue;
+    const tile = unitTile(unit);
+    const distance = Math.max(Math.abs(tile.x - tx), Math.abs(tile.y - ty));
+    if (distance <= radius && distance < bestDistance) {
+      best = unit;
+      bestDistance = distance;
+    }
+  }
+
+  return best;
+}
+
 export function getPlayer(world, team) {
   return world.players.find((player) => player.team === team) || null;
 }
@@ -488,12 +570,16 @@ export function placeBuilding(world, team, kind, tx, ty) {
 }
 
 export function spawnUnit(world, type, team, tx, ty) {
+  const def = UNIT_DEFS[type];
   const unit = {
     id: world.nextUnitId++,
     type,
     team,
     x: tx * SUB + SUB / 2,
     y: ty * SUB + SUB / 2,
+    hp: def?.hp ?? 25,
+    maxHp: def?.hp ?? 25,
+    cooldown: 0,
     path: [],
     pathIndex: 0,
     moveCharge: 0,
@@ -720,6 +806,362 @@ export function issueBuild(world, unitIds, buildingId) {
   });
 
   return issued > 0;
+}
+
+function nearestEnemyUnit(world, unit, radius) {
+  const tile = unitTile(unit);
+  let best = null;
+  let bestDistance = Infinity;
+
+  for (const other of world.units) {
+    if (other.team === unit.team) continue;
+    const otherTile = unitTile(other);
+    const distance = Math.max(
+      Math.abs(otherTile.x - tile.x),
+      Math.abs(otherTile.y - tile.y)
+    );
+    if (distance <= radius && distance < bestDistance) {
+      best = other;
+      bestDistance = distance;
+    }
+  }
+
+  return best;
+}
+
+function nearestEnemyEntity(world, unit, radius) {
+  const enemyUnit = nearestEnemyUnit(world, unit, radius);
+  if (enemyUnit) return { kind: "unit", id: enemyUnit.id, entity: enemyUnit };
+
+  const tile = unitTile(unit);
+  let best = null;
+  let bestDistance = Infinity;
+
+  for (const building of world.buildings) {
+    if (building.team === unit.team) continue;
+    const bx = Math.max(building.tx, Math.min(building.tx + building.w - 1, tile.x));
+    const by = Math.max(building.ty, Math.min(building.ty + building.h - 1, tile.y));
+    const distance = Math.max(Math.abs(bx - tile.x), Math.abs(by - tile.y));
+    if (distance <= radius && distance < bestDistance) {
+      best = building;
+      bestDistance = distance;
+    }
+  }
+
+  return best ? { kind: "building", id: best.id, entity: best } : null;
+}
+
+function nearestBuildingTile(unit, building) {
+  const tile = unitTile(unit);
+  return {
+    x: Math.max(building.tx, Math.min(building.tx + building.w - 1, tile.x)),
+    y: Math.max(building.ty, Math.min(building.ty + building.h - 1, tile.y))
+  };
+}
+
+function inAttackRange(unit, target, targetKind) {
+  const tile = unitTile(unit);
+  const targetTile = targetKind === "unit" ? unitTile(target) : nearestBuildingTile(unit, target);
+  const range = UNIT_DEFS[unit.type]?.range ?? 1;
+  return (
+    Math.max(Math.abs(tile.x - targetTile.x), Math.abs(tile.y - targetTile.y)) <= range
+  );
+}
+
+function pathToAttackTarget(world, unit, target, targetKind) {
+  let adjacent = null;
+
+  if (targetKind === "unit") {
+    const tile = unitTile(target);
+    adjacent = findAdjacentTile(world, tile.x, tile.y, 1, 1, unit.id);
+  } else {
+    adjacent = findAdjacentTile(world, target.tx, target.ty, target.w, target.h, unit.id);
+  }
+
+  if (!adjacent) return false;
+  return moveUnitTo(world, unit, adjacent.x, adjacent.y);
+}
+
+function addEffect(world, type, x1, y1, x2, y2) {
+  world.effects.push({
+    type,
+    x1,
+    y1,
+    x2,
+    y2,
+    ttl: type === "arrow" ? 5 : 3
+  });
+}
+
+function destroyUnit(world, unit) {
+  const index = world.units.indexOf(unit);
+  if (index >= 0) world.units.splice(index, 1);
+}
+
+function removeResourceNodeSilently(world, node) {
+  const index = indexOf(world.map, node.tx, node.ty);
+  const position = world.resourceNodes.findIndex((item) => item.id === node.id);
+  if (position >= 0) world.resourceNodes.splice(position, 1);
+  world.resourceByTile.delete(index);
+}
+
+function destroyBuilding(world, building) {
+  const index = world.buildings.indexOf(building);
+  if (index < 0) return;
+  world.buildings.splice(index, 1);
+
+  const farmNode = world.resourceByTile.get(indexOf(world.map, building.tx, building.ty));
+  if (farmNode && farmNode.source === "farm") removeResourceNodeSilently(world, farmNode);
+
+  for (let y = building.ty; y < building.ty + building.h; y++) {
+    for (let x = building.tx; x < building.tx + building.w; x++) {
+      if (x < 0 || y < 0 || x >= world.map.width || y >= world.map.height) continue;
+      const tileIndex = indexOf(world.map, x, y);
+      if (!isTileCoveredByBuilding(world, x, y) && !world.resourceByTile.has(tileIndex)) {
+        world.blocked[tileIndex] = 0;
+      }
+    }
+  }
+
+  for (const unit of world.units) {
+    if (unit.task?.type === "build" && unit.task.buildingId === building.id) {
+      unit.task = null;
+    }
+  }
+
+  addEffect(
+    world,
+    "hit",
+    (building.tx + building.w / 2) * SUB,
+    (building.ty + building.h / 2) * SUB,
+    (building.tx + building.w / 2) * SUB,
+    (building.ty + building.h / 2) * SUB
+  );
+}
+
+function damageTarget(world, attacker, target, targetKind) {
+  const attackDef = UNIT_DEFS[attacker.type];
+  const armor =
+    targetKind === "unit"
+      ? UNIT_DEFS[target.type]?.armor ?? 0
+      : BUILDING_DEFS[target.kind]?.armor ?? 0;
+  const damage = Math.max(1, (attackDef?.attack ?? 1) - armor);
+  target.hp -= damage;
+  attacker.cooldown = attackDef?.cooldown ?? 30;
+
+  if (targetKind === "unit") {
+    addEffect(
+      world,
+      attackDef?.range > 1 ? "arrow" : "hit",
+      attacker.x,
+      attacker.y,
+      target.x,
+      target.y
+    );
+  } else {
+    const tx = (target.tx + target.w / 2) * SUB;
+    const ty = (target.ty + target.h / 2) * SUB;
+    addEffect(world, attackDef?.range > 1 ? "arrow" : "hit", attacker.x, attacker.y, tx, ty);
+  }
+
+  if (target.hp <= 0) {
+    if (targetKind === "unit") destroyUnit(world, target);
+    else destroyBuilding(world, target);
+    return true;
+  }
+
+  return false;
+}
+
+export function issueAttack(world, unitIds, targetKind, targetId) {
+  const target =
+    targetKind === "unit"
+      ? world.units.find((unit) => unit.id === targetId)
+      : buildingById(world, targetId);
+  if (!target) return false;
+
+  const units = world.units.filter(
+    (unit) => unitIds.includes(unit.id) && unit.team !== target.team
+  );
+  let issued = 0;
+
+  for (const unit of units) {
+    unit.task = { type: "attack", targetKind, targetId };
+    if (inAttackRange(unit, target, targetKind)) {
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.moveCharge = 0;
+      issued++;
+    } else if (pathToAttackTarget(world, unit, target, targetKind)) {
+      issued++;
+    } else {
+      unit.task = null;
+    }
+  }
+
+  return issued > 0;
+}
+
+function tickCombat(world) {
+  for (const unit of world.units) {
+    if (unit.cooldown > 0) unit.cooldown--;
+  }
+
+  for (const unit of [...world.units]) {
+    if (!world.units.includes(unit)) continue;
+    const task = unit.task;
+
+    if (task?.type === "attack") {
+      let target =
+        task.targetKind === "unit"
+          ? world.units.find((item) => item.id === task.targetId)
+          : buildingById(world, task.targetId);
+
+      if (!target) {
+        unit.task = null;
+        continue;
+      }
+
+      if (task.targetKind === "building") {
+        const defender = nearestEnemyUnit(world, unit, 3);
+        if (defender) {
+          task.targetKind = "unit";
+          task.targetId = defender.id;
+          target = defender;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.moveCharge = 0;
+        }
+      }
+
+      if (inAttackRange(unit, target, task.targetKind)) {
+        unit.path = [];
+        unit.pathIndex = 0;
+        unit.moveCharge = 0;
+        if (unit.cooldown <= 0) {
+          const killed = damageTarget(world, unit, target, task.targetKind);
+          if (killed) unit.task = null;
+        }
+      } else if (unit.path.length === 0) {
+        if (!pathToAttackTarget(world, unit, target, task.targetKind)) {
+          unit.task = null;
+        }
+      }
+
+      continue;
+    }
+
+    if (!unit.task && unit.path.length === 0 && UNIT_DEFS[unit.type]?.military) {
+      const enemy = nearestEnemyEntity(world, unit, UNIT_DEFS[unit.type].aggro ?? 7);
+      if (enemy) {
+        unit.task = { type: "attack", targetKind: enemy.kind, targetId: enemy.id };
+        if (!inAttackRange(unit, enemy.entity, enemy.kind)) {
+          if (!pathToAttackTarget(world, unit, enemy.entity, enemy.kind)) {
+            unit.task = null;
+          }
+        }
+      }
+    }
+  }
+}
+
+function nearestResourceFor(world, unit, types) {
+  const tile = unitTile(unit);
+  let best = null;
+  let bestDistance = Infinity;
+
+  for (const node of world.resourceNodes) {
+    if (!types.includes(node.type) || node.amount <= 0) continue;
+    const distance = Math.abs(node.tx - tile.x) + Math.abs(node.ty - tile.y);
+    if (distance < bestDistance) {
+      best = node;
+      bestDistance = distance;
+    }
+  }
+
+  return best;
+}
+
+function tickAI(world) {
+  const ai = world.ai;
+  if (!ai || world.result) return;
+
+  if (ai.attackTimer > 0) ai.attackTimer--;
+  ai.decisionTimer++;
+
+  if (ai.decisionTimer < 40) return;
+  ai.decisionTimer = 0;
+
+  const team = ai.team;
+  const town = world.buildings.find(
+    (building) => building.team === team && building.kind === "town" && isBuildingComplete(building)
+  );
+  const barracks = world.buildings.find(
+    (building) => building.team === team && building.kind === "barracks" && isBuildingComplete(building)
+  );
+
+  for (const unit of world.units) {
+    if (unit.team !== team || unit.type !== "villager" || unit.task || unit.path.length > 0) {
+      continue;
+    }
+    const node = nearestResourceFor(world, unit, ["food", "wood", "gold"]);
+    if (node) issueGather(world, [unit.id], node.id);
+  }
+
+  const villagers = world.units.filter((unit) => unit.team === team && unit.type === "villager").length;
+  if (town && town.queue.length === 0 && villagers < 6) {
+    queueUnit(world, town.id, "villager");
+  }
+
+  if (barracks && barracks.queue.length === 0) {
+    const type = ai.unitToggle % 2 === 0 ? "militia" : "archer";
+    ai.unitToggle++;
+    queueUnit(world, barracks.id, type);
+  }
+
+  const army = world.units.filter(
+    (unit) => unit.team === team && UNIT_DEFS[unit.type]?.military
+  );
+
+  if (army.length >= 4 && ai.attackTimer <= 0) {
+    const playerTown = world.buildings.find(
+      (building) => building.team === 0 && building.kind === "town"
+    );
+    const playerBuilding = world.buildings.find((building) => building.team === 0);
+    const playerUnit = world.units.find((unit) => unit.team === 0);
+    const target = playerTown || playerBuilding || playerUnit;
+
+    if (target) {
+      const targetKind = target.kind ? "building" : "unit";
+      issueAttack(world, army.map((unit) => unit.id), targetKind, target.id);
+      ai.attackTimer = 600;
+    }
+  }
+}
+
+function tickEffects(world) {
+  if (world.effects.length === 0) return;
+  for (const effect of world.effects) effect.ttl--;
+  world.effects = world.effects.filter((effect) => effect.ttl > 0);
+}
+
+function checkResult(world) {
+  if (world.result) return;
+
+  const playerTowns = world.buildings.filter(
+    (building) => building.team === 0 && building.kind === "town"
+  ).length;
+  const enemyTowns = world.buildings.filter(
+    (building) => building.team === 1 && building.kind === "town"
+  ).length;
+
+  if (playerTowns === 0 && enemyTowns === 0) {
+    world.result = { winner: null, reason: "Обе ратуши уничтожены" };
+  } else if (playerTowns === 0) {
+    world.result = { winner: 1, reason: "Ваша ратуша уничтожена" };
+  } else if (enemyTowns === 0) {
+    world.result = { winner: 0, reason: "Ратуша противника уничтожена" };
+  }
 }
 
 function startDropOff(world, unit) {
@@ -1073,11 +1515,17 @@ function moveUnits(world) {
 }
 
 export function tickWorld(world) {
+  if (world.result) return;
+
   moveUnits(world);
   tickUnitTasks(world);
+  tickCombat(world);
   tickConstruction(world);
   tickProduction(world);
+  tickAI(world);
+  tickEffects(world);
   separateUnits(world);
+  checkResult(world);
   world.tick++;
 }
 
@@ -1098,13 +1546,13 @@ export function worldChecksum(world) {
 
   for (const unit of world.units) {
     parts.push(
-      `u${unit.id}:${unit.type}:${unit.team}:${unit.x}:${unit.y}:${unit.carry}:${unit.moveCharge}:${unit.task?.phase || "-"}`
+      `u${unit.id}:${unit.type}:${unit.team}:${unit.x}:${unit.y}:${unit.hp}:${unit.cooldown}:${unit.carry}:${unit.moveCharge}:${unit.task?.type || "-"}:${unit.task?.phase || "-"}:${unit.task?.targetId || "-"}`
     );
   }
 
   for (const building of world.buildings) {
     parts.push(
-      `b${building.id}:${building.kind}:${building.team}:${building.progress}:${building.queue.length}`
+      `b${building.id}:${building.kind}:${building.team}:${building.progress}:${building.hp}:${building.queue.length}`
     );
   }
 
@@ -1113,6 +1561,16 @@ export function worldChecksum(world) {
       `p${player.team}:${player.resources.food}:${player.resources.wood}:${player.resources.gold}:${player.resources.stone}:${player.resources.iron}`
     );
   }
+
+  if (world.ai) {
+    parts.push(`ai:${world.ai.attackTimer}:${world.ai.decisionTimer}:${world.ai.unitToggle}`);
+  }
+
+  if (world.result) {
+    parts.push(`result:${world.result.winner}:${world.result.reason}`);
+  }
+
+  parts.push(`effects:${world.effects.length}`);
 
   return checksumBytes(new TextEncoder().encode(parts.join("|")));
 }
