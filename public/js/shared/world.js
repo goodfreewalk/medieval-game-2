@@ -197,6 +197,12 @@ export function canStand(world, x, y) {
   return isTileWalkable(world, Math.floor(x / SUB), Math.floor(y / SUB));
 }
 
+// Скорость передвижения по клетке в процентах от обычной.
+export function terrainSpeedPercent(world, x, y) {
+  if (x < 0 || y < 0 || x >= world.map.width || y >= world.map.height) return 0;
+  return TERRAIN_INFO[world.map.tiles[indexOf(world.map, x, y)]]?.speed ?? 100;
+}
+
 function isTileCoveredByBuilding(world, x, y) {
   for (const building of world.buildings) {
     if (x >= building.tx && x < building.tx + building.w && y >= building.ty && y < building.ty + building.h) {
@@ -490,6 +496,7 @@ export function spawnUnit(world, type, team, tx, ty) {
     y: ty * SUB + SUB / 2,
     path: [],
     pathIndex: 0,
+    moveCharge: 0,
     task: null,
     carryType: null,
     carry: 0
@@ -995,62 +1002,72 @@ function separateUnits(world) {
 
 function moveUnits(world) {
   for (const unit of world.units) {
-    if (unit.path.length === 0) continue;
+    if (unit.path.length === 0) {
+      unit.moveCharge = 0;
+      continue;
+    }
 
+    const tile = unitTile(unit);
+    const factor = terrainSpeedPercent(world, tile.x, tile.y);
     const speed = UNIT_DEFS[unit.type]?.speed ?? 20;
-    let budget = Math.max(1, Math.round((speed * TICK_MS) / 1000));
+    const gain = Math.max(0, Math.round((factor * speed) / 20));
 
-    while (budget > 0 && unit.pathIndex < unit.path.length) {
+    unit.moveCharge = Math.min(300, (unit.moveCharge || 0) + gain);
+
+    while (unit.moveCharge >= 100 && unit.pathIndex < unit.path.length) {
       const waypoint = unit.path[unit.pathIndex];
       const dx = waypoint.x - unit.x;
       const dy = waypoint.y - unit.y;
 
       if (dx === 0 && dy === 0) {
         unit.pathIndex++;
+        unit.moveCharge -= 100;
         continue;
       }
 
       const absX = Math.abs(dx);
       const absY = Math.abs(dy);
 
-      if (absX <= budget && absY <= budget) {
+      if (absX <= 1 && absY <= 1) {
         unit.x = waypoint.x;
         unit.y = waypoint.y;
         unit.pathIndex++;
-        budget -= Math.max(absX, absY);
+        unit.moveCharge -= 100;
         continue;
       }
 
-      const stepX = Math.sign(dx) * Math.min(absX, budget);
-      const stepY = Math.sign(dy) * Math.min(absY, budget);
+      const stepX = Math.sign(dx);
+      const stepY = Math.sign(dy);
 
       if (canStand(world, unit.x + stepX, unit.y + stepY)) {
         unit.x += stepX;
         unit.y += stepY;
-        budget -= Math.max(Math.abs(stepX), Math.abs(stepY));
+        unit.moveCharge -= 100;
         continue;
       }
 
-      if (stepX !== 0 && canStand(world, unit.x + stepX, unit.y)) {
+      if (canStand(world, unit.x + stepX, unit.y)) {
         unit.x += stepX;
-        budget -= Math.abs(stepX);
+        unit.moveCharge -= 100;
         continue;
       }
 
-      if (stepY !== 0 && canStand(world, unit.x, unit.y + stepY)) {
+      if (canStand(world, unit.x, unit.y + stepY)) {
         unit.y += stepY;
-        budget -= Math.abs(stepY);
+        unit.moveCharge -= 100;
         continue;
       }
 
       unit.path = [];
       unit.pathIndex = 0;
+      unit.moveCharge = 0;
       break;
     }
 
     if (unit.pathIndex >= unit.path.length) {
       unit.path = [];
       unit.pathIndex = 0;
+      unit.moveCharge = 0;
     }
   }
 }
@@ -1081,7 +1098,7 @@ export function worldChecksum(world) {
 
   for (const unit of world.units) {
     parts.push(
-      `u${unit.id}:${unit.type}:${unit.team}:${unit.x}:${unit.y}:${unit.carry}:${unit.task?.phase || "-"}`
+      `u${unit.id}:${unit.type}:${unit.team}:${unit.x}:${unit.y}:${unit.carry}:${unit.moveCharge}:${unit.task?.phase || "-"}`
     );
   }
 

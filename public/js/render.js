@@ -557,6 +557,58 @@ function drawSelectionBox(ctx, view, rectangle) {
   ctx.setLineDash([]);
 }
 
+function findOccludingBuildings(world, offsetX) {
+  const occluding = new Set();
+
+  for (const building of world.buildings) {
+    const top = tileToProjected(building.tx, building.ty);
+    const right = tileToProjected(building.tx + building.w, building.ty);
+    const bottom = tileToProjected(building.tx + building.w, building.ty + building.h);
+    const left = tileToProjected(building.tx, building.ty + building.h);
+
+    const bodyHeight =
+      building.kind === "town" ? 88 : building.kind === "tower" ? 94 : 56;
+    const minX = Math.min(top.x, right.x, bottom.x, left.x) + offsetX - 8;
+    const maxX = Math.max(top.x, right.x, bottom.x, left.x) + offsetX + 8;
+    const minY = Math.min(top.y, right.y, bottom.y, left.y) - bodyHeight;
+    const maxY = Math.max(top.y, right.y, bottom.y, left.y) + 8;
+    const buildingDepth = building.tx + building.w + building.ty + building.h;
+
+    for (const unit of world.units) {
+      const unitDepth = (unit.x + unit.y) / SUB;
+      if (unitDepth >= buildingDepth) continue;
+
+      const tileX = Math.floor(unit.x / SUB);
+      const tileY = Math.floor(unit.y / SUB);
+      if (
+        tileX >= building.tx &&
+        tileX < building.tx + building.w &&
+        tileY >= building.ty &&
+        tileY < building.ty + building.h
+      ) {
+        continue;
+      }
+
+      const point = tileToProjected(unit.x / SUB, unit.y / SUB);
+      const screenX = point.x + offsetX;
+      const bodyTop = point.y - 26;
+      const bodyBottom = point.y + 4;
+
+      if (
+        screenX >= minX &&
+        screenX <= maxX &&
+        bodyBottom >= minY &&
+        bodyTop <= maxY
+      ) {
+        occluding.add(building.id);
+        break;
+      }
+    }
+  }
+
+  return occluding;
+}
+
 export class WorldRenderer {
   constructor(map, world) {
     const baked = bakeTerrain(map);
@@ -616,6 +668,7 @@ export class WorldRenderer {
     }
 
     const drawables = createResourceDrawables(this.world);
+    const occluding = findOccludingBuildings(this.world, this.offsetX);
 
     for (const building of this.world.buildings) {
       drawables.push({
@@ -637,7 +690,12 @@ export class WorldRenderer {
 
     for (const object of drawables) {
       if (object.type === "building") {
-        if (object.progress < BUILD_PROGRESS_MAX) ctx.globalAlpha = 0.55;
+        const alpha = occluding.has(object.id)
+          ? 0.5
+          : object.progress < BUILD_PROGRESS_MAX
+            ? 0.55
+            : 1;
+        ctx.globalAlpha = alpha;
         drawBuilding(ctx, object, this.offsetX);
         ctx.globalAlpha = 1;
         if (object.progress < BUILD_PROGRESS_MAX) {

@@ -512,9 +512,9 @@ function updateHud(dt) {
   updateResourceBar();
 
   const hover = input.hover;
-  const tileName = hover
-    ? TERRAIN_INFO[map.tiles[hover.y * map.width + hover.x]]?.name || "?"
-    : "—";
+  const tile = hover ? TERRAIN_INFO[map.tiles[hover.y * map.width + hover.x]] : null;
+  const tileName = tile?.name || "—";
+  const tileSpeed = tile?.speed ?? 100;
 
   if (hover) {
     const node = resourceAt(world, hover.x, hover.y);
@@ -522,7 +522,8 @@ function updateHud(dt) {
     let extra = "";
     if (node) extra = ` · ${RESOURCE_NAMES[node.type]} ${node.amount}`;
     else if (building) extra = ` · ${BUILDING_DEFS[building.kind].name}`;
-    tileInfo.textContent = `${hover.x}:${hover.y} • ${tileName}${extra} • выбрано: ${selected.size}`;
+    const speedNote = tileSpeed < 100 ? ` · скорость ${tileSpeed}%` : "";
+    tileInfo.textContent = `${hover.x}:${hover.y} • ${tileName}${speedNote}${extra} • выбрано: ${selected.size}`;
   } else {
     tileInfo.textContent = `выбрано: ${selected.size}`;
   }

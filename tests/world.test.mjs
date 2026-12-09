@@ -8,6 +8,7 @@ import {
   tickWorld,
   positionsChecksum,
   isTileWalkable,
+  terrainSpeedPercent,
   SUB
 } from "../public/js/shared/world.js";
 
@@ -25,6 +26,21 @@ test("движение юнитов детерминировано", () => {
   }
 
   assert.equal(run(), run());
+});
+
+test("лес и ягоды замедляют движение", () => {
+  const map = createMap(16, 16, 1);
+  const world = { map };
+
+  map.tiles[0] = TERRAIN.GRASS;
+  map.tiles[1] = TERRAIN.FOREST;
+  map.tiles[2] = TERRAIN.BERRY;
+  map.tiles[3] = TERRAIN.WATER;
+
+  assert.equal(terrainSpeedPercent(world, 0, 0), 100);
+  assert.equal(terrainSpeedPercent(world, 1, 0), 50);
+  assert.equal(terrainSpeedPercent(world, 2, 0), 75);
+  assert.equal(terrainSpeedPercent(world, 3, 0), 0);
 });
 
 test("юниты не остаются на воде и в зданиях", () => {
