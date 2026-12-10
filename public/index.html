@@ -55,13 +55,6 @@
 
       <div id="onlinePanel" class="start-section">
         <input id="playerName" maxlength="24" placeholder="Ваше имя">
-        <label class="start-field">
-          <span>Формат игры</span>
-          <select id="formatSelect">
-            <option value="1v1">1 на 1</option>
-            <option value="2v2">2 на 2</option>
-          </select>
-        </label>
         <div class="start-row">
           <button id="createRoomBtn" class="start-primary">Создать комнату</button>
         </div>
@@ -69,19 +62,21 @@
           <input id="roomCodeInput" maxlength="4" placeholder="Код комнаты">
           <button id="joinRoomBtn">Войти</button>
         </div>
-        <p class="start-hint">В лобби можно заменить свободное место на бота. Против ботов — тестовые ресурсы ×10 и перемирие 5 минут.</p>
+        <div class="start-row">
+          <button id="joinSpectatorBtn">Смотреть как наблюдатель</button>
+        </div>
+        <p class="start-hint">До 6 игроков и 4 наблюдателей. Карта, места, команды, цвета и боты настраиваются в лобби.</p>
       </div>
 
       <div id="lobbyPanel" class="start-section hidden">
         <div class="lobby-code">Комната <b id="lobbyCode">—</b></div>
-        <div class="lobby-format">
-          <span>Формат: <b id="lobbyFormat">1 на 1</b></span>
-          <select id="lobbyFormatSelect" class="hidden">
-            <option value="1v1">1 на 1</option>
-            <option value="2v2">2 на 2</option>
-          </select>
+        <div class="lobby-map">
+          <span>Карта:</span>
+          <b id="lobbyMapName">—</b>
+          <select id="lobbyMapSelect" class="hidden"></select>
         </div>
         <ul id="lobbyPlayers" class="lobby-players"></ul>
+        <p class="lobby-spectators">Наблюдатели: <span id="lobbySpectators">—</span></p>
         <div class="start-actions">
           <button id="readyBtn">Готов</button>
           <button id="startGameBtn" class="start-primary">Начать игру</button>

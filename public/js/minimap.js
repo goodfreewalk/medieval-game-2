@@ -1,7 +1,11 @@
 import { tileToProjected, projectedToTile } from "./shared/iso.js";
 import { SUB } from "./shared/world.js";
+import { playerColorValue } from "./shared/constants.js";
 
-const TEAM_COLORS = ["#5f93df", "#d06a54"];
+function ownerColor(world, owner) {
+  const player = world.players.find((item) => item.id === owner);
+  return playerColorValue(player?.color);
+}
 
 export class Minimap {
   constructor(canvas, map, renderer) {
@@ -112,7 +116,7 @@ export class Minimap {
     for (const unit of world.units) {
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);
       const mini = this.worldToMini(point.x + this.offsetX, point.y);
-      ctx.fillStyle = selected.has(unit.id) ? "#ffe08a" : TEAM_COLORS[unit.team] || TEAM_COLORS[0];
+      ctx.fillStyle = selected.has(unit.id) ? "#ffe08a" : ownerColor(world, unit.owner);
       ctx.beginPath();
       ctx.arc(mini.x, mini.y, selected.has(unit.id) ? 3 : 2.2, 0, Math.PI * 2);
       ctx.fill();

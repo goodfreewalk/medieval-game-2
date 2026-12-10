@@ -1,4 +1,4 @@
-import { TILE_W, TILE_H, TERRAIN } from "./shared/constants.js";
+import { TILE_W, TILE_H, TERRAIN, playerColorValue } from "./shared/constants.js";
 import { tileToProjected } from "./shared/iso.js";
 import { SUB, UNIT_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
 
@@ -14,7 +14,10 @@ const TILE_COLORS = {
   [TERRAIN.BERRY]: ["#5f8f4a", "#588547", "#669550"]
 };
 
-const TEAM_COLORS = ["#4f7fc9", "#b6543f"];
+function ownerColor(world, owner) {
+  const player = world.players.find((item) => item.id === owner);
+  return playerColorValue(player?.color);
+}
 
 function hash2(x, y) {
   let h = Math.imul(x + 1, 374761393) ^ Math.imul(y + 1, 668265263);
@@ -227,8 +230,8 @@ function drawFlag(ctx, x, y, color, height = 30) {
   );
 }
 
-function drawBuilding(ctx, object, offsetX) {
-  const { tx, ty, w, h, kind, team } = object;
+function drawBuilding(ctx, object, offsetX, color) {
+  const { tx, ty, w, h, kind } = object;
   const top = pointAt(tx, ty, offsetX);
   const right = pointAt(tx + w, ty, offsetX);
   const bottom = pointAt(tx + w, ty + h, offsetX);
@@ -275,7 +278,7 @@ function drawBuilding(ctx, object, offsetX) {
   }
 
   if (kind === "town" || kind === "tower") {
-    drawFlag(ctx, apex.x, apex.y, TEAM_COLORS[team] || TEAM_COLORS[0], kind === "town" ? 34 : 28);
+    drawFlag(ctx, apex.x, apex.y, color, kind === "town" ? 34 : 28);
   }
 }
 
@@ -450,10 +453,9 @@ function drawNodeStatus(ctx, object, offsetX) {
   }
 }
 
-function drawRallyMarker(ctx, building, offsetX) {
+function drawRallyMarker(ctx, building, offsetX, color) {
   if (!building.rally) return;
   const point = pointAt(building.rally.x + 0.5, building.rally.y + 0.5, offsetX);
-  const color = TEAM_COLORS[building.team] || TEAM_COLORS[0];
 
   ctx.strokeStyle = "rgba(255, 255, 255, 0.5)";
   ctx.lineWidth = 1;
@@ -590,10 +592,9 @@ function drawPlacementGhost(ctx, placement, offsetX, zoom) {
   }
 }
 
-function drawUnit(ctx, object, offsetX, selected) {
+function drawUnit(ctx, object, offsetX, selected, color) {
   const unit = object.unit;
   const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
-  const color = TEAM_COLORS[unit.team] || TEAM_COLORS[0];
   const def = UNIT_DEFS[unit.type] || {};
 
   if (selected) {
@@ -897,7 +898,7 @@ export class WorldRenderer {
             ? 0.55
             : 1;
         ctx.globalAlpha = alpha;
-        drawBuilding(ctx, object, this.offsetX);
+        drawBuilding(ctx, object, this.offsetX, ownerColor(this.world, object.owner));
         ctx.globalAlpha = 1;
         if (object.progress < BUILD_PROGRESS_MAX) {
           drawBuildingProgress(ctx, object, this.offsetX);
@@ -918,13 +919,24 @@ export class WorldRenderer {
         drawResource(ctx, object, this.offsetX);
         drawNodeStatus(ctx, object, this.offsetX);
       } else if (object.type === "unit") {
-        drawUnit(ctx, object, this.offsetX, state.selected.has(object.unit.id));
+        drawUnit(
+          ctx,
+          object,
+          this.offsetX,
+          state.selected.has(object.unit.id),
+          ownerColor(this.world, object.unit.owner)
+        );
       }
     }
 
     for (const building of this.world.buildings) {
-      if (building.rally && building.team === state.localTeam) {
-        drawRallyMarker(ctx, building, this.offsetX);
+      if (building.rally && building.owner === state.localSeat) {
+        drawRallyMarker(
+          ctx,
+          building,
+          this.offsetX,
+          ownerColor(this.world, building.owner)
+        );
       }
     }
 

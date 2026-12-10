@@ -356,9 +356,10 @@ h1 {
   inset: 0;
   z-index: 8;
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
   padding: 20px;
+  overflow-y: auto;
   background:
     radial-gradient(circle at 50% 0%, rgba(122, 92, 34, 0.25), transparent 55%),
     rgba(4, 6, 4, 0.86);
@@ -549,9 +550,9 @@ h1 {
 
 .lobby-players li {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   padding: 8px 10px;
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 7px;
@@ -560,17 +561,116 @@ h1 {
   font-size: 12px;
 }
 
+.seat-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.seat-main b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .lobby-players li span {
   color: var(--muted);
   font-size: 10px;
 }
 
-.lobby-players li b {
+.seat-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.seat-controls select,
+.seat-ally {
+  font-size: 10px;
+}
+
+.seat-controls select {
+  max-width: 150px;
+  padding: 4px 6px;
+  border: 1px solid #464a3b;
+  border-radius: 6px;
+  background: #10140e;
+  color: var(--ink);
+  font: inherit;
+  font-size: 10px;
+}
+
+.color-swatch {
+  width: 18px;
+  height: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+}
+
+.seat-ally {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.lobby-map {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lobby-map b {
+  color: var(--gold);
+}
+
+.lobby-map select {
   flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  padding: 5px 7px;
+  border: 1px solid #464a3b;
+  border-radius: 6px;
+  background: #10140e;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+}
+
+.lobby-spectators {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.transfer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.transfer-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.transfer-grid input {
+  width: 100%;
+  padding: 5px 6px;
+  border: 1px solid #464a3b;
+  border-radius: 6px;
+  background: #10140e;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
 }
 
 .lobby-players li.is-ready span {

@@ -28,3 +28,20 @@ export const TERRAIN_INFO = Object.freeze({
   [TERRAIN.IRON]: { name: "Железо", color: "#6f7780", walkable: true, speed: 100 },
   [TERRAIN.BERRY]: { name: "Ягоды", color: "#5f8f4a", walkable: true, speed: 75 }
 });
+
+// Цвета игроков. Используются в лобби, на карте и на миникарте.
+export const PLAYER_COLORS = Object.freeze([
+  { id: "blue", name: "Синий", value: "#4f7fc9" },
+  { id: "red", name: "Красный", value: "#c05545" },
+  { id: "green", name: "Зелёный", value: "#4f9a52" },
+  { id: "yellow", name: "Жёлтый", value: "#d8b44d" },
+  { id: "purple", name: "Фиолетовый", value: "#8b6cc1" },
+  { id: "orange", name: "Оранжевый", value: "#d07a3a" },
+  { id: "teal", name: "Бирюзовый", value: "#3fa6a0" },
+  { id: "black", name: "Чёрный", value: "#4a4a4a" }
+]);
+
+export function playerColorValue(colorId) {
+  return PLAYER_COLORS.find((color) => color.id === colorId)?.value || PLAYER_COLORS[0].value;
+}
+

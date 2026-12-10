@@ -116,8 +116,13 @@ export class OnlineMatch {
     world.effects = message.effects || [];
     this.lastChecksum = message.checksum || null;
     world.players = (message.players || []).map((player) => ({
-      id: player.team,
+      id: player.id,
       team: player.team,
+      color: player.color,
+      name: player.name,
+      bot: Boolean(player.bot),
+      difficulty: player.difficulty || "medium",
+      allowAllyControl: Boolean(player.allowAllyControl),
       resources: { ...player.resources },
       techs: { ...(player.techs || { mining: false, farming: false }) },
       research: player.research ? { ...player.research } : null

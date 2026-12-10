@@ -1,4 +1,4 @@
-import { TERRAIN, TERRAIN_INFO } from "./constants.js";
+import { TERRAIN, TERRAIN_INFO, PLAYER_COLORS } from "./constants.js";
 import { findPath, findNearestWalkable, simplifyPath } from "./pathfinding.js";
 import { checksumBytes } from "./checksum.js";
 
@@ -329,22 +329,7 @@ export function createEmptyWorld(map) {
     effects: [],
     result: null,
     ai: null,
-    players: [
-      {
-        id: 0,
-        team: 0,
-        resources: { food: 0, wood: 0, gold: 0, stone: 0, iron: 0 },
-        techs: { mining: false, farming: false },
-        research: null
-      },
-      {
-        id: 1,
-        team: 1,
-        resources: { food: 0, wood: 0, gold: 0, stone: 0, iron: 0 },
-        techs: { mining: false, farming: false },
-        research: null
-      }
-    ],
+    players: [],
     nextUnitId: 1,
     nextBuildingId: 1,
     nextResourceId: 1,
@@ -353,7 +338,19 @@ export function createEmptyWorld(map) {
   };
 }
 
-function spawnNear(world, type, team, tx, ty) {
+function defaultSpawnForSeat(map, seatId) {
+  const spawns = map.spawns || [
+    { x: 8, y: 8 },
+    { x: map.width - 9, y: map.height - 9 }
+  ];
+  return spawns[seatId] || spawns[spawns.length - 1] || { x: 8, y: 8 };
+}
+
+function defaultColorForSeat(seatId) {
+  return PLAYER_COLORS[seatId % PLAYER_COLORS.length].id;
+}
+
+function spawnNear(world, type, owner, tx, ty) {
   let spot = null;
 
   for (let radius = 0; radius < 10 && !spot; radius++) {
@@ -371,53 +368,62 @@ function spawnNear(world, type, team, tx, ty) {
   }
 
   if (!spot) return null;
-  return spawnUnit(world, type, team, spot.x, spot.y);
+  return spawnUnit(world, type, owner, spot.x, spot.y);
 }
 
-// Приводит стартовые условия команд к симметричным для онлайна.
-// Карта остаётся общей демо-картой, но здания, юниты, лимит и ресурсы равны.
+// Приводит стартовые условия всех мест к симметричным для онлайна.
 export function prepareArena(world) {
-  const extraHouse = world.buildings.find(
-    (building) =>
-      building.team === 1 &&
-      building.kind === "house" &&
-      building.tx === world.map.width - 6
-  );
-
-  if (extraHouse) {
-    destroyBuilding(world, extraHouse);
-    world.effects.length = 0;
-  }
-
-  const extraMilitia = world.units.find(
-    (unit) => unit.team === 1 && unit.type === "militia"
-  );
-  if (extraMilitia) {
-    const index = world.units.indexOf(extraMilitia);
-    if (index >= 0) world.units.splice(index, 1);
-  }
-
-  const spots = [
-    [world.map.width - 10, world.map.height - 9],
-    [world.map.width - 11, world.map.height - 9],
-    [world.map.width - 12, world.map.height - 9],
-    [world.map.width - 9, world.map.height - 9]
-  ];
-
-  for (const [x, y] of spots) {
-    spawnNear(world, "villager", 1, x, y);
-  }
-
   const resources = { food: 300, wood: 300, gold: 200, stone: 150, iron: 100 };
-  world.players[0].resources = { ...resources };
-  world.players[1].resources = { ...resources };
+  for (const player of world.players) {
+    player.resources = { ...resources };
+  }
   world.result = null;
-
+  world.effects.length = 0;
   return world;
+}
+
+function normalizeSeats(options) {
+  if (Array.isArray(options.seats) && options.seats.length > 0) {
+    return options.seats
+      .map((seat, index) => ({
+        id: Number.isInteger(seat.id) ? seat.id : index,
+        team: Number.isInteger(seat.team) ? seat.team : index === 0 ? 0 : 1,
+        color: seat.color || defaultColorForSeat(index),
+        name: seat.name || `Игрок ${index + 1}`,
+        bot: Boolean(seat.bot),
+        difficulty: seat.difficulty || "medium",
+        allowAllyControl: Boolean(seat.allowAllyControl)
+      }))
+      .sort((first, second) => first.id - second.id);
+  }
+
+  return [
+    {
+      id: 0,
+      team: 0,
+      color: defaultColorForSeat(0),
+      name: "Игрок 1",
+      bot: false,
+      difficulty: "medium",
+      allowAllyControl: false
+    },
+    {
+      id: 1,
+      team: 1,
+      color: defaultColorForSeat(1),
+      name: "Противник",
+      bot: Boolean(options.ai),
+      difficulty: options.aiDifficulty || "medium",
+      allowAllyControl: false
+    }
+  ];
 }
 
 export function createDemoWorld(map, options = {}) {
   const playerMultiplier = options.playerResourceMultiplier ?? 1;
+  const seats = normalizeSeats(options);
+  const aiStates = [];
+
   const world = {
     map,
     blocked: new Uint8Array(map.width * map.height),
@@ -431,37 +437,8 @@ export function createDemoWorld(map, options = {}) {
     })),
     effects: [],
     result: null,
-    ai: options.ai
-      ? {
-          team: 1,
-          decisionTimer: 0,
-          attackTimer: 0,
-          unitToggle: 0,
-          truceUntil: options.aiTruceTicks ?? 0
-        }
-      : null,
-    players: [
-      {
-        id: 0,
-        team: 0,
-        resources: {
-          food: 200 * playerMultiplier,
-          wood: 200 * playerMultiplier,
-          gold: 100 * playerMultiplier,
-          stone: 100 * playerMultiplier,
-          iron: 50 * playerMultiplier
-        },
-        techs: { mining: false, farming: false },
-        research: null
-      },
-      {
-        id: 1,
-        team: 1,
-        resources: { food: 300, wood: 300, gold: 200, stone: 100, iron: 50 },
-        techs: { mining: false, farming: false },
-        research: null
-      }
-    ],
+    ai: null,
+    players: [],
     nextUnitId: 1,
     nextBuildingId: 1,
     nextResourceId: 1,
@@ -469,20 +446,51 @@ export function createDemoWorld(map, options = {}) {
     tick: 0
   };
 
-  function addPrebuilt(kind, tx, ty, team) {
-    createBuilding(world, kind, tx, ty, team, BUILD_PROGRESS_MAX, true);
+  for (const seat of seats) {
+    world.players.push({
+      id: seat.id,
+      team: seat.team,
+      color: seat.color,
+      name: seat.name,
+      bot: seat.bot,
+      difficulty: seat.difficulty,
+      allowAllyControl: seat.allowAllyControl,
+      resources: {
+        food: 200 * playerMultiplier,
+        wood: 200 * playerMultiplier,
+        gold: 100 * playerMultiplier,
+        stone: 100 * playerMultiplier,
+        iron: 50 * playerMultiplier
+      },
+      techs: { mining: false, farming: false },
+      research: null
+    });
+
+    if (seat.bot) {
+      aiStates.push({
+        owner: seat.id,
+        team: seat.team,
+        difficulty: seat.difficulty,
+        decisionTimer: 0,
+        attackTimer: 0,
+        unitToggle: 0,
+        truceUntil: options.aiTruceTicks ?? 0
+      });
+    }
   }
 
-  // Своя база
-  addPrebuilt("town", 5, 5, 0);
-  addPrebuilt("house", 11, 6, 0);
-  addPrebuilt("barracks", 10, 12, 0);
+  if (aiStates.length > 0) world.ai = aiStates;
 
-  // База противника
-  addPrebuilt("town", map.width - 9, map.height - 9, 1);
-  addPrebuilt("house", map.width - 13, map.height - 7, 1);
-  addPrebuilt("house", map.width - 6, map.height - 13, 1);
-  addPrebuilt("barracks", map.width - 13, map.height - 12, 1);
+  function addPrebuilt(kind, tx, ty, owner) {
+    createBuilding(world, kind, tx, ty, owner, BUILD_PROGRESS_MAX, true);
+  }
+
+  for (const seat of seats) {
+    const spawn = defaultSpawnForSeat(map, seat.id);
+    addPrebuilt("town", spawn.x - 3, spawn.y - 3, seat.id);
+    addPrebuilt("house", spawn.x + 3, spawn.y - 2, seat.id);
+    addPrebuilt("barracks", spawn.x + 2, spawn.y + 4, seat.id);
+  }
 
   const richByTile = new Map();
   for (const deposit of world.deposits) {
@@ -523,7 +531,7 @@ export function createDemoWorld(map, options = {}) {
     });
   }
 
-  function addStartingUnit(type, tx, ty, team) {
+  function addStartingUnit(type, tx, ty, owner) {
     const spot = findNearestWalkable(
       map.width,
       map.height,
@@ -532,37 +540,42 @@ export function createDemoWorld(map, options = {}) {
       ty,
       12
     ) || { x: tx, y: ty };
-    spawnUnit(world, type, team, spot.x, spot.y);
+    spawnUnit(world, type, owner, spot.x, spot.y);
   }
 
-  addStartingUnit("villager", 9, 9, 0);
-  addStartingUnit("villager", 10, 9, 0);
-  addStartingUnit("villager", 11, 9, 0);
-  addStartingUnit("villager", 9, 10, 0);
-  addStartingUnit("villager", 10, 10, 0);
-  addStartingUnit("villager", 11, 10, 0);
-  addStartingUnit("militia", 12, 9, 0);
-  addStartingUnit("archer", 12, 10, 0);
+  const startingUnits = [
+    ["villager", -1, -1],
+    ["villager", 0, -1],
+    ["villager", 1, -1],
+    ["villager", -1, 0],
+    ["villager", 0, 0],
+    ["villager", 1, 0],
+    ["militia", 2, 0],
+    ["archer", 2, 1]
+  ];
 
-  addStartingUnit("villager", map.width - 10, map.height - 10, 1);
-  addStartingUnit("villager", map.width - 11, map.height - 10, 1);
-  addStartingUnit("militia", map.width - 10, map.height - 11, 1);
-  addStartingUnit("militia", map.width - 11, map.height - 11, 1);
-  addStartingUnit("archer", map.width - 12, map.height - 10, 1);
+  for (const seat of seats) {
+    const spawn = defaultSpawnForSeat(map, seat.id);
+    for (const [type, dx, dy] of startingUnits) {
+      addStartingUnit(type, spawn.x + dx, spawn.y + dy, seat.id);
+    }
+  }
 
   return world;
 }
 
-function createBuilding(world, kind, tx, ty, team, progress, prebuilt = false) {
+function createBuilding(world, kind, tx, ty, owner, progress, prebuilt = false) {
   const def = BUILDING_DEFS[kind];
+  const player = getPlayer(world, owner);
   const building = {
     id: world.nextBuildingId++,
     kind,
+    owner,
+    team: player?.team ?? owner,
     tx,
     ty,
     w: def.w,
     h: def.h,
-    team,
     progress,
     hp: def.hp,
     maxHp: def.hp,
@@ -730,30 +743,69 @@ export function unitNearTile(world, tx, ty, team = null, radius = 1) {
   return best;
 }
 
-export function getPlayer(world, team) {
-  return world.players.find((player) => player.team === team) || null;
+export function getPlayer(world, owner) {
+  return world.players.find((player) => player.id === owner) || null;
 }
 
-export function getResources(world, team) {
-  return getPlayer(world, team)?.resources || null;
+export function getResources(world, owner) {
+  return getPlayer(world, owner)?.resources || null;
 }
 
-export function getPlayerTechs(world, team) {
-  return getPlayer(world, team)?.techs || null;
+export function getPlayerTechs(world, owner) {
+  return getPlayer(world, owner)?.techs || null;
 }
 
-export function hasTech(world, team, tech) {
-  return Boolean(getPlayer(world, team)?.techs?.[tech]);
+export function hasTech(world, owner, tech) {
+  return Boolean(getPlayer(world, owner)?.techs?.[tech]);
 }
 
-export function queueResearch(world, team, tech) {
-  const player = getPlayer(world, team);
+export function queueResearch(world, owner, tech) {
+  const player = getPlayer(world, owner);
   const def = TECH_DEFS[tech];
   if (!player || !def || player.techs[tech] || player.research) return false;
-  if (!canAfford(world, team, def.cost)) return false;
-  if (!spend(world, team, def.cost)) return false;
+  if (!canAfford(world, owner, def.cost)) return false;
+  if (!spend(world, owner, def.cost)) return false;
   player.research = { tech, remaining: def.time };
   return true;
+}
+
+export function transferResources(world, fromOwner, toOwner, amounts) {
+  const from = getPlayer(world, fromOwner);
+  const to = getPlayer(world, toOwner);
+  if (!from || !to || from.id === to.id || from.team !== to.team) return false;
+  if (!amounts || typeof amounts !== "object") return false;
+
+  const transfer = {};
+  let total = 0;
+  for (const key of RESOURCE_KEYS) {
+    const value = Number(amounts[key] || 0);
+    if (!Number.isFinite(value) || value < 0) return false;
+    const rounded = Math.floor(value);
+    if (rounded === 0) continue;
+    transfer[key] = rounded;
+    total += rounded;
+  }
+  if (total <= 0) return false;
+  if (!canAfford(world, from.id, transfer)) return false;
+
+  for (const [key, value] of Object.entries(transfer)) {
+    from.resources[key] -= value;
+    to.resources[key] += value;
+  }
+  return true;
+}
+
+export function isAllied(world, firstOwner, secondOwner) {
+  const first = getPlayer(world, firstOwner);
+  const second = getPlayer(world, secondOwner);
+  return Boolean(first && second && first.team === second.team);
+}
+
+export function canCommandUnit(world, owner, unit) {
+  if (!unit) return false;
+  if (unit.owner === owner) return true;
+  if (!isAllied(world, owner, unit.owner)) return false;
+  return Boolean(getPlayer(world, unit.owner)?.allowAllyControl);
 }
 
 function tickResearch(world) {
@@ -767,8 +819,8 @@ function tickResearch(world) {
   }
 }
 
-export function canAfford(world, team, cost) {
-  const resources = getResources(world, team);
+export function canAfford(world, owner, cost) {
+  const resources = getResources(world, owner);
   if (!resources) return false;
   for (const [key, value] of Object.entries(cost || {})) {
     if ((resources[key] || 0) < value) return false;
@@ -785,31 +837,31 @@ export function spend(world, team, cost) {
   return true;
 }
 
-export function getPopulation(world, team) {
-  return world.units.filter((unit) => unit.team === team).length;
+export function getPopulation(world, owner) {
+  return world.units.filter((unit) => (unit.owner ?? unit.team) === owner).length;
 }
 
-export function getPopulationCap(world, team) {
+export function getPopulationCap(world, owner) {
   let cap = 0;
   for (const building of world.buildings) {
-    if (building.team !== team || !isBuildingComplete(building)) continue;
+    if ((building.owner ?? building.team) !== owner || !isBuildingComplete(building)) continue;
     cap += BUILDING_DEFS[building.kind]?.pop || 0;
   }
   return cap;
 }
 
-export function getQueuedPopulation(world, team) {
+export function getQueuedPopulation(world, owner) {
   let count = 0;
   for (const building of world.buildings) {
-    if (building.team === team) count += building.queue.length;
+    if ((building.owner ?? building.team) === owner) count += building.queue.length;
   }
   return count;
 }
 
-export function canPlaceBuilding(world, kind, tx, ty, team = 0) {
+export function canPlaceBuilding(world, kind, tx, ty, owner = 0) {
   const def = BUILDING_DEFS[kind];
   if (!def) return false;
-  if (def.requiresTech && !hasTech(world, team, def.requiresTech)) return false;
+  if (def.requiresTech && !hasTech(world, owner, def.requiresTech)) return false;
 
   if (kind === "mine") {
     const deposit = world.deposits.find(
@@ -831,12 +883,12 @@ export function canPlaceBuilding(world, kind, tx, ty, team = 0) {
   return true;
 }
 
-export function placeBuilding(world, team, kind, tx, ty) {
+export function placeBuilding(world, owner, kind, tx, ty) {
   const def = BUILDING_DEFS[kind];
-  if (!def || !canPlaceBuilding(world, kind, tx, ty, team)) return null;
-  if (!spend(world, team, def.cost)) return null;
+  if (!def || !canPlaceBuilding(world, kind, tx, ty, owner)) return null;
+  if (!spend(world, owner, def.cost)) return null;
 
-  const building = createBuilding(world, kind, tx, ty, team, 0, false);
+  const building = createBuilding(world, kind, tx, ty, owner, 0, false);
 
   if (kind === "mine") {
     const deposit = world.deposits.find(
@@ -851,12 +903,14 @@ export function placeBuilding(world, team, kind, tx, ty) {
   return building;
 }
 
-export function spawnUnit(world, type, team, tx, ty) {
+export function spawnUnit(world, type, owner, tx, ty) {
   const def = UNIT_DEFS[type];
+  const player = getPlayer(world, owner);
   const unit = {
     id: world.nextUnitId++,
     type,
-    team,
+    owner,
+    team: player?.team ?? owner,
     x: tx * SUB + SUB / 2,
     y: ty * SUB + SUB / 2,
     hp: def?.hp ?? 25,
@@ -896,13 +950,13 @@ function moveUnitTo(world, unit, tx, ty) {
   return true;
 }
 
-function findDropOff(world, team, type, unit) {
+function findDropOff(world, owner, type, unit) {
   const tile = unitTile(unit);
   let best = null;
   let bestDistance = Infinity;
 
   for (const building of world.buildings) {
-    if (building.team !== team || !isBuildingComplete(building)) continue;
+    if ((building.owner ?? building.team) !== owner || !isBuildingComplete(building)) continue;
     const def = BUILDING_DEFS[building.kind];
     if (!def?.dropOff?.includes(type)) continue;
 
@@ -920,7 +974,7 @@ function findDropOff(world, team, type, unit) {
 }
 
 function pathToDropOff(world, unit, type) {
-  const dropOff = findDropOff(world, unit.team, type, unit);
+  const dropOff = findDropOff(world, unit.owner, type, unit);
   if (!dropOff) return false;
 
   const adjacent = findAdjacentTile(
@@ -1392,61 +1446,129 @@ function nearestResourceFor(world, unit, types) {
   return best;
 }
 
-function tickAI(world) {
-  const ai = world.ai;
-  if (!ai || world.result) return;
+const AI_DIFFICULTY = {
+  easy: {
+    decisionTicks: 60,
+    maxVillagers: 4,
+    armySize: 6,
+    attackCooldown: 900,
+    unitCycle: ["militia", "militia", "archer"]
+  },
+  medium: {
+    decisionTicks: 40,
+    maxVillagers: 6,
+    armySize: 4,
+    attackCooldown: 600,
+    unitCycle: ["militia", "archer"]
+  },
+  hard: {
+    decisionTicks: 26,
+    maxVillagers: 9,
+    armySize: 3,
+    attackCooldown: 420,
+    unitCycle: ["archer", "militia", "archer"]
+  }
+};
 
-  if (ai.attackTimer > 0) ai.attackTimer--;
-  ai.decisionTimer++;
+function nearestEnemyTarget(world, ai, from) {
+  let best = null;
+  let bestDistance = Infinity;
 
-  if (ai.decisionTimer < 40) return;
-  ai.decisionTimer = 0;
-
-  const team = ai.team;
-  const town = world.buildings.find(
-    (building) => building.team === team && building.kind === "town" && isBuildingComplete(building)
-  );
-  const barracks = world.buildings.find(
-    (building) => building.team === team && building.kind === "barracks" && isBuildingComplete(building)
-  );
+  for (const building of world.buildings) {
+    if (building.team === ai.team) continue;
+    const distance =
+      Math.abs(building.tx + building.w / 2 - from.x) +
+      Math.abs(building.ty + building.h / 2 - from.y) -
+      (building.kind === "town" ? 4 : 0);
+    if (distance < bestDistance) {
+      best = { kind: "building", entity: building };
+      bestDistance = distance;
+    }
+  }
 
   for (const unit of world.units) {
-    if (unit.team !== team || unit.type !== "villager" || unit.task || unit.path.length > 0) {
-      continue;
+    if (unit.team === ai.team) continue;
+    const tile = unitTile(unit);
+    const distance = Math.abs(tile.x - from.x) + Math.abs(tile.y - from.y);
+    if (distance < bestDistance) {
+      best = { kind: "unit", entity: unit };
+      bestDistance = distance;
     }
-    const node = nearestResourceFor(world, unit, ["food", "wood", "gold"]);
-    if (node) issueGather(world, [unit.id], node.id);
   }
 
-  const villagers = world.units.filter((unit) => unit.team === team && unit.type === "villager").length;
-  if (town && town.queue.length === 0 && villagers < 6) {
-    queueUnit(world, town.id, "villager");
-  }
+  return best;
+}
 
-  if (barracks && barracks.queue.length === 0) {
-    const type = ai.unitToggle % 2 === 0 ? "militia" : "archer";
-    ai.unitToggle++;
-    queueUnit(world, barracks.id, type);
-  }
+function tickAI(world) {
+  if (!Array.isArray(world.ai) || world.ai.length === 0 || world.result) return;
 
-  const army = world.units.filter(
-    (unit) => unit.team === team && UNIT_DEFS[unit.type]?.military
-  );
+  for (const ai of world.ai) {
+    const config = AI_DIFFICULTY[ai.difficulty] || AI_DIFFICULTY.medium;
 
-  const enemyTeam = 1 - team;
+    if (ai.attackTimer > 0) ai.attackTimer--;
+    ai.decisionTimer++;
+    if (ai.decisionTimer < config.decisionTicks) continue;
+    ai.decisionTimer = 0;
 
-  if (world.tick >= ai.truceUntil && army.length >= 4 && ai.attackTimer <= 0) {
-    const playerTown = world.buildings.find(
-      (building) => building.team === enemyTeam && building.kind === "town"
+    const town = world.buildings.find(
+      (building) =>
+        building.owner === ai.owner &&
+        building.kind === "town" &&
+        isBuildingComplete(building)
     );
-    const playerBuilding = world.buildings.find((building) => building.team === enemyTeam);
-    const playerUnit = world.units.find((unit) => unit.team === enemyTeam);
-    const target = playerTown || playerBuilding || playerUnit;
+    if (!town) continue;
 
-    if (target) {
-      const targetKind = target.kind ? "building" : "unit";
-      issueAttack(world, army.map((unit) => unit.id), targetKind, target.id);
-      ai.attackTimer = 600;
+    const barracks = world.buildings.find(
+      (building) =>
+        building.owner === ai.owner &&
+        building.kind === "barracks" &&
+        isBuildingComplete(building)
+    );
+
+    for (const unit of world.units) {
+      if (
+        unit.owner !== ai.owner ||
+        unit.type !== "villager" ||
+        unit.task ||
+        unit.path.length > 0
+      ) {
+        continue;
+      }
+      const node = nearestResourceFor(world, unit, ["food", "wood", "gold"]);
+      if (node) issueGather(world, [unit.id], node.id);
+    }
+
+    const villagers = world.units.filter(
+      (unit) => unit.owner === ai.owner && unit.type === "villager"
+    ).length;
+    if (town.queue.length === 0 && villagers < config.maxVillagers) {
+      queueUnit(world, town.id, "villager");
+    }
+
+    if (barracks && barracks.queue.length === 0) {
+      const type = config.unitCycle[ai.unitToggle % config.unitCycle.length];
+      ai.unitToggle++;
+      queueUnit(world, barracks.id, type);
+    }
+
+    const army = world.units.filter(
+      (unit) => unit.owner === ai.owner && UNIT_DEFS[unit.type]?.military
+    );
+
+    if (world.tick >= ai.truceUntil && army.length >= config.armySize && ai.attackTimer <= 0) {
+      const target = nearestEnemyTarget(world, ai, {
+        x: town.tx + town.w / 2,
+        y: town.ty + town.h / 2
+      });
+      if (target) {
+        issueAttack(
+          world,
+          army.map((unit) => unit.id),
+          target.kind,
+          target.entity.id
+        );
+        ai.attackTimer = config.attackCooldown;
+      }
     }
   }
 }
@@ -1460,19 +1582,19 @@ function tickEffects(world) {
 function checkResult(world) {
   if (world.result) return;
 
-  const playerTowns = world.buildings.filter(
-    (building) => building.team === 0 && building.kind === "town"
-  ).length;
-  const enemyTowns = world.buildings.filter(
-    (building) => building.team === 1 && building.kind === "town"
-  ).length;
+  const townsByTeam = new Map();
+  for (const building of world.buildings) {
+    if (building.kind !== "town") continue;
+    townsByTeam.set(building.team, (townsByTeam.get(building.team) || 0) + 1);
+  }
 
-  if (playerTowns === 0 && enemyTowns === 0) {
-    world.result = { winner: null, reason: "Обе ратуши уничтожены" };
-  } else if (playerTowns === 0) {
-    world.result = { winner: 1, reason: "Ваша ратуша уничтожена" };
-  } else if (enemyTowns === 0) {
-    world.result = { winner: 0, reason: "Ратуша противника уничтожена" };
+  const teams = [...new Set(world.players.map((player) => player.team))];
+  const alive = teams.filter((team) => (townsByTeam.get(team) || 0) > 0);
+
+  if (alive.length === 0) {
+    world.result = { winner: null, reason: "Все ратуши уничтожены" };
+  } else if (alive.length === 1) {
+    world.result = { winner: alive[0], reason: "Последняя ратуша уцелела" };
   }
 }
 
@@ -1581,7 +1703,7 @@ function tickGatherTask(world, unit) {
       return;
     }
 
-    const resources = getResources(world, unit.team);
+    const resources = getResources(world, unit.owner);
     if (resources) resources[task.carryType] = (resources[task.carryType] || 0) + unit.carry;
     unit.carry = 0;
     task.carry = 0;
@@ -1700,14 +1822,14 @@ export function queueUnit(world, buildingId, unitType) {
   const unitDef = UNIT_DEFS[unitType];
   if (!def?.trains?.includes(unitType) || !unitDef) return false;
   if (building.queue.length >= 5) return false;
-  if (!canAfford(world, building.team, unitDef.cost)) return false;
+  if (!canAfford(world, building.owner, unitDef.cost)) return false;
 
-  const population = getPopulation(world, building.team);
-  const queued = getQueuedPopulation(world, building.team);
-  const cap = getPopulationCap(world, building.team);
+  const population = getPopulation(world, building.owner);
+  const queued = getQueuedPopulation(world, building.owner);
+  const cap = getPopulationCap(world, building.owner);
   if (population + queued >= cap) return false;
 
-  if (!spend(world, building.team, unitDef.cost)) return false;
+  if (!spend(world, building.owner, unitDef.cost)) return false;
   building.queue.push({ type: unitType, remaining: unitDef.trainTime });
   return true;
 }
@@ -1720,14 +1842,14 @@ function tickProduction(world) {
     if (item.remaining > 0) item.remaining -= 1;
     if (item.remaining > 0) continue;
 
-    if (getPopulation(world, building.team) >= getPopulationCap(world, building.team)) {
+    if (getPopulation(world, building.owner) >= getPopulationCap(world, building.owner)) {
       continue;
     }
 
     const spawn = findSpawnTile(world, building);
     if (!spawn) continue;
 
-    const unit = spawnUnit(world, item.type, building.team, spawn.x, spawn.y);
+    const unit = spawnUnit(world, item.type, building.owner, spawn.x, spawn.y);
     building.queue.shift();
 
     if (building.rally) {
@@ -1885,26 +2007,28 @@ export function worldChecksum(world) {
 
   for (const unit of world.units) {
     parts.push(
-      `u${unit.id}:${unit.type}:${unit.team}:${unit.x}:${unit.y}:${unit.hp}:${unit.cooldown}:${unit.carry}:${unit.moveCharge}:${unit.task?.type || "-"}:${unit.task?.phase || "-"}:${unit.task?.targetId || "-"}`
+      `u${unit.id}:${unit.type}:${unit.owner}:${unit.team}:${unit.x}:${unit.y}:${unit.hp}:${unit.cooldown}:${unit.carry}:${unit.moveCharge}:${unit.task?.type || "-"}:${unit.task?.phase || "-"}:${unit.task?.targetId || "-"}`
     );
   }
 
   for (const building of world.buildings) {
     parts.push(
-      `b${building.id}:${building.kind}:${building.team}:${building.progress}:${building.hp}:${building.queue.length}`
+      `b${building.id}:${building.kind}:${building.owner}:${building.team}:${building.progress}:${building.hp}:${building.queue.length}`
     );
   }
 
   for (const player of world.players) {
     parts.push(
-      `p${player.team}:${player.resources.food}:${player.resources.wood}:${player.resources.gold}:${player.resources.stone}:${player.resources.iron}:${player.techs?.mining ? 1 : 0}:${player.techs?.farming ? 1 : 0}:${player.research?.tech || "-"}:${player.research?.remaining || 0}`
+      `p${player.id}:${player.team}:${player.color}:${player.resources.food}:${player.resources.wood}:${player.resources.gold}:${player.resources.stone}:${player.resources.iron}:${player.techs?.mining ? 1 : 0}:${player.techs?.farming ? 1 : 0}:${player.research?.tech || "-"}:${player.research?.remaining || 0}:${player.allowAllyControl ? 1 : 0}`
     );
   }
 
-  if (world.ai) {
-    parts.push(
-      `ai:${world.ai.attackTimer}:${world.ai.decisionTimer}:${world.ai.unitToggle}:${world.ai.truceUntil}`
-    );
+  if (Array.isArray(world.ai)) {
+    for (const ai of world.ai) {
+      parts.push(
+        `ai${ai.owner}:${ai.team}:${ai.difficulty}:${ai.attackTimer}:${ai.decisionTimer}:${ai.unitToggle}:${ai.truceUntil}`
+      );
+    }
   }
 
   if (world.result) {

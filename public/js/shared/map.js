@@ -5,11 +5,19 @@ function indexOf(width, x, y) {
   return y * width + x;
 }
 
-// Демо-карта для M0: несколько биомов и залежи ресурсов.
-// В дальнейшем генератор переедет на целочисленную математику,
-// чтобы карта гарантированно совпадала на клиенте и сервере.
-export function createMap(width = MAP_W, height = MAP_H, seed = 1337) {
+function defaultSpawns(width, height) {
+  return [
+    { x: 8, y: 8 },
+    { x: width - 9, y: height - 9 }
+  ];
+}
+
+// Демо-карта: несколько биомов, залежи ресурсов и стартовые площадки.
+// options.spawns задаёт центры баз, options.maxPlayers — масштаб ресурсов.
+export function createMap(width = MAP_W, height = MAP_H, seed = 1337, options = {}) {
   const rng = createRng(seed);
+  const spawns = options.spawns || defaultSpawns(width, height);
+  const maxPlayers = Math.max(2, options.maxPlayers || spawns.length || 2);
   const tiles = new Uint8Array(width * height).fill(TERRAIN.GRASS);
 
   // Вариация травы
@@ -58,19 +66,19 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337) {
     blob(randomInt(rng, width), randomInt(rng, height), 1 + randomInt(rng, 2), TERRAIN.ROCK);
   }
 
-  // Стартовые площадки без леса и камней
+  // Стартовые площадки без леса и камней.
   function clearStart(cx, cy) {
-    for (let y = Math.max(0, cy - 5); y <= Math.min(height - 1, cy + 5); y++) {
-      for (let x = Math.max(0, cx - 5); x <= Math.min(width - 1, cx + 5); x++) {
+    for (let y = Math.max(0, cy - 6); y <= Math.min(height - 1, cy + 6); y++) {
+      for (let x = Math.max(0, cx - 6); x <= Math.min(width - 1, cx + 6); x++) {
         const i = indexOf(width, x, y);
         if (tiles[i] !== TERRAIN.WATER) tiles[i] = TERRAIN.GRASS;
       }
     }
   }
-  clearStart(8, 8);
-  clearStart(width - 9, height - 9);
 
-  // Небольшие пруды рядом с базами: рыбу можно ловить с первых минут матча.
+  for (const spawn of spawns) clearStart(spawn.x, spawn.y);
+
+  // Небольшие пруды рядом с каждой базой: рыбу можно ловить с первых минут.
   function pond(cx, cy, radius) {
     const span = Math.ceil(radius) + 1;
     for (let y = Math.max(0, cy - span); y <= Math.min(height - 1, cy + span); y++) {
@@ -83,13 +91,26 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337) {
     }
   }
 
-  pond(16, 17, 2.8);
-  pond(width - 17, height - 18, 2.8);
+  const centerX = (width - 1) / 2;
+  const centerY = (height - 1) / 2;
+  const ponds = [];
+
+  for (const spawn of spawns) {
+    let dx = centerX - spawn.x;
+    let dy = centerY - spawn.y;
+    const length = Math.hypot(dx, dy) || 1;
+    dx /= length;
+    dy /= length;
+    const px = Math.max(4, Math.min(width - 5, Math.round(spawn.x + dx * 10)));
+    const py = Math.max(4, Math.min(height - 5, Math.round(spawn.y + dy * 10)));
+    pond(px, py, 2.8);
+    ponds.push({ x: px, y: py });
+  }
 
   function placeResource(type, count) {
     let placed = 0;
     let guard = 0;
-    while (placed < count && guard < 2000) {
+    while (placed < count && guard < 3000) {
       guard++;
       const x = randomInt(rng, width);
       const y = randomInt(rng, height);
@@ -102,9 +123,11 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337) {
     }
   }
 
-  // Ягодники рядом со стартовыми площадками — источник еды в раннем матче
-  blob(8, 15, 3, TERRAIN.BERRY, 75);
-  blob(width - 9, height - 15, 3, TERRAIN.BERRY, 75);
+  // Ягодники и небольшой лес рядом с каждой базой — ранняя экономика.
+  for (const spawn of spawns) {
+    blob(spawn.x, Math.min(height - 3, spawn.y + 7), 3, TERRAIN.BERRY, 75);
+    blob(Math.min(width - 3, spawn.x + 7), spawn.y, 2, TERRAIN.FOREST, 90);
+  }
   blob(Math.floor(width / 2), Math.floor(height / 2), 2, TERRAIN.BERRY, 70);
 
   // Ценные месторождения 2×2: их немного, но на них можно ставить шахту.
@@ -121,9 +144,7 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337) {
       }
     }
 
-    const startOne = Math.hypot(tx + 1 - 8, ty + 1 - 8);
-    const startTwo = Math.hypot(tx + 1 - (width - 9), ty + 1 - (height - 9));
-    return startOne > 8 && startTwo > 8;
+    return spawns.every((spawn) => Math.hypot(tx + 1 - spawn.x, ty + 1 - spawn.y) > 12);
   }
 
   function placeRichDeposit(type, count) {
@@ -132,7 +153,7 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337) {
 
     let placed = 0;
     let guard = 0;
-    while (placed < count && guard < 2000) {
+    while (placed < count && guard < 3000) {
       guard++;
       const tx = 2 + randomInt(rng, width - 4);
       const ty = 2 + randomInt(rng, height - 4);
@@ -156,21 +177,18 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337) {
     }
   }
 
-  placeRichDeposit("gold", 2);
-  placeRichDeposit("iron", 2);
-  placeRichDeposit("stone", 1);
+  const richScale = maxPlayers <= 2 ? 1 : maxPlayers <= 4 ? 1.5 : 2;
+  placeRichDeposit("gold", Math.round(2 * richScale));
+  placeRichDeposit("iron", Math.round(2 * richScale));
+  placeRichDeposit("stone", Math.max(1, Math.round(richScale)));
 
-  placeResource(TERRAIN.GOLD, 3);
-  placeResource(TERRAIN.IRON, 4);
+  placeResource(TERRAIN.GOLD, 2 + maxPlayers);
+  placeResource(TERRAIN.IRON, 3 + maxPlayers);
 
   // Рыбные места: вода у берега. Ловят с соседней суши.
-  // Раскладываем по регионам, чтобы рыба была у обеих баз и в большом озере.
   const fishSites = [];
-  const fishRegions = [
-    { cx: 16, cy: 17, radius: 7, limit: 6 },
-    { cx: width - 17, cy: height - 18, radius: 7, limit: 6 },
-    { cx: Math.floor(lakeX), cy: Math.floor(lakeY), radius: 14, limit: 8 }
-  ];
+  const fishRegions = ponds.map((site) => ({ cx: site.x, cy: site.y, radius: 7, limit: 5 }));
+  fishRegions.push({ cx: Math.floor(lakeX), cy: Math.floor(lakeY), radius: 14, limit: 8 });
 
   for (const region of fishRegions) {
     let placed = 0;
@@ -205,7 +223,17 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337) {
     }
   }
 
-  return { width, height, seed, tiles, richDeposits, fishSites };
+  return {
+    width,
+    height,
+    seed,
+    tiles,
+    spawns,
+    maxPlayers,
+    ponds,
+    richDeposits,
+    fishSites
+  };
 }
 
 export function isWalkable(map, x, y) {

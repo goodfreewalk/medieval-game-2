@@ -1,6 +1,7 @@
 import { BUILD } from "./build.js";
 import { createMap } from "./shared/map.js";
-import { TERRAIN_INFO } from "./shared/constants.js";
+import { PLAYER_COLORS, TERRAIN_INFO, playerColorValue } from "./shared/constants.js";
+import { MAP_PRESETS } from "./shared/maps.js";
 import { checksumBytes } from "./shared/checksum.js";
 import {
   createDemoWorld,
@@ -12,6 +13,7 @@ import {
   placeBuilding,
   canPlaceBuilding,
   canAfford,
+  canCommandUnit,
   queueUnit,
   getResources,
   getPopulation,
@@ -30,6 +32,7 @@ import {
   UNIT_DEFS,
   BUILD_ORDER,
   TECH_DEFS,
+  RESOURCE_KEYS,
   RESOURCE_NAMES,
   SUB,
   TICK_MS,
@@ -56,12 +59,14 @@ const ctx = canvas.getContext("2d", { alpha: false });
 
 const map = createMap(64, 64, 20261208);
 let world = createDemoWorld(map);
+let localSeat = 0;
 let localTeam = 0;
+let isSpectator = false;
 let mode = "menu";
 let gameStarted = false;
 let onlineMatch = null;
 let onlineSession = null;
-let onlineFormat = "1v1";
+let onlineMapName = "";
 const mapChecksum = checksumBytes(map.tiles);
 
 const camera = new Camera();
@@ -90,16 +95,17 @@ const gameOverReason = document.getElementById("gameOverReason");
 const playAgainBtn = document.getElementById("playAgainBtn");
 const startMenu = document.getElementById("startMenu");
 const onlinePanel = document.getElementById("onlinePanel");
-const formatSelect = document.getElementById("formatSelect");
 const playerNameInput = document.getElementById("playerName");
 const createRoomBtn = document.getElementById("createRoomBtn");
 const roomCodeInput = document.getElementById("roomCodeInput");
 const joinRoomBtn = document.getElementById("joinRoomBtn");
+const joinSpectatorBtn = document.getElementById("joinSpectatorBtn");
 const lobbyPanel = document.getElementById("lobbyPanel");
 const lobbyCode = document.getElementById("lobbyCode");
-const lobbyFormat = document.getElementById("lobbyFormat");
-const lobbyFormatSelect = document.getElementById("lobbyFormatSelect");
+const lobbyMapName = document.getElementById("lobbyMapName");
+const lobbyMapSelect = document.getElementById("lobbyMapSelect");
 const lobbyPlayers = document.getElementById("lobbyPlayers");
+const lobbySpectators = document.getElementById("lobbySpectators");
 const readyBtn = document.getElementById("readyBtn");
 const startGameBtn = document.getElementById("startGameBtn");
 const leaveLobbyBtn = document.getElementById("leaveLobbyBtn");
@@ -112,8 +118,6 @@ const PLAYER_NAME_KEY = "bz2PlayerName";
 
 let gameOverShown = false;
 let currentLobby = null;
-let lobbyTeam = null;
-let lobbySlot = null;
 let selectedResourceId = null;
 let selectedTile = null;
 let lastUnitClick = null;
@@ -132,11 +136,14 @@ const resourceElements = {
 function updateBuildLine() {
   let text =
     mode === "online"
-      ? `сборка ${BUILD} • онлайн ${onlineFormat} • команда ${localTeam + 1}`
+      ? `сборка ${BUILD} • ${onlineMapName || "онлайн"} • ${
+          isSpectator ? "наблюдатель" : `команда ${localTeam}`
+        }`
       : `сборка ${BUILD} • лобби`;
 
-  if (world.ai && world.tick < world.ai.truceUntil) {
-    const remaining = Math.ceil(((world.ai.truceUntil - world.tick) * TICK_MS) / 1000);
+  const ai = Array.isArray(world.ai) ? world.ai[0] : world.ai;
+  if (ai && world.tick < ai.truceUntil) {
+    const remaining = Math.ceil(((ai.truceUntil - world.tick) * TICK_MS) / 1000);
     const minutes = Math.floor(remaining / 60);
     const seconds = String(remaining % 60).padStart(2, "0");
     text += ` • перемирие ${minutes}:${seconds}`;
@@ -194,7 +201,7 @@ const input = createInput(canvas, camera, () => view, {
     if (isTouch && selected.size > 0) {
       const incompleteOwn =
         targetBuilding &&
-        targetBuilding.team === localTeam &&
+        targetBuilding.owner === localSeat &&
         !isBuildingComplete(targetBuilding);
       const enemyBuilding = targetBuilding && targetBuilding.team !== localTeam;
 
@@ -224,8 +231,11 @@ const input = createInput(canvas, camera, () => view, {
     }
 
     if (selectedBuildingId) {
-      setRallyAt(target.tileX, target.tileY);
-      return;
+      const building = buildingById(world, selectedBuildingId);
+      if (building && building.owner === localSeat) {
+        setRallyAt(target.tileX, target.tileY);
+        return;
+      }
     }
 
     if (isTouch && selected.size > 0) {
@@ -251,7 +261,7 @@ const input = createInput(canvas, camera, () => view, {
     if (!additive) selected.clear();
 
     for (const unit of world.units) {
-      if (unit.team !== localTeam) continue;
+      if (!canCommandUnit(world, localSeat, unit)) continue;
       const screen = worldToScreen(unit.x, unit.y, camera, view, SUB);
       if (
         screen.x >= rectangle.x &&
@@ -314,13 +324,53 @@ function pickUnit(point) {
   const radiusSquared = radius * radius;
 
   for (const unit of world.units) {
-    if (unit.team !== localTeam) continue;
+    if (!canCommandUnit(world, localSeat, unit)) continue;
     const screen = worldToScreen(unit.x, unit.y, camera, view, SUB);
     const dx = screen.x - point.x;
     const dy = screen.y - 9 * camera.zoom - point.y;
     const distance = dx * dx + dy * dy;
 
     if (distance <= radiusSquared && distance < bestDistance) {
+      best = unit;
+      bestDistance = distance;
+    }
+  }
+
+  return best;
+}
+
+function playerAt(owner) {
+  return world.players.find((player) => player.id === owner) || null;
+}
+
+function ownerColor(owner) {
+  return playerColorValue(playerAt(owner)?.color);
+}
+
+function isOwnUnit(unit) {
+  return unit?.owner === localSeat;
+}
+
+function isOwnBuilding(building) {
+  return building?.owner === localSeat;
+}
+
+function isAllyBuilding(building) {
+  return Boolean(
+    building && building.owner !== localSeat && building.team === localTeam
+  );
+}
+
+function enemyUnitNearTile(tx, ty, radius = 1) {
+  let best = null;
+  let bestDistance = Infinity;
+
+  for (const unit of world.units) {
+    if (unit.team === localTeam) continue;
+    const x = Math.floor(unit.x / SUB);
+    const y = Math.floor(unit.y / SUB);
+    const distance = Math.max(Math.abs(x - tx), Math.abs(y - ty));
+    if (distance <= radius && distance < bestDistance) {
       best = unit;
       bestDistance = distance;
     }
@@ -344,7 +394,7 @@ function selectSameTypeNearby(source) {
   selectedTile = null;
 
   for (const unit of world.units) {
-    if (unit.team !== localTeam || unit.type !== source.type) continue;
+    if (!canCommandUnit(world, localSeat, unit) || unit.type !== source.type) continue;
     const x = Math.floor(unit.x / SUB);
     const y = Math.floor(unit.y / SUB);
     if (Math.max(Math.abs(x - tileX), Math.abs(y - tileY)) <= 8) {
@@ -379,6 +429,9 @@ function resourceSummary(node) {
 
 function setRallyAt(tx, ty) {
   if (!selectedBuildingId) return;
+  const building = buildingById(world, selectedBuildingId);
+  if (!building || building.owner !== localSeat) return;
+  if (isSpectator) return;
 
   if (mode === "online") {
     if (
@@ -411,6 +464,7 @@ function setRallyAt(tx, ty) {
 }
 
 function commandAt(point) {
+  if (isSpectator) return;
   const target = screenToWorld(point.x, point.y, camera, view, SUB);
 
   if (selectedBuildingId) {
@@ -422,7 +476,7 @@ function commandAt(point) {
 
   const node = resourceAt(world, target.tileX, target.tileY);
   const building = buildingAtTile(world, target.tileX, target.tileY);
-  const enemyUnit = unitNearTile(world, target.tileX, target.tileY, 1 - localTeam, 1);
+  const enemyUnit = enemyUnitNearTile(target.tileX, target.tileY, 1);
   const enemyBuilding = building && building.team !== localTeam ? building : null;
   const villagers = selectedVillagerIds();
   const unitIds = [...selected];
@@ -482,7 +536,7 @@ function tileDistance(unit, tx, ty) {
 
 function nearestFreeVillagers(tx, ty, limit = 3) {
   const villagers = world.units.filter(
-    (unit) => unit.team === localTeam && unit.type === "villager"
+    (unit) => unit.owner === localSeat && unit.type === "villager"
   );
   const free = villagers.filter(
     (unit) =>
@@ -503,13 +557,29 @@ function buildersFor(tx, ty) {
   return selectedIds.length > 0 ? selectedIds : nearestFreeVillagers(tx, ty, 3);
 }
 
+function builderOwner() {
+  const builder = getSelectedUnits().find(
+    (unit) => unit.type === "villager" && canCommandUnit(world, localSeat, unit)
+  );
+  return builder?.owner ?? localSeat;
+}
+
 function placeAtTile(kind, tx, ty) {
   const def = BUILDING_DEFS[kind];
-  if (!def || isBuildLocked(kind)) return false;
-  if (!canPlaceBuilding(world, kind, tx, ty, localTeam)) return false;
-  if (!canAfford(world, localTeam, def.cost)) return false;
+  if (!def || isSpectator) return false;
 
-  const builders = buildersFor(tx, ty);
+  const builderIds = buildersFor(tx, ty);
+  const owner =
+    world.units.find((unit) => builderIds.includes(unit.id) && unit.type === "villager")
+      ?.owner ?? localSeat;
+  const ownerBuilders = builderIds.filter((id) => {
+    const unit = world.units.find((item) => item.id === id);
+    return unit && unit.owner === owner;
+  });
+
+  if (isBuildLocked(kind, owner)) return false;
+  if (!canPlaceBuilding(world, kind, tx, ty, owner)) return false;
+  if (!canAfford(world, owner, def.cost)) return false;
 
   if (mode === "online") {
     const sent = sendOnlineCommand({
@@ -517,7 +587,7 @@ function placeAtTile(kind, tx, ty) {
       kind,
       tx,
       ty,
-      unitIds: builders
+      unitIds: ownerBuilders
     });
     if (!sent) return false;
     marker = {
@@ -529,9 +599,9 @@ function placeAtTile(kind, tx, ty) {
     return true;
   }
 
-  const building = placeBuilding(world, localTeam, kind, tx, ty);
+  const building = placeBuilding(world, owner, kind, tx, ty);
   if (!building) return false;
-  if (builders.length > 0) issueBuild(world, builders, building.id);
+  if (ownerBuilders.length > 0) issueBuild(world, ownerBuilders, building.id);
 
   marker = {
     x: tx * SUB + SUB / 2,
@@ -545,9 +615,11 @@ function placeAtTile(kind, tx, ty) {
 function currentPlacement() {
   if (!placement || !input.hover) return null;
   const def = BUILDING_DEFS[placement.kind];
+  const owner = builderOwner();
   const valid =
-    canPlaceBuilding(world, placement.kind, input.hover.x, input.hover.y, localTeam) &&
-    canAfford(world, localTeam, def.cost);
+    canPlaceBuilding(world, placement.kind, input.hover.x, input.hover.y, owner) &&
+    canAfford(world, owner, def.cost) &&
+    !isBuildLocked(placement.kind, owner);
 
   return {
     kind: placement.kind,
@@ -564,10 +636,11 @@ function tryPlace(point) {
 
   const target = screenToWorld(point.x, point.y, camera, view, SUB);
   const def = BUILDING_DEFS[placement.kind];
+  const owner = builderOwner();
 
   if (
-    !canPlaceBuilding(world, placement.kind, target.tileX, target.tileY, localTeam) ||
-    !canAfford(world, localTeam, def.cost)
+    !canPlaceBuilding(world, placement.kind, target.tileX, target.tileY, owner) ||
+    !canAfford(world, owner, def.cost)
   ) {
     return;
   }
@@ -590,7 +663,6 @@ function loadOnlineSession() {
     if (
       data &&
       typeof data.roomCode === "string" &&
-      Number.isInteger(data.team) &&
       typeof data.seatToken === "string"
     ) {
       return data;
@@ -627,12 +699,20 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
-function resetMap(seed = 20261208) {
-  const fresh = createMap(64, 64, seed);
+function resetMap(seed = 20261208, width = 64, height = 64, spawns = null) {
+  const fresh = createMap(width, height, seed, {
+    spawns: spawns || undefined,
+    maxPlayers: spawns ? spawns.length : 2
+  });
   map.tiles = fresh.tiles;
   map.width = fresh.width;
   map.height = fresh.height;
   map.seed = fresh.seed;
+  map.spawns = fresh.spawns;
+  map.maxPlayers = fresh.maxPlayers;
+  map.richDeposits = fresh.richDeposits;
+  map.fishSites = fresh.fishSites;
+  map.ponds = fresh.ponds;
 }
 
 function setMenuStatus(text) {
@@ -682,11 +762,13 @@ function startLocalMode() {
   minimap.setTerrain(renderer.terrain);
 
   mode = "local";
+  localSeat = 0;
   localTeam = 0;
+  isSpectator = false;
   gameStarted = true;
   onlineMatch = null;
   currentLobby = null;
-  lobbyTeam = null;
+  onlineMapName = "";
   selected.clear();
   selectedBuildingId = null;
   selectedResourceId = null;
@@ -704,10 +786,17 @@ function startLocalMode() {
 }
 
 function enterOnlineMatch(message) {
-  if (message.map?.seed) resetMap(message.map.seed);
+  if (message.map?.seed) {
+    resetMap(message.map.seed, message.map.width, message.map.height, message.map.spawns);
+  }
+
+  isSpectator = Boolean(message.spectator);
+  localSeat = Number.isInteger(message.seat) ? message.seat : -1;
+  localTeam = Number.isInteger(message.team) ? message.team : -1;
+  onlineMapName = message.map?.name || "Онлайн";
 
   onlineMatch = new OnlineMatch(map);
-  onlineMatch.reset(message.team);
+  onlineMatch.reset(localSeat);
 
   world = onlineMatch.world;
   renderer.world = world;
@@ -715,11 +804,8 @@ function enterOnlineMatch(message) {
   minimap.setTerrain(renderer.terrain);
 
   mode = "online";
-  localTeam = message.team;
-  onlineFormat = message.format || "1v1";
   gameStarted = true;
   currentLobby = null;
-  lobbyTeam = message.team;
   selected.clear();
   selectedBuildingId = null;
   selectedResourceId = null;
@@ -731,9 +817,10 @@ function enterOnlineMatch(message) {
   gameOverOverlay.classList.add("hidden");
   startMenu.classList.add("hidden");
 
+  const spawn = message.map?.spawns?.[localSeat];
   camera.centerOn(
-    localTeam === 0 ? 10 : map.width - 10,
-    localTeam === 0 ? 10 : map.height - 10
+    spawn ? spawn.x : map.width / 2,
+    spawn ? spawn.y : map.height / 2
   );
   camera.zoom = window.innerWidth < 720 ? 0.8 : 1;
   camera.clamp();
@@ -741,16 +828,33 @@ function enterOnlineMatch(message) {
 }
 
 function handleRoomJoined(message) {
-  lobbyTeam = message.team;
-  lobbySlot = message.slot ?? null;
+  localSeat = Number.isInteger(message.seat) ? message.seat : null;
+  localTeam = Number.isInteger(message.team) ? message.team : null;
+  isSpectator = message.spectatorId != null;
   saveOnlineSession({
     roomCode: message.roomCode,
-    team: message.team,
     seatToken: message.seatToken
   });
   lobbyCode.textContent = String(message.roomCode || "").toUpperCase();
   showLobbyPanel();
-  lobbyStatus.textContent = "Подключено. Ожидаем данные комнаты…";
+  lobbyStatus.textContent = isSpectator
+    ? "Вы наблюдатель. Ждём начала матча…"
+    : "Подключено. Ожидаем данные комнаты…";
+}
+
+function colorOptions(selected) {
+  return PLAYER_COLORS.map(
+    (color) =>
+      `<option value="${color.id}" ${color.id === selected ? "selected" : ""}>${color.name}</option>`
+  ).join("");
+}
+
+function teamOptions(selected) {
+  return Array.from(
+    { length: 6 },
+    (_, index) =>
+      `<option value="${index + 1}" ${index + 1 === selected ? "selected" : ""}>Команда ${index + 1}</option>`
+  ).join("");
 }
 
 function renderLobby(state) {
@@ -758,58 +862,159 @@ function renderLobby(state) {
   currentLobby = state;
   lobbyCode.textContent = String(state.roomCode || "").toUpperCase();
 
-  const slots = state.slots || [];
-  const humans = slots.filter((slot) => slot.type === "human");
-  const isHost = lobbySlot === 0;
-  const me = slots.find((slot) => slot.slot === lobbySlot);
+  const seats = state.seats || [];
+  const isHost = localSeat === 0;
+  const me = seats.find((seat) => seat.slot === localSeat);
+  const active = seats.filter((seat) => seat.kind === "human" || seat.kind === "bot");
+  const humans = seats.filter((seat) => seat.kind === "human");
+  const teams = new Set(active.map((seat) => seat.team));
+  const hasOpen = seats.some((seat) => seat.kind === "open");
+  const freeSlots = seats
+    .filter((seat) => seat.slot !== 0 && seat.kind !== "human")
+    .map((seat) => seat.slot);
 
-  lobbyFormat.textContent = state.format === "2v2" ? "2 на 2" : "1 на 1";
-  lobbyFormatSelect.value = state.format || "1v1";
-  const canEditFormat = isHost && humans.length <= 1;
-  lobbyFormatSelect.classList.toggle("hidden", !canEditFormat);
-  lobbyFormat.classList.toggle("hidden", canEditFormat);
+  lobbyMapName.textContent = state.map?.name || "—";
+  if (!lobbyMapSelect.dataset.filled) {
+    lobbyMapSelect.innerHTML = MAP_PRESETS.map(
+      (preset) =>
+        `<option value="${preset.id}">${preset.name} (${preset.maxPlayers} мест)</option>`
+    ).join("");
+    lobbyMapSelect.dataset.filled = "1";
+  }
+  lobbyMapSelect.value = state.mapId;
+  lobbyMapSelect.disabled = !isHost;
+  lobbyMapSelect.classList.toggle("hidden", !isHost);
 
-  lobbyPlayers.innerHTML = slots
-    .map((slot) => {
-      const team = `Команда ${slot.team + 1}`;
+  lobbyPlayers.innerHTML = seats
+    .map((seat) => {
+      const human = seat.kind === "human";
+      const bot = seat.kind === "bot";
+      const occupied = human || bot;
       let name = "Свободно";
       let status = "ждём игрока";
-      let action = "";
 
-      if (slot.type === "human") {
-        name = slot.name;
-        status = slot.connected
-          ? slot.ready
+      if (human) {
+        name = seat.name;
+        status = seat.connected
+          ? seat.ready
             ? "готов"
             : "не готов"
           : "отключён";
-      } else if (slot.type === "bot") {
-        name = "Бот";
+      } else if (bot) {
+        name = seat.name || "Бот";
         status = "готов";
-        if (isHost) {
-          action = `<button class="slot-action" data-bot-slot="${slot.slot}" data-bot="0">Убрать</button>`;
-        }
-      } else if (isHost && slot.team === 1) {
-        action = `<button class="slot-action" data-bot-slot="${slot.slot}" data-bot="1">Сделать ботом</button>`;
+      } else if (seat.kind === "closed") {
+        name = "Закрыто";
+        status = "место отключено";
       }
 
-      return `<li class="${slot.ready ? "is-ready" : ""}">
-        <b>${escapeHtml(name)}${slot.slot === 0 ? " · хозяин" : ""}</b>
-        <span>${team} · ${status}</span>
-        ${action}
+      let kindControl = "";
+      if (isHost && seat.slot > 0 && !human) {
+        kindControl = `
+          <select data-seat-kind="${seat.slot}" title="Тип места">
+            <option value="open" ${seat.kind === "open" ? "selected" : ""}>Открыто</option>
+            <option value="bot" ${seat.kind === "bot" ? "selected" : ""}>Бот</option>
+            <option value="closed" ${seat.kind === "closed" ? "selected" : ""}>Закрыто</option>
+          </select>`;
+      }
+
+      let moveControl = "";
+      if (isHost && human && seat.slot > 0 && freeSlots.length > 0) {
+        moveControl = `
+          <select data-move-seat="${seat.slot}" title="Переместить игрока">
+            <option value="">Место…</option>
+            ${freeSlots
+              .map((slot) => `<option value="${slot}">Место ${slot + 1}</option>`)
+              .join("")}
+          </select>`;
+      }
+
+      let teamControl = "";
+      if (occupied) {
+        teamControl = isHost
+          ? `<select data-seat-team="${seat.slot}" title="Команда">${teamOptions(seat.team)}</select>`
+          : `<span class="seat-meta">Команда ${seat.team}</span>`;
+      }
+
+      let colorControl = "";
+      if (occupied) {
+        if (isHost || seat.slot === localSeat) {
+          colorControl = `<select data-seat-color="${seat.slot}" title="Цвет">${colorOptions(seat.color)}</select>`;
+        } else {
+          colorControl = `<span class="color-swatch" style="background:${playerColorValue(seat.color)}"></span>`;
+        }
+      }
+
+      let botControl = "";
+      if (bot && isHost) {
+        botControl = `
+          <select data-bot-difficulty="${seat.slot}" title="Сложность бота">
+            <option value="easy" ${seat.difficulty === "easy" ? "selected" : ""}>Лёгкий</option>
+            <option value="medium" ${seat.difficulty === "medium" ? "selected" : ""}>Средний</option>
+            <option value="hard" ${seat.difficulty === "hard" ? "selected" : ""}>Тяжёлый</option>
+          </select>`;
+      } else if (bot) {
+        const labels = { easy: "лёгкий", medium: "средний", hard: "тяжёлый" };
+        botControl = `<span class="seat-meta">Бот: ${labels[seat.difficulty] || "средний"}</span>`;
+      }
+
+      let allyControl = "";
+      if (human) {
+        if (seat.slot === localSeat) {
+          allyControl = `<label class="seat-ally"><input type="checkbox" data-allow-ally="1" ${
+            seat.allowAllyControl ? "checked" : ""
+          }> Союзники управляют войсками</label>`;
+        } else {
+          allyControl = `<span class="seat-meta">${
+            seat.allowAllyControl ? "союзное управление вкл." : "союзное управление выкл."
+          }</span>`;
+        }
+      }
+
+      return `<li class="${seat.ready ? "is-ready" : ""}">
+        <div class="seat-main">
+          <b>Место ${seat.slot + 1}${seat.slot === 0 ? " · хозяин" : ""}${
+            seat.slot === localSeat ? " · вы" : ""
+          }</b>
+          <span>${escapeHtml(name)} · ${status}</span>
+        </div>
+        <div class="seat-controls">
+          ${kindControl}
+          ${moveControl}
+          ${teamControl}
+          ${colorControl}
+          ${botControl}
+        </div>
+        ${allyControl}
       </li>`;
     })
     .join("");
 
-  readyBtn.textContent = me?.ready ? "Не готов" : "Готов";
-  startGameBtn.classList.toggle("hidden", !isHost);
-  startGameBtn.disabled =
-    slots.some((slot) => slot.type === "open") ||
-    !humans.every((slot) => slot.connected && slot.ready);
+  const spectators = (state.spectators || []).map((item) =>
+    item.connected ? item.name : `${item.name} (откл.)`
+  );
+  lobbySpectators.textContent = spectators.length > 0 ? spectators.join(", ") : "—";
 
-  if (slots.some((slot) => slot.type === "open")) {
-    lobbyStatus.textContent = "Заполните свободные места: игрок или бот.";
-  } else if (!humans.every((slot) => slot.connected && slot.ready)) {
+  const canStart =
+    !hasOpen &&
+    active.length >= 2 &&
+    teams.size >= 2 &&
+    humans.every((seat) => seat.connected && seat.ready);
+
+  readyBtn.textContent = me?.ready ? "Не готов" : "Готов";
+  readyBtn.classList.toggle("hidden", isSpectator);
+  startGameBtn.classList.toggle("hidden", !isHost || isSpectator);
+  startGameBtn.disabled = !canStart;
+
+  if (isSpectator) {
+    lobbyStatus.textContent = "Вы наблюдатель. Приказы недоступны.";
+  } else if (hasOpen) {
+    lobbyStatus.textContent = "Займите или закройте свободные места.";
+  } else if (active.length < 2) {
+    lobbyStatus.textContent = "Нужно хотя бы два игрока или бота.";
+  } else if (teams.size < 2) {
+    lobbyStatus.textContent = "Нужны минимум две команды.";
+  } else if (!humans.every((seat) => seat.connected && seat.ready)) {
     lobbyStatus.textContent = "Ожидаем готовности всех игроков.";
   } else {
     lobbyStatus.textContent = "Можно начинать игру.";
@@ -821,8 +1026,9 @@ function leaveOnline() {
   clearOnlineSession();
   onlineMatch = null;
   currentLobby = null;
-  lobbyTeam = null;
-  lobbySlot = null;
+  localSeat = null;
+  localTeam = null;
+  isSpectator = false;
   gameStarted = false;
   mode = "menu";
   showModes();
@@ -832,8 +1038,9 @@ function handleRoomClosed(message) {
   clearOnlineSession();
   onlineMatch = null;
   currentLobby = null;
-  lobbyTeam = null;
-  lobbySlot = null;
+  localSeat = null;
+  localTeam = null;
+  isSpectator = false;
   gameStarted = false;
   mode = "menu";
   gameOverShown = false;
@@ -845,7 +1052,7 @@ function handleRoomClosed(message) {
 createRoomBtn.addEventListener("click", () => {
   const name = playerNameInput.value.trim() || "Игрок";
   localStorage.setItem(PLAYER_NAME_KEY, name);
-  if (!sendMessage({ type: "createRoom", name, format: formatSelect.value })) {
+  if (!sendMessage({ type: "createRoom", name })) {
     setMenuStatus("Нет связи с сервером");
     return;
   }
@@ -871,8 +1078,23 @@ joinRoomBtn.addEventListener("click", () => {
   setMenuStatus("Подключаемся к комнате…");
 });
 
+joinSpectatorBtn.addEventListener("click", () => {
+  const name = playerNameInput.value.trim() || "Наблюдатель";
+  const code = roomCodeInput.value.trim().toUpperCase();
+  if (!code) {
+    setMenuStatus("Введите код комнаты");
+    return;
+  }
+  localStorage.setItem(PLAYER_NAME_KEY, name);
+  if (!sendMessage({ type: "joinRoom", roomCode: code, name, asSpectator: true })) {
+    setMenuStatus("Нет связи с сервером");
+    return;
+  }
+  setMenuStatus("Подключаемся как наблюдатель…");
+});
+
 readyBtn.addEventListener("click", () => {
-  const me = currentLobby?.slots?.find((slot) => slot.slot === lobbySlot);
+  const me = currentLobby?.seats?.find((seat) => seat.slot === localSeat);
   if (!sendMessage({ type: "setReady", ready: !me?.ready })) {
     setMenuStatus("Нет связи с сервером");
   }
@@ -884,18 +1106,57 @@ startGameBtn.addEventListener("click", () => {
   }
 });
 
-lobbyPlayers.addEventListener("click", (event) => {
-  const target = event.target.closest("button[data-bot-slot]");
-  if (!target) return;
-  sendMessage({
-    type: "setSlotBot",
-    slot: Number(target.dataset.botSlot),
-    bot: target.dataset.bot === "1"
-  });
+lobbyMapSelect.addEventListener("change", () => {
+  sendMessage({ type: "setMap", mapId: lobbyMapSelect.value });
 });
 
-lobbyFormatSelect.addEventListener("change", () => {
-  sendMessage({ type: "setFormat", format: lobbyFormatSelect.value });
+lobbyPlayers.addEventListener("change", (event) => {
+  const target = event.target;
+  if (target.dataset.seatKind) {
+    sendMessage({
+      type: "setSeatKind",
+      slot: Number(target.dataset.seatKind),
+      kind: target.value,
+      difficulty: "medium"
+    });
+    return;
+  }
+  if (target.dataset.moveSeat) {
+    if (!target.value) return;
+    sendMessage({
+      type: "moveSeat",
+      from: Number(target.dataset.moveSeat),
+      to: Number(target.value)
+    });
+    return;
+  }
+  if (target.dataset.seatTeam) {
+    sendMessage({
+      type: "setSeatTeam",
+      slot: Number(target.dataset.seatTeam),
+      team: Number(target.value)
+    });
+    return;
+  }
+  if (target.dataset.seatColor) {
+    sendMessage({
+      type: "setSeatColor",
+      slot: Number(target.dataset.seatColor),
+      color: target.value
+    });
+    return;
+  }
+  if (target.dataset.botDifficulty) {
+    sendMessage({
+      type: "setBotDifficulty",
+      slot: Number(target.dataset.botDifficulty),
+      difficulty: target.value
+    });
+    return;
+  }
+  if (target.matches("[data-allow-ally]")) {
+    sendMessage({ type: "setAllowAllyControl", allow: target.checked });
+  }
 });
 
 leaveLobbyBtn.addEventListener("click", leaveOnline);
@@ -919,12 +1180,12 @@ function button(action, data, label, cost, disabled) {
 }
 
 function getLocalPlayer() {
-  return world.players.find((player) => player.team === localTeam) || null;
+  return world.players.find((player) => player.id === localSeat) || null;
 }
 
-function isBuildLocked(kind) {
+function isBuildLocked(kind, owner = localSeat) {
   const def = BUILDING_DEFS[kind];
-  return Boolean(def?.requiresTech && !hasTech(world, localTeam, def.requiresTech));
+  return Boolean(def?.requiresTech && !hasTech(world, owner, def.requiresTech));
 }
 
 function panelKey() {
@@ -938,7 +1199,7 @@ function panelKey() {
     placement: placement?.kind || null,
     resource: selectedResourceId,
     tile: selectedTile ? `${selectedTile.x}:${selectedTile.y}` : null,
-    techs: getPlayerTechs(world, localTeam),
+    techs: getPlayerTechs(world, localSeat),
     research: getLocalPlayer()?.research?.tech || null
   });
 }
@@ -947,6 +1208,17 @@ function renderCommandPanel() {
   const units = getSelectedUnits();
   const building = getSelectedBuilding();
   let html = "";
+
+  if (isSpectator) {
+    html = `
+      <div class="panel-title">Наблюдатель</div>
+      <div class="panel-note">Вы смотрите матч. Приказы и экономика недоступны.</div>
+    `;
+    commandPanel.innerHTML = html;
+    commandPanel.classList.remove("hidden");
+    lastPanelKey = panelKey();
+    return;
+  }
 
   if (placement) {
     const def = BUILDING_DEFS[placement.kind];
@@ -997,7 +1269,7 @@ function renderCommandPanel() {
 
     for (const kind of BUILD_ORDER) {
       const def = BUILDING_DEFS[kind];
-      const locked = isBuildLocked(kind);
+      const locked = isBuildLocked(kind, builderOwner());
       html += button(
         "build",
         { kind },
@@ -1019,8 +1291,26 @@ function renderCommandPanel() {
       Math.ceil(building.hp)
     )}/${building.maxHp}</span></div>`;
 
-    if (building.team !== localTeam) {
+    const own = building.owner === localSeat;
+    const ally = !own && building.team === localTeam;
+    const enemy = building.team !== localTeam;
+    const ownerPlayer = playerAt(building.owner);
+
+    if (enemy) {
       html += `<div class="panel-note">Чужое здание</div>`;
+    } else if (ally) {
+      html += `<div class="panel-note">Союзное здание · ${escapeHtml(
+        ownerPlayer?.name || `Игрок ${building.owner + 1}`
+      )}</div>`;
+      html += `<div class="panel-note">Передача ресурсов союзнику:</div>`;
+      html += `<div class="transfer-grid">`;
+      for (const key of RESOURCE_KEYS) {
+        html += `<label>${RESOURCE_NAMES[key]}<input type="number" min="0" step="1" value="0" data-transfer-resource="${key}" max="${
+          getResources(world, localSeat)?.[key] || 0
+        }"></label>`;
+      }
+      html += `</div>`;
+      html += `<div class="panel-buttons"><button class="cmd" data-action="transfer" data-target="${building.owner}">Отправить ресурсы</button></div>`;
     } else if (!complete) {
       html += `<div class="panel-note">Строится — точка сбора после завершения</div>`;
     } else {
@@ -1031,8 +1321,8 @@ function renderCommandPanel() {
       }</div>`;
     }
 
-    if (building.team !== localTeam) {
-      // без действий
+    if (enemy || ally) {
+      // у чужого и союзного здания нет меню обучения
     } else if (!complete) {
       html += `<div class="panel-note" data-progress>Строится: ${percent}%</div>`;
       if (building.queue.length > 0) {
@@ -1049,18 +1339,18 @@ function renderCommandPanel() {
       html += `<div class="panel-note">Здание готово</div>`;
     }
 
-    if (complete && building.team === localTeam && building.kind === "town") {
+    if (complete && own && building.kind === "town") {
       const researchButtons = [];
 
       for (const [tech, techDef] of Object.entries(TECH_DEFS)) {
-        if (hasTech(world, localTeam, tech)) continue;
+        if (hasTech(world, localSeat, tech)) continue;
         researchButtons.push(
           button(
             "research",
             { tech },
             techDef.name,
             techDef.cost,
-            !canAfford(world, localTeam, techDef.cost)
+            !canAfford(world, localSeat, techDef.cost)
           )
         );
       }
@@ -1077,7 +1367,7 @@ function renderCommandPanel() {
       }
     }
 
-    if (building.team === localTeam && building.queue.length > 0) {
+    if (own && building.queue.length > 0) {
       html += `<div class="queue">`;
       building.queue.forEach((item, index) => {
         html += `<span class="queue-item" data-queue="${index}">${UNIT_DEFS[item.type].name} — ${Math.ceil(
@@ -1102,7 +1392,7 @@ function renderCommandPanel() {
       html += `<div class="panel-buttons">`;
       for (const kind of BUILD_ORDER) {
         const def = BUILDING_DEFS[kind];
-        const locked = isBuildLocked(kind);
+        const locked = isBuildLocked(kind, builderOwner());
         html += button(
           "build",
           { kind },
@@ -1165,19 +1455,21 @@ function refreshCommandPanel() {
     }
   }
 
+  const buildOwner = builderOwner();
   for (const element of commandPanel.querySelectorAll("button[data-kind]")) {
     const kind = element.dataset.kind;
     const def = BUILDING_DEFS[kind];
-    element.disabled = isBuildLocked(kind) || !canAfford(world, localTeam, def.cost);
+    element.disabled =
+      isBuildLocked(kind, buildOwner) || !canAfford(world, buildOwner, def.cost);
   }
 
   for (const element of commandPanel.querySelectorAll("button[data-unit]")) {
     const unitDef = UNIT_DEFS[element.dataset.unit];
-    const population = getPopulation(world, localTeam);
-    const queued = getQueuedPopulation(world, localTeam);
-    const cap = getPopulationCap(world, localTeam);
+    const population = getPopulation(world, localSeat);
+    const queued = getQueuedPopulation(world, localSeat);
+    const cap = getPopulationCap(world, localSeat);
     element.disabled =
-      !canAfford(world, localTeam, unitDef.cost) || population + queued >= cap;
+      !canAfford(world, localSeat, unitDef.cost) || population + queued >= cap;
   }
 
   const player = getLocalPlayer();
@@ -1185,9 +1477,9 @@ function refreshCommandPanel() {
     const tech = element.dataset.tech;
     const techDef = TECH_DEFS[tech];
     element.disabled =
-      hasTech(world, localTeam, tech) ||
+      hasTech(world, localSeat, tech) ||
       Boolean(player?.research) ||
-      !canAfford(world, localTeam, techDef.cost);
+      !canAfford(world, localSeat, techDef.cost);
   }
 
   if (player?.research) {
@@ -1216,6 +1508,7 @@ function syncCommandPanel() {
 }
 
 commandPanel.addEventListener("click", (event) => {
+  if (isSpectator) return;
   const target = event.target.closest("button[data-action]");
   if (!target || target.disabled) return;
 
@@ -1228,12 +1521,13 @@ commandPanel.addEventListener("click", (event) => {
 
   if (action === "build") {
     const kind = target.dataset.kind;
-    if (isBuildLocked(kind)) return;
-    if (!canAfford(world, localTeam, BUILDING_DEFS[kind].cost)) return;
+    const owner = builderOwner();
+    if (isBuildLocked(kind, owner)) return;
+    if (!canAfford(world, owner, BUILDING_DEFS[kind].cost)) return;
 
     if (
       selectedTile &&
-      canPlaceBuilding(world, kind, selectedTile.x, selectedTile.y, localTeam)
+      canPlaceBuilding(world, kind, selectedTile.x, selectedTile.y, owner)
     ) {
       placeAtTile(kind, selectedTile.x, selectedTile.y);
       selectedTile = null;
@@ -1246,13 +1540,26 @@ commandPanel.addEventListener("click", (event) => {
     return;
   }
 
+  if (action === "transfer") {
+    const toSeat = Number(target.dataset.target);
+    const amounts = {};
+    for (const input of commandPanel.querySelectorAll("[data-transfer-resource]")) {
+      amounts[input.dataset.transferResource] = Math.max(0, Number(input.value) || 0);
+    }
+    if (!Number.isInteger(toSeat)) return;
+    if (!sendOnlineCommand({ action: "transfer", toSeat, amounts })) {
+      showToast("Нет связи с сервером");
+    }
+    return;
+  }
+
   if (action === "research") {
     const tech = target.dataset.tech;
     if (mode === "online") {
       sendOnlineCommand({ action: "research", tech });
       return;
     }
-    if (queueResearch(world, localTeam, tech)) syncCommandPanel();
+    if (queueResearch(world, localSeat, tech)) syncCommandPanel();
     return;
   }
 
@@ -1295,14 +1602,22 @@ function isCompactHud() {
 }
 
 function updateResourceBar() {
-  const resources = getResources(world, localTeam);
+  if (isSpectator) {
+    for (const key of Object.keys(resourceElements)) {
+      resourceElements[key].textContent = "—";
+    }
+    return;
+  }
+
+  const owner = localSeat ?? 0;
+  const resources = getResources(world, owner);
   for (const key of Object.keys(resourceElements)) {
     if (key === "population") continue;
     resourceElements[key].textContent = resources ? resources[key] : "0";
   }
-  resourceElements.population.textContent = `${getPopulation(world, localTeam)}/${getPopulationCap(
+  resourceElements.population.textContent = `${getPopulation(world, owner)}/${getPopulationCap(
     world,
-    0
+    owner
   )}`;
 }
 
@@ -1344,7 +1659,7 @@ function updateHud(dt) {
 
   debugBox.classList.toggle("hidden", !input.debug);
   if (input.debug) {
-    const resources = getResources(world, localTeam);
+    const resources = getResources(world, localSeat ?? 0);
     debugBox.textContent = [
       `fps: ${fps}`,
       `камера: ${camera.x.toFixed(0)} ${camera.y.toFixed(0)}`,
@@ -1352,11 +1667,14 @@ function updateHud(dt) {
       `тайл: ${hover ? `${hover.x}:${hover.y}` : "—"}`,
       `карта: ${map.width}×${map.height}`,
       `тик: ${world.tick}`,
-      `режим: ${mode} · команда ${localTeam + 1}`,
+      `режим: ${mode} · команда ${localTeam}${isSpectator ? " · наблюдатель" : ""}`,
       `юнитов: ${world.units.length}`,
       `выбрано: ${selected.size}`,
       `здание: ${selectedBuildingId || "—"}`,
-      `население: ${getPopulation(world, localTeam)}/${getPopulationCap(world, localTeam)}`,
+      `население: ${getPopulation(world, localSeat ?? 0)}/${getPopulationCap(
+        world,
+        localSeat ?? 0
+      )}`,
       `дерево: ${resources?.wood ?? 0} · еда: ${resources?.food ?? 0}`,
       `камни: ${world.resourceNodes.length}`,
       `checksum: ${mode === "online" ? onlineMatch?.lastChecksum || "—" : mapChecksum}`,
@@ -1371,7 +1689,8 @@ function pruneSelection() {
   let changed = false;
 
   for (const id of [...selected]) {
-    if (!world.units.some((unit) => unit.id === id)) {
+    const unit = world.units.find((item) => item.id === id);
+    if (!unit || !canCommandUnit(world, localSeat, unit)) {
       selected.delete(id);
       changed = true;
     }
@@ -1400,22 +1719,33 @@ function updateGameOver() {
   commandPanel.classList.add("hidden");
 
   const draw = world.result.winner === null;
-  const victory = !draw && world.result.winner === localTeam;
+  const victory = !draw && !isSpectator && world.result.winner === localTeam;
+  const winnerName = draw
+    ? ""
+    : `команды ${world.result.winner}`;
 
   if (mode === "online") clearOnlineSession();
 
   gameOverOverlay.classList.remove("hidden");
-  gameOverTitle.textContent = draw ? "Ничья" : victory ? "Победа!" : "Поражение";
+  gameOverTitle.textContent = draw
+    ? "Ничья"
+    : isSpectator
+      ? "Матч завершён"
+      : victory
+        ? "Победа!"
+        : "Поражение";
   gameOverTitle.className = draw
     ? "game-over-defeat"
-    : victory
+    : victory || isSpectator
       ? "game-over-victory"
       : "game-over-defeat";
   gameOverReason.textContent = draw
-    ? "Обе ратуши уничтожены"
-    : victory
-      ? "Ратуша противника уничтожена"
-      : "Ваша ратуша уничтожена";
+    ? world.result.reason || "Все ратуши уничтожены"
+    : isSpectator
+      ? `Победила ${winnerName}`
+      : victory
+        ? `${world.result.reason || "Победа"}. Победила ${winnerName}.`
+        : world.result.reason || "Ваша ратуша уничтожена";
 }
 
 function frame(now) {
@@ -1457,6 +1787,8 @@ function frame(now) {
     selectedResourceId,
     selectedTile,
     localTeam,
+    localSeat,
+    isSpectator,
     selectionRect: input.selectionRect,
     marker,
     now,
@@ -1515,6 +1847,10 @@ connectNetwork({
         if (onlineMatch) onlineMatch.applySnapshot(message);
         break;
 
+      case "notice":
+        showToast(message.message || "");
+        break;
+
       case "opponentDisconnected":
         if (!lobbyPanel.classList.contains("hidden")) {
           lobbyStatus.textContent = message.message || "Соперник отключился";
@@ -1559,6 +1895,12 @@ window.__bz2 = {
   get localTeam() {
     return localTeam;
   },
+  get localSeat() {
+    return localSeat;
+  },
+  get isSpectator() {
+    return isSpectator;
+  },
   get gameStarted() {
     return gameStarted;
   },
@@ -1581,13 +1923,13 @@ window.__bz2 = {
     return selectedTile;
   },
   get resources() {
-    return { ...getResources(world, localTeam) };
+    return { ...getResources(world, localSeat) };
   },
   get population() {
-    return getPopulation(world, localTeam);
+    return getPopulation(world, localSeat);
   },
   get populationCap() {
-    return getPopulationCap(world, localTeam);
+    return getPopulationCap(world, localSeat);
   },
   select(ids) {
     selected.clear();
@@ -1613,7 +1955,7 @@ window.__bz2 = {
     return issueAttack(world, ids, targetKind, targetId);
   },
   place(kind, tx, ty) {
-    const building = placeBuilding(world, localTeam, kind, tx, ty);
+    const building = placeBuilding(world, localSeat, kind, tx, ty);
     if (building) {
       const villagers = selectedVillagerIds();
       if (villagers.length > 0) issueBuild(world, villagers, building.id);
@@ -1630,7 +1972,7 @@ window.__bz2 = {
     return worldToScreen((tx + 0.5) * SUB, (ty + 0.5) * SUB, camera, view, SUB);
   },
   canPlace(kind, tx, ty) {
-    return canPlaceBuilding(world, kind, tx, ty, localTeam);
+    return canPlaceBuilding(world, kind, tx, ty, localSeat);
   },
   get marker() {
     return marker;
