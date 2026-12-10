@@ -7,6 +7,8 @@ import {
   issueBuild,
   placeBuilding,
   queueUnit,
+  queueResearch,
+  hasTech,
   tickWorld,
   getResources,
   getPopulation,
@@ -128,6 +130,11 @@ test("ферма после постройки даёт запас еды", () =
   const map = createMap(48, 48, 7);
   const world = createDemoWorld(map);
   const town = world.buildings.find((building) => building.kind === "town" && building.team === 0);
+
+  assert.ok(queueResearch(world, 0, "farming"));
+  for (let tick = 0; tick < 420; tick++) tickWorld(world);
+  assert.ok(hasTech(world, 0, "farming"));
+
   const spot = findPlacement(world, "farm", town);
   assert.ok(spot);
 

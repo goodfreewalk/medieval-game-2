@@ -53,13 +53,15 @@
       <h2>Битва замков II</h2>
       <p class="start-sub">Средневековая стратегия в реальном времени</p>
 
-      <div id="modeSelect" class="start-actions">
-        <button id="modeAi" class="start-primary">Схватка с ИИ</button>
-        <button id="modeOnline">Онлайн 1v1</button>
-      </div>
-
-      <div id="onlinePanel" class="start-section hidden">
+      <div id="onlinePanel" class="start-section">
         <input id="playerName" maxlength="24" placeholder="Ваше имя">
+        <label class="start-field">
+          <span>Формат игры</span>
+          <select id="formatSelect">
+            <option value="1v1">1 на 1</option>
+            <option value="2v2">2 на 2</option>
+          </select>
+        </label>
         <div class="start-row">
           <button id="createRoomBtn" class="start-primary">Создать комнату</button>
         </div>
@@ -67,10 +69,18 @@
           <input id="roomCodeInput" maxlength="4" placeholder="Код комнаты">
           <button id="joinRoomBtn">Войти</button>
         </div>
+        <p class="start-hint">В лобби можно заменить свободное место на бота. Против ботов — тестовые ресурсы ×10 и перемирие 5 минут.</p>
       </div>
 
       <div id="lobbyPanel" class="start-section hidden">
         <div class="lobby-code">Комната <b id="lobbyCode">—</b></div>
+        <div class="lobby-format">
+          <span>Формат: <b id="lobbyFormat">1 на 1</b></span>
+          <select id="lobbyFormatSelect" class="hidden">
+            <option value="1v1">1 на 1</option>
+            <option value="2v2">2 на 2</option>
+          </select>
+        </div>
         <ul id="lobbyPlayers" class="lobby-players"></ul>
         <div class="start-actions">
           <button id="readyBtn">Готов</button>
@@ -81,7 +91,6 @@
       </div>
 
       <p id="menuStatus" class="start-status"></p>
-      <button id="backToModes" class="start-back hidden">Назад</button>
     </div>
   </div>
 

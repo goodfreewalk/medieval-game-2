@@ -62,7 +62,13 @@ export class OnlineMatch {
     if (position >= 0) world.resourceNodes.splice(position, 1);
     world.resourceByTile.delete(index);
 
-    if (node.source === "farm" || coveredByBuilding(world, node.tx, node.ty)) return;
+    if (
+      node.tier !== "normal" ||
+      node.source === "farm" ||
+      coveredByBuilding(world, node.tx, node.ty)
+    ) {
+      return;
+    }
     this.map.tiles[index] = node.type === "stone" ? TERRAIN.DIRT : TERRAIN.GRASS;
     world.terrainVersion += 1;
   }
@@ -80,7 +86,13 @@ export class OnlineMatch {
         ty: data.ty,
         amount: data.amount,
         maxAmount: data.amount,
-        source: data.source || "map"
+        source: data.source || "map",
+        tier: data.tier || "normal",
+        depositId: data.depositId || null,
+        infinite: Boolean(data.infinite),
+        depleted: Boolean(data.depleted),
+        speedMultiplier: data.speedMultiplier ?? 1,
+        resource: data.resource || (data.type === "fish" ? "food" : data.type)
       };
       world.resourceNodes.push(node);
       world.resourceByTile.set(index, node);
@@ -88,6 +100,12 @@ export class OnlineMatch {
 
     node.amount = data.amount;
     node.maxAmount = Math.max(node.maxAmount, data.amount);
+    node.tier = data.tier || node.tier;
+    node.depositId = data.depositId ?? node.depositId;
+    node.infinite = Boolean(data.infinite);
+    node.depleted = Boolean(data.depleted);
+    node.speedMultiplier = data.speedMultiplier ?? 1;
+    node.resource = data.resource || node.resource;
   }
 
   applySnapshot(message, now = performance.now()) {
@@ -100,8 +118,12 @@ export class OnlineMatch {
     world.players = (message.players || []).map((player) => ({
       id: player.team,
       team: player.team,
-      resources: { ...player.resources }
+      resources: { ...player.resources },
+      techs: { ...(player.techs || { mining: false, farming: false }) },
+      research: player.research ? { ...player.research } : null
     }));
+
+    world.deposits = (message.deposits || []).map((deposit) => ({ ...deposit }));
 
     if (message.mapTiles) {
       this.setMapTiles(message.mapTiles);
@@ -136,7 +158,7 @@ export class OnlineMatch {
       path: [],
       pathIndex: 0,
       moveCharge: 0,
-      task: null
+      task: unit.task || null
     }));
 
     this.snapshots.push({
@@ -185,7 +207,7 @@ export class OnlineMatch {
         path: [],
         pathIndex: 0,
         moveCharge: 0,
-        task: null
+        task: unit.task || null
       };
     });
 

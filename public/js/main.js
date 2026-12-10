@@ -17,6 +17,10 @@ import {
   getPopulation,
   getPopulationCap,
   getQueuedPopulation,
+  getPlayerTechs,
+  hasTech,
+  queueResearch,
+  setRally,
   resourceAt,
   buildingAtTile,
   buildingById,
@@ -25,6 +29,7 @@ import {
   BUILDING_DEFS,
   UNIT_DEFS,
   BUILD_ORDER,
+  TECH_DEFS,
   RESOURCE_NAMES,
   SUB,
   TICK_MS,
@@ -60,6 +65,7 @@ let mode = "menu";
 let gameStarted = false;
 let onlineMatch = null;
 let onlineSession = null;
+let onlineFormat = "1v1";
 const mapChecksum = checksumBytes(map.tiles);
 
 const camera = new Camera();
@@ -87,23 +93,22 @@ const gameOverTitle = document.getElementById("gameOverTitle");
 const gameOverReason = document.getElementById("gameOverReason");
 const playAgainBtn = document.getElementById("playAgainBtn");
 const startMenu = document.getElementById("startMenu");
-const modeSelect = document.getElementById("modeSelect");
-const modeAi = document.getElementById("modeAi");
-const modeOnline = document.getElementById("modeOnline");
 const onlinePanel = document.getElementById("onlinePanel");
+const formatSelect = document.getElementById("formatSelect");
 const playerNameInput = document.getElementById("playerName");
 const createRoomBtn = document.getElementById("createRoomBtn");
 const roomCodeInput = document.getElementById("roomCodeInput");
 const joinRoomBtn = document.getElementById("joinRoomBtn");
 const lobbyPanel = document.getElementById("lobbyPanel");
 const lobbyCode = document.getElementById("lobbyCode");
+const lobbyFormat = document.getElementById("lobbyFormat");
+const lobbyFormatSelect = document.getElementById("lobbyFormatSelect");
 const lobbyPlayers = document.getElementById("lobbyPlayers");
 const readyBtn = document.getElementById("readyBtn");
 const startGameBtn = document.getElementById("startGameBtn");
 const leaveLobbyBtn = document.getElementById("leaveLobbyBtn");
 const lobbyStatus = document.getElementById("lobbyStatus");
 const menuStatus = document.getElementById("menuStatus");
-const backToModes = document.getElementById("backToModes");
 const toast = document.getElementById("toast");
 
 const ONLINE_SESSION_KEY = "bz2OnlineSession";
@@ -112,6 +117,10 @@ const PLAYER_NAME_KEY = "bz2PlayerName";
 let gameOverShown = false;
 let currentLobby = null;
 let lobbyTeam = null;
+let lobbySlot = null;
+let selectedResourceId = null;
+let selectedTile = null;
+let lastUnitClick = null;
 
 onlineSession = loadOnlineSession();
 playerNameInput.value = localStorage.getItem(PLAYER_NAME_KEY) || "";
@@ -127,8 +136,8 @@ const resourceElements = {
 function updateBuildLine() {
   let text =
     mode === "online"
-      ? `сборка ${BUILD} • онлайн 1v1 • вы — игрок ${localTeam + 1}`
-      : `сборка ${BUILD} • M4 — онлайн и ИИ`;
+      ? `сборка ${BUILD} • онлайн ${onlineFormat} • команда ${localTeam + 1}`
+      : `сборка ${BUILD} • лобби`;
 
   if (world.ai && world.tick < world.ai.truceUntil) {
     const remaining = Math.ceil(((world.ai.truceUntil - world.tick) * TICK_MS) / 1000);
@@ -147,29 +156,30 @@ const input = createInput(canvas, camera, () => view, {
       return;
     }
 
-    // На телефоне касание ресурса или недостроенного здания — это приказ,
-    // если уже выбраны юниты. Иначе касание просто выбирает объект.
-    if (isTouch && selected.size > 0) {
-      const target = screenToWorld(point.x, point.y, camera, view, SUB);
-      const node = resourceAt(world, target.tileX, target.tileY);
-      const targetBuilding = buildingAtTile(world, target.tileX, target.tileY);
-      const incompleteOwn =
-        targetBuilding &&
-        targetBuilding.team === localTeam &&
-        !isBuildingComplete(targetBuilding);
-      const enemyBuilding = targetBuilding && targetBuilding.team !== localTeam;
-
-      if (node || incompleteOwn || enemyBuilding) {
-        commandAt(point);
-        return;
-      }
-    }
-
+    const target = screenToWorld(point.x, point.y, camera, view, SUB);
+    const node = resourceAt(world, target.tileX, target.tileY);
+    const targetBuilding = buildingAtTile(world, target.tileX, target.tileY);
     const unit = pickUnit(point);
-    const building = pickBuilding(point);
 
     if (unit) {
+      const now = performance.now();
+
+      if (
+        !additive &&
+        lastUnitClick &&
+        lastUnitClick.id === unit.id &&
+        now - lastUnitClick.time < 350
+      ) {
+        selectSameTypeNearby(unit);
+        lastUnitClick = null;
+        return;
+      }
+
+      lastUnitClick = { id: unit.id, time: now };
       selectedBuildingId = null;
+      selectedResourceId = null;
+      selectedTile = null;
+
       if (additive) {
         if (selected.has(unit.id)) selected.delete(unit.id);
         else selected.add(unit.id);
@@ -183,10 +193,42 @@ const input = createInput(canvas, camera, () => view, {
       return;
     }
 
-    if (building) {
+    lastUnitClick = null;
+
+    if (isTouch && selected.size > 0) {
+      const incompleteOwn =
+        targetBuilding &&
+        targetBuilding.team === localTeam &&
+        !isBuildingComplete(targetBuilding);
+      const enemyBuilding = targetBuilding && targetBuilding.team !== localTeam;
+
+      if (node || incompleteOwn || enemyBuilding) {
+        commandAt(point);
+        if (node) showToast(resourceSummary(node));
+        return;
+      }
+    }
+
+    if (targetBuilding) {
       selected.clear();
-      selectedBuildingId = building.id;
+      selectedResourceId = null;
+      selectedTile = null;
+      selectedBuildingId = targetBuilding.id;
       syncCommandPanel();
+      return;
+    }
+
+    if (node) {
+      selected.clear();
+      selectedBuildingId = null;
+      selectedTile = null;
+      selectedResourceId = node.id;
+      syncCommandPanel();
+      return;
+    }
+
+    if (selectedBuildingId) {
+      setRallyAt(target.tileX, target.tileY);
       return;
     }
 
@@ -198,6 +240,8 @@ const input = createInput(canvas, camera, () => view, {
     if (!additive) {
       selected.clear();
       selectedBuildingId = null;
+      selectedResourceId = null;
+      selectedTile = { x: target.tileX, y: target.tileY };
       syncCommandPanel();
     }
   },
@@ -205,6 +249,9 @@ const input = createInput(canvas, camera, () => view, {
   onSelectBox(rectangle, additive) {
     if (placement) return;
     selectedBuildingId = null;
+    selectedResourceId = null;
+    selectedTile = null;
+    lastUnitClick = null;
     if (!additive) selected.clear();
 
     for (const unit of world.units) {
@@ -238,6 +285,9 @@ const input = createInput(canvas, camera, () => view, {
     }
     selected.clear();
     selectedBuildingId = null;
+    selectedResourceId = null;
+    selectedTile = null;
+    lastUnitClick = null;
     syncCommandPanel();
   }
 });
@@ -288,10 +338,92 @@ function pickBuilding(point) {
   return buildingAtTile(world, target.tileX, target.tileY);
 }
 
+function selectSameTypeNearby(source) {
+  const tileX = Math.floor(source.x / SUB);
+  const tileY = Math.floor(source.y / SUB);
+
+  selected.clear();
+  selectedBuildingId = null;
+  selectedResourceId = null;
+  selectedTile = null;
+
+  for (const unit of world.units) {
+    if (unit.team !== localTeam || unit.type !== source.type) continue;
+    const x = Math.floor(unit.x / SUB);
+    const y = Math.floor(unit.y / SUB);
+    if (Math.max(Math.abs(x - tileX), Math.abs(y - tileY)) <= 8) {
+      selected.add(unit.id);
+    }
+  }
+
+  syncCommandPanel();
+}
+
+function resourceTitle(node) {
+  if (node.type === "fish") return "Рыба";
+  if (node.source === "mine") return `Шахта: ${RESOURCE_NAMES[node.resource || node.type]}`;
+  if (node.source === "farm") return "Ферма: еда";
+  if (node.type === "food") return "Ягоды";
+  return RESOURCE_NAMES[node.type] || node.type;
+}
+
+function resourceAmount(node) {
+  return node.infinite ? "∞" : String(node.amount);
+}
+
+function resourceSummary(node) {
+  const parts = [resourceTitle(node), resourceAmount(node)];
+  if (node.tier === "rich") {
+    parts.push(node.depleted ? "поверхность истощена, добыча замедлена" : "богатое месторождение 2×2");
+  }
+  if (node.tier === "fish") parts.push("добыча с берега");
+  if (node.source === "mine") parts.push("бесконечная добыча");
+  return parts.join(" · ");
+}
+
+function setRallyAt(tx, ty) {
+  if (!selectedBuildingId) return;
+
+  if (mode === "online") {
+    if (
+      sendOnlineCommand({
+        action: "rally",
+        buildingId: selectedBuildingId,
+        tx,
+        ty
+      })
+    ) {
+      marker = {
+        x: tx * SUB + SUB / 2,
+        y: ty * SUB + SUB / 2,
+        until: performance.now() + 900,
+        attack: false
+      };
+    }
+    return;
+  }
+
+  if (setRally(world, selectedBuildingId, tx, ty)) {
+    marker = {
+      x: tx * SUB + SUB / 2,
+      y: ty * SUB + SUB / 2,
+      until: performance.now() + 900,
+      attack: false
+    };
+    syncCommandPanel();
+  }
+}
+
 function commandAt(point) {
+  const target = screenToWorld(point.x, point.y, camera, view, SUB);
+
+  if (selectedBuildingId) {
+    setRallyAt(target.tileX, target.tileY);
+    return;
+  }
+
   if (selected.size === 0) return;
 
-  const target = screenToWorld(point.x, point.y, camera, view, SUB);
   const node = resourceAt(world, target.tileX, target.tileY);
   const building = buildingAtTile(world, target.tileX, target.tileY);
   const enemyUnit = unitNearTile(world, target.tileX, target.tileY, 1 - localTeam, 1);
@@ -346,11 +478,79 @@ function sendOnlineCommand(command) {
   return sendMessage({ type: "command", command });
 }
 
+function tileDistance(unit, tx, ty) {
+  const x = Math.floor(unit.x / SUB);
+  const y = Math.floor(unit.y / SUB);
+  return Math.max(Math.abs(x - tx), Math.abs(y - ty));
+}
+
+function nearestFreeVillagers(tx, ty, limit = 3) {
+  const villagers = world.units.filter(
+    (unit) => unit.team === localTeam && unit.type === "villager"
+  );
+  const free = villagers.filter(
+    (unit) =>
+      !unit.task &&
+      !unit.moving &&
+      (!unit.path || unit.path.length === 0)
+  );
+  const pool = free.length > 0 ? free : villagers;
+
+  return pool
+    .sort((first, second) => tileDistance(first, tx, ty) - tileDistance(second, tx, ty))
+    .slice(0, limit)
+    .map((unit) => unit.id);
+}
+
+function buildersFor(tx, ty) {
+  const selectedIds = selectedVillagerIds();
+  return selectedIds.length > 0 ? selectedIds : nearestFreeVillagers(tx, ty, 3);
+}
+
+function placeAtTile(kind, tx, ty) {
+  const def = BUILDING_DEFS[kind];
+  if (!def || isBuildLocked(kind)) return false;
+  if (!canPlaceBuilding(world, kind, tx, ty, localTeam)) return false;
+  if (!canAfford(world, localTeam, def.cost)) return false;
+
+  const builders = buildersFor(tx, ty);
+
+  if (mode === "online") {
+    const sent = sendOnlineCommand({
+      action: "place",
+      kind,
+      tx,
+      ty,
+      unitIds: builders
+    });
+    if (!sent) return false;
+    marker = {
+      x: tx * SUB + SUB / 2,
+      y: ty * SUB + SUB / 2,
+      until: performance.now() + 900,
+      attack: false
+    };
+    return true;
+  }
+
+  const building = placeBuilding(world, localTeam, kind, tx, ty);
+  if (!building) return false;
+  if (builders.length > 0) issueBuild(world, builders, building.id);
+
+  marker = {
+    x: tx * SUB + SUB / 2,
+    y: ty * SUB + SUB / 2,
+    until: performance.now() + 900,
+    attack: false
+  };
+  return true;
+}
+
 function currentPlacement() {
   if (!placement || !input.hover) return null;
   const def = BUILDING_DEFS[placement.kind];
   const valid =
-    canPlaceBuilding(world, placement.kind, input.hover.x, input.hover.y) &&
+    canPlaceBuilding(world, placement.kind, input.hover.x, input.hover.y, localTeam) &&
     canAfford(world, localTeam, def.cost);
 
   return {
@@ -370,33 +570,16 @@ function tryPlace(point) {
   const def = BUILDING_DEFS[placement.kind];
 
   if (
-    !canPlaceBuilding(world, placement.kind, target.tileX, target.tileY) ||
+    !canPlaceBuilding(world, placement.kind, target.tileX, target.tileY, localTeam) ||
     !canAfford(world, localTeam, def.cost)
   ) {
     return;
   }
 
-  if (mode === "online") {
-    const sent = sendOnlineCommand({
-      action: "place",
-      kind: placement.kind,
-      tx: target.tileX,
-      ty: target.tileY,
-      unitIds: selectedVillagerIds()
-    });
-    if (!sent) return;
-    placement = null;
-    syncCommandPanel();
-    return;
-  }
-
-  const building = placeBuilding(world, localTeam, placement.kind, target.tileX, target.tileY);
-  if (!building) return;
-
-  const villagers = selectedVillagerIds();
-  if (villagers.length > 0) issueBuild(world, villagers, building.id);
+  if (!placeAtTile(placement.kind, target.tileX, target.tileY)) return;
 
   placement = null;
+  selectedTile = null;
   syncCommandPanel();
 }
 
@@ -474,28 +657,15 @@ function showToast(text, duration = 3200) {
 
 function showModes() {
   startMenu.classList.remove("hidden");
-  modeSelect.classList.remove("hidden");
-  onlinePanel.classList.add("hidden");
-  lobbyPanel.classList.add("hidden");
-  backToModes.classList.add("hidden");
-  setMenuStatus("");
-}
-
-function showOnlinePanel() {
-  startMenu.classList.remove("hidden");
-  modeSelect.classList.add("hidden");
   onlinePanel.classList.remove("hidden");
   lobbyPanel.classList.add("hidden");
-  backToModes.classList.remove("hidden");
   setMenuStatus("");
 }
 
 function showLobbyPanel() {
   startMenu.classList.remove("hidden");
-  modeSelect.classList.add("hidden");
   onlinePanel.classList.add("hidden");
   lobbyPanel.classList.remove("hidden");
-  backToModes.classList.add("hidden");
   setMenuStatus("");
 }
 
@@ -523,6 +693,9 @@ function startLocalMode() {
   lobbyTeam = null;
   selected.clear();
   selectedBuildingId = null;
+  selectedResourceId = null;
+  selectedTile = null;
+  lastUnitClick = null;
   placement = null;
   marker = null;
   gameOverShown = false;
@@ -547,11 +720,15 @@ function enterOnlineMatch(message) {
 
   mode = "online";
   localTeam = message.team;
+  onlineFormat = message.format || "1v1";
   gameStarted = true;
   currentLobby = null;
   lobbyTeam = message.team;
   selected.clear();
   selectedBuildingId = null;
+  selectedResourceId = null;
+  selectedTile = null;
+  lastUnitClick = null;
   placement = null;
   marker = null;
   gameOverShown = false;
@@ -569,12 +746,13 @@ function enterOnlineMatch(message) {
 
 function handleRoomJoined(message) {
   lobbyTeam = message.team;
+  lobbySlot = message.slot ?? null;
   saveOnlineSession({
     roomCode: message.roomCode,
     team: message.team,
     seatToken: message.seatToken
   });
-  lobbyCode.textContent = message.roomCode;
+  lobbyCode.textContent = String(message.roomCode || "").toUpperCase();
   showLobbyPanel();
   lobbyStatus.textContent = "Подключено. Ожидаем данные комнаты…";
 }
@@ -582,36 +760,63 @@ function handleRoomJoined(message) {
 function renderLobby(state) {
   if (!state) return;
   currentLobby = state;
-  lobbyCode.textContent = state.roomCode;
+  lobbyCode.textContent = String(state.roomCode || "").toUpperCase();
 
-  const me = state.players.find((player) => player.team === lobbyTeam);
-  lobbyPlayers.innerHTML = state.players
-    .map((player) => {
-      const role = player.team === 0 ? "хозяин" : "гость";
-      const status = player.connected
-        ? player.ready
-          ? "готов"
-          : "не готов"
-        : "отключён";
-      return `<li class="${player.ready ? "is-ready" : ""}">
-        <b>${escapeHtml(player.name)}</b>
-        <span>${role} · ${status}</span>
+  const slots = state.slots || [];
+  const humans = slots.filter((slot) => slot.type === "human");
+  const isHost = lobbySlot === 0;
+  const me = slots.find((slot) => slot.slot === lobbySlot);
+
+  lobbyFormat.textContent = state.format === "2v2" ? "2 на 2" : "1 на 1";
+  lobbyFormatSelect.value = state.format || "1v1";
+  const canEditFormat = isHost && humans.length <= 1;
+  lobbyFormatSelect.classList.toggle("hidden", !canEditFormat);
+  lobbyFormat.classList.toggle("hidden", canEditFormat);
+
+  lobbyPlayers.innerHTML = slots
+    .map((slot) => {
+      const team = `Команда ${slot.team + 1}`;
+      let name = "Свободно";
+      let status = "ждём игрока";
+      let action = "";
+
+      if (slot.type === "human") {
+        name = slot.name;
+        status = slot.connected
+          ? slot.ready
+            ? "готов"
+            : "не готов"
+          : "отключён";
+      } else if (slot.type === "bot") {
+        name = "Бот";
+        status = "готов";
+        if (isHost) {
+          action = `<button class="slot-action" data-bot-slot="${slot.slot}" data-bot="0">Убрать</button>`;
+        }
+      } else if (isHost && slot.team === 1) {
+        action = `<button class="slot-action" data-bot-slot="${slot.slot}" data-bot="1">Сделать ботом</button>`;
+      }
+
+      return `<li class="${slot.ready ? "is-ready" : ""}">
+        <b>${escapeHtml(name)}${slot.slot === 0 ? " · хозяин" : ""}</b>
+        <span>${team} · ${status}</span>
+        ${action}
       </li>`;
     })
     .join("");
 
   readyBtn.textContent = me?.ready ? "Не готов" : "Готов";
-  startGameBtn.classList.toggle("hidden", lobbyTeam !== 0);
+  startGameBtn.classList.toggle("hidden", !isHost);
   startGameBtn.disabled =
-    state.players.length < 2 ||
-    !state.players.every((player) => player.connected && player.ready);
+    slots.some((slot) => slot.type === "open") ||
+    !humans.every((slot) => slot.connected && slot.ready);
 
-  if (state.players.length < 2) {
-    lobbyStatus.textContent = "Ожидаем второго игрока";
-  } else if (state.players.every((player) => player.ready)) {
-    lobbyStatus.textContent = "Оба игрока готовы. Хозяин может начать игру.";
+  if (slots.some((slot) => slot.type === "open")) {
+    lobbyStatus.textContent = "Заполните свободные места: игрок или бот.";
+  } else if (!humans.every((slot) => slot.connected && slot.ready)) {
+    lobbyStatus.textContent = "Ожидаем готовности всех игроков.";
   } else {
-    lobbyStatus.textContent = "Ожидаем готовности обоих игроков.";
+    lobbyStatus.textContent = "Можно начинать игру.";
   }
 }
 
@@ -621,6 +826,7 @@ function leaveOnline() {
   onlineMatch = null;
   currentLobby = null;
   lobbyTeam = null;
+  lobbySlot = null;
   gameStarted = false;
   mode = "menu";
   showModes();
@@ -631,6 +837,7 @@ function handleRoomClosed(message) {
   onlineMatch = null;
   currentLobby = null;
   lobbyTeam = null;
+  lobbySlot = null;
   gameStarted = false;
   mode = "menu";
   gameOverShown = false;
@@ -639,22 +846,18 @@ function handleRoomClosed(message) {
   setMenuStatus(message.reason || "Комната закрыта");
 }
 
-modeAi.addEventListener("click", startLocalMode);
-modeOnline.addEventListener("click", showOnlinePanel);
-
-backToModes.addEventListener("click", () => {
-  if (onlineSession) leaveOnline();
-  else showModes();
-});
-
 createRoomBtn.addEventListener("click", () => {
   const name = playerNameInput.value.trim() || "Игрок";
   localStorage.setItem(PLAYER_NAME_KEY, name);
-  if (!sendMessage({ type: "createRoom", name })) {
+  if (!sendMessage({ type: "createRoom", name, format: formatSelect.value })) {
     setMenuStatus("Нет связи с сервером");
     return;
   }
   setMenuStatus("Создаём комнату…");
+});
+
+roomCodeInput.addEventListener("input", () => {
+  roomCodeInput.value = roomCodeInput.value.toUpperCase();
 });
 
 joinRoomBtn.addEventListener("click", () => {
@@ -673,7 +876,7 @@ joinRoomBtn.addEventListener("click", () => {
 });
 
 readyBtn.addEventListener("click", () => {
-  const me = currentLobby?.players.find((player) => player.team === lobbyTeam);
+  const me = currentLobby?.slots?.find((slot) => slot.slot === lobbySlot);
   if (!sendMessage({ type: "setReady", ready: !me?.ready })) {
     setMenuStatus("Нет связи с сервером");
   }
@@ -685,7 +888,23 @@ startGameBtn.addEventListener("click", () => {
   }
 });
 
+lobbyPlayers.addEventListener("click", (event) => {
+  const target = event.target.closest("button[data-bot-slot]");
+  if (!target) return;
+  sendMessage({
+    type: "setSlotBot",
+    slot: Number(target.dataset.botSlot),
+    bot: target.dataset.bot === "1"
+  });
+});
+
+lobbyFormatSelect.addEventListener("change", () => {
+  sendMessage({ type: "setFormat", format: lobbyFormatSelect.value });
+});
+
 leaveLobbyBtn.addEventListener("click", leaveOnline);
+
+showModes();
 
 function formatCost(cost) {
   return Object.entries(cost || {})
@@ -697,9 +916,19 @@ function button(action, data, label, cost, disabled) {
   const attributes = [`data-action="${action}"`];
   if (data.kind) attributes.push(`data-kind="${data.kind}"`);
   if (data.unit) attributes.push(`data-unit="${data.unit}"`);
+  if (data.tech) attributes.push(`data-tech="${data.tech}"`);
   if (disabled) attributes.push("disabled");
   const costLabel = cost ? ` <small>${formatCost(cost)}</small>` : "";
   return `<button class="cmd" ${attributes.join(" ")}>${label}${costLabel}</button>`;
+}
+
+function getLocalPlayer() {
+  return world.players.find((player) => player.team === localTeam) || null;
+}
+
+function isBuildLocked(kind) {
+  const def = BUILDING_DEFS[kind];
+  return Boolean(def?.requiresTech && !hasTech(world, localTeam, def.requiresTech));
 }
 
 function panelKey() {
@@ -709,7 +938,12 @@ function panelKey() {
     building: selectedBuildingId,
     complete: building ? isBuildingComplete(building) : null,
     queue: building ? building.queue.length : 0,
-    placement: placement?.kind || null
+    rally: building?.rally ? `${building.rally.x}:${building.rally.y}` : null,
+    placement: placement?.kind || null,
+    resource: selectedResourceId,
+    tile: selectedTile ? `${selectedTile.x}:${selectedTile.y}` : null,
+    techs: getPlayerTechs(world, localTeam),
+    research: getLocalPlayer()?.research?.tech || null
   });
 }
 
@@ -720,15 +954,69 @@ function renderCommandPanel() {
 
   if (placement) {
     const def = BUILDING_DEFS[placement.kind];
+    const placementNote =
+      placement.kind === "mine"
+        ? "Ставится только на богатое месторождение 2×2."
+        : placement.kind === "farm"
+          ? "Ферма требует изученного земледелия."
+          : "";
     html = `
       <div class="panel-title">${def.name}</div>
+      ${placementNote ? `<div class="panel-note">${placementNote}</div>` : ""}
       <div class="panel-note">ЛКМ — поставить · ПКМ или Esc — отмена</div>
       <div class="panel-buttons"><button class="cmd cmd-cancel" data-action="cancel">Отмена</button></div>
     `;
+  } else if (selectedResourceId) {
+    const node = world.resourceNodes.find((item) => item.id === selectedResourceId);
+    if (!node) {
+      commandPanel.classList.add("hidden");
+      lastPanelKey = panelKey();
+      return;
+    }
+
+    html += `<div class="panel-title">${resourceTitle(node)}</div>`;
+    html += `<div class="panel-note" data-resource-amount>Запас: ${resourceAmount(node)}</div>`;
+
+    if (node.tier === "rich") {
+      html += `<div class="panel-note">${
+        node.depleted
+          ? "Поверхность истощена: добыча замедлена. Постройте шахту."
+          : "Богатое месторождение 2×2."
+      }</div>`;
+    } else if (node.tier === "fish") {
+      html += `<div class="panel-note">Бесконечное рыбное место, ловят с берега.</div>`;
+    } else if (node.source === "mine") {
+      html += `<div class="panel-note">Шахта: бесконечная добыча с нормальной скоростью.</div>`;
+    } else if (node.tier === "farm") {
+      html += `<div class="panel-note">Запас фермы, добыча с поля.</div>`;
+    } else if (node.type === "food") {
+      html += `<div class="panel-note">Ягодник: конечный запас.</div>`;
+    } else {
+      html += `<div class="panel-note">Обычная ресурсная клетка.</div>`;
+    }
+  } else if (selectedTile) {
+    html += `<div class="panel-title">Пустая клетка ${selectedTile.x}:${selectedTile.y}</div>`;
+    html += `<div class="panel-note">Выберите здание. Ближайшие свободные крестьяне придут сами.</div>`;
+    html += `<div class="panel-buttons">`;
+
+    for (const kind of BUILD_ORDER) {
+      const def = BUILDING_DEFS[kind];
+      const locked = isBuildLocked(kind);
+      html += button(
+        "build",
+        { kind },
+        `${def.name}${locked ? " 🔒" : ""}`,
+        def.cost,
+        locked
+      );
+    }
+
+    html += `</div>`;
   } else if (building) {
     const def = BUILDING_DEFS[building.kind];
     const complete = isBuildingComplete(building);
     const percent = Math.floor((building.progress / BUILD_PROGRESS_MAX) * 100);
+    const player = getLocalPlayer();
 
     html += `<div class="panel-title">${def.name} <span class="panel-hp" data-hp>${Math.max(
       0,
@@ -737,6 +1025,18 @@ function renderCommandPanel() {
 
     if (building.team !== localTeam) {
       html += `<div class="panel-note">Чужое здание</div>`;
+    } else if (!complete) {
+      html += `<div class="panel-note">Строится — точка сбора после завершения</div>`;
+    } else {
+      html += `<div class="panel-note">${
+        building.rally
+          ? `Точка сбора: ${building.rally.x}:${building.rally.y}`
+          : "Клик по карте — точка сбора"
+      }</div>`;
+    }
+
+    if (building.team !== localTeam) {
+      // без действий
     } else if (!complete) {
       html += `<div class="panel-note" data-progress>Строится: ${percent}%</div>`;
       if (building.queue.length > 0) {
@@ -751,6 +1051,34 @@ function renderCommandPanel() {
       html += `</div>`;
     } else {
       html += `<div class="panel-note">Здание готово</div>`;
+    }
+
+    if (complete && building.team === localTeam && building.kind === "town") {
+      const researchButtons = [];
+
+      for (const [tech, techDef] of Object.entries(TECH_DEFS)) {
+        if (hasTech(world, localTeam, tech)) continue;
+        researchButtons.push(
+          button(
+            "research",
+            { tech },
+            techDef.name,
+            techDef.cost,
+            !canAfford(world, localTeam, techDef.cost)
+          )
+        );
+      }
+
+      if (researchButtons.length > 0) {
+        html += `<div class="panel-buttons">${researchButtons.join("")}</div>`;
+      }
+
+      if (player?.research) {
+        const techDef = TECH_DEFS[player.research.tech];
+        html += `<div class="panel-note" data-research>Исследуется: ${techDef.name} — ${Math.ceil(
+          (player.research.remaining * TICK_MS) / 1000
+        )} с</div>`;
+      }
     }
 
     if (building.team === localTeam && building.queue.length > 0) {
@@ -778,7 +1106,14 @@ function renderCommandPanel() {
       html += `<div class="panel-buttons">`;
       for (const kind of BUILD_ORDER) {
         const def = BUILDING_DEFS[kind];
-        html += button("build", { kind }, def.name, def.cost, false);
+        const locked = isBuildLocked(kind);
+        html += button(
+          "build",
+          { kind },
+          `${def.name}${locked ? " 🔒" : ""}`,
+          def.cost,
+          locked
+        );
       }
       html += `</div>`;
     } else {
@@ -819,6 +1154,12 @@ function refreshCommandPanel() {
     hpElement.textContent = `Здоровье: ${Math.ceil(totalHp)}/${totalMaxHp}`;
   }
 
+  if (selectedResourceId) {
+    const node = world.resourceNodes.find((item) => item.id === selectedResourceId);
+    const amountElement = commandPanel.querySelector("[data-resource-amount]");
+    if (node && amountElement) amountElement.textContent = `Запас: ${resourceAmount(node)}`;
+  }
+
   if (building && !isBuildingComplete(building)) {
     const progress = commandPanel.querySelector("[data-progress]");
     if (progress) {
@@ -829,8 +1170,9 @@ function refreshCommandPanel() {
   }
 
   for (const element of commandPanel.querySelectorAll("button[data-kind]")) {
-    const def = BUILDING_DEFS[element.dataset.kind];
-    element.disabled = !canAfford(world, localTeam, def.cost);
+    const kind = element.dataset.kind;
+    const def = BUILDING_DEFS[kind];
+    element.disabled = isBuildLocked(kind) || !canAfford(world, localTeam, def.cost);
   }
 
   for (const element of commandPanel.querySelectorAll("button[data-unit]")) {
@@ -840,6 +1182,25 @@ function refreshCommandPanel() {
     const cap = getPopulationCap(world, localTeam);
     element.disabled =
       !canAfford(world, localTeam, unitDef.cost) || population + queued >= cap;
+  }
+
+  const player = getLocalPlayer();
+  for (const element of commandPanel.querySelectorAll("button[data-tech]")) {
+    const tech = element.dataset.tech;
+    const techDef = TECH_DEFS[tech];
+    element.disabled =
+      hasTech(world, localTeam, tech) ||
+      Boolean(player?.research) ||
+      !canAfford(world, localTeam, techDef.cost);
+  }
+
+  if (player?.research) {
+    const researchElement = commandPanel.querySelector("[data-research]");
+    if (researchElement) {
+      researchElement.textContent = `Исследуется: ${
+        TECH_DEFS[player.research.tech].name
+      } — ${Math.ceil((player.research.remaining * TICK_MS) / 1000)} с`;
+    }
   }
 
   if (building?.queue?.length) {
@@ -871,9 +1232,31 @@ commandPanel.addEventListener("click", (event) => {
 
   if (action === "build") {
     const kind = target.dataset.kind;
+    if (isBuildLocked(kind)) return;
     if (!canAfford(world, localTeam, BUILDING_DEFS[kind].cost)) return;
+
+    if (
+      selectedTile &&
+      canPlaceBuilding(world, kind, selectedTile.x, selectedTile.y, localTeam)
+    ) {
+      placeAtTile(kind, selectedTile.x, selectedTile.y);
+      selectedTile = null;
+      syncCommandPanel();
+      return;
+    }
+
     placement = { kind };
     syncCommandPanel();
+    return;
+  }
+
+  if (action === "research") {
+    const tech = target.dataset.tech;
+    if (mode === "online") {
+      sendOnlineCommand({ action: "research", tech });
+      return;
+    }
+    if (queueResearch(world, localTeam, tech)) syncCommandPanel();
     return;
   }
 
@@ -948,7 +1331,7 @@ function updateHud(dt) {
     const node = resourceAt(world, hover.x, hover.y);
     const building = buildingAtTile(world, hover.x, hover.y);
     let extra = "";
-    if (node) extra = ` · ${RESOURCE_NAMES[node.type]} ${node.amount}`;
+    if (node) extra = ` · ${resourceTitle(node)} ${resourceAmount(node)}`;
     else if (building) extra = ` · ${BUILDING_DEFS[building.kind].name}`;
     const speedNote = tileSpeed < 100 ? ` · скорость ${tileSpeed}%` : "";
     tileInfo.textContent = `${hover.x}:${hover.y} • ${tileName}${speedNote}${extra} • выбрано: ${selected.size}`;
@@ -1000,6 +1383,14 @@ function pruneSelection() {
 
   if (selectedBuildingId && !buildingById(world, selectedBuildingId)) {
     selectedBuildingId = null;
+    changed = true;
+  }
+
+  if (
+    selectedResourceId &&
+    !world.resourceNodes.some((node) => node.id === selectedResourceId)
+  ) {
+    selectedResourceId = null;
     changed = true;
   }
 
@@ -1067,6 +1458,9 @@ function frame(now) {
     hover: input.hover,
     selected,
     selectedBuildingId,
+    selectedResourceId,
+    selectedTile,
+    localTeam,
     selectionRect: input.selectionRect,
     marker,
     now,
@@ -1184,6 +1578,12 @@ window.__bz2 = {
   get placement() {
     return placement;
   },
+  get selectedResourceId() {
+    return selectedResourceId;
+  },
+  get selectedTile() {
+    return selectedTile;
+  },
   get resources() {
     return { ...getResources(world, localTeam) };
   },
@@ -1234,7 +1634,7 @@ window.__bz2 = {
     return worldToScreen((tx + 0.5) * SUB, (ty + 0.5) * SUB, camera, view, SUB);
   },
   canPlace(kind, tx, ty) {
-    return canPlaceBuilding(world, kind, tx, ty);
+    return canPlaceBuilding(world, kind, tx, ty, localTeam);
   },
   get marker() {
     return marker;

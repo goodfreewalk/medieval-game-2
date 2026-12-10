@@ -138,7 +138,7 @@ function createResourceDrawables(world) {
   const objects = [];
 
   for (const node of world.resourceNodes) {
-    if (node.source === "farm") continue;
+    if (node.source === "farm" || node.source === "mine") continue;
 
     const scale = 0.75 + hash2(node.tx, node.ty) * 0.5;
     const depth = node.tx + node.ty + 0.5;
@@ -149,7 +149,8 @@ function createResourceDrawables(world) {
         tx: node.tx + 0.5,
         ty: node.ty + 0.5,
         scale,
-        depth
+        depth,
+        node
       });
     } else if (node.type === "stone") {
       objects.push({
@@ -157,7 +158,8 @@ function createResourceDrawables(world) {
         tx: node.tx + 0.5,
         ty: node.ty + 0.5,
         scale: scale * 0.9,
-        depth
+        depth,
+        node
       });
     } else if (node.type === "food") {
       objects.push({
@@ -165,7 +167,17 @@ function createResourceDrawables(world) {
         tx: node.tx + 0.5,
         ty: node.ty + 0.5,
         scale,
-        depth
+        depth,
+        node
+      });
+    } else if (node.type === "fish") {
+      objects.push({
+        type: "fish",
+        tx: node.tx + 0.5,
+        ty: node.ty + 0.5,
+        scale,
+        depth,
+        node
       });
     } else {
       objects.push({
@@ -173,7 +185,8 @@ function createResourceDrawables(world) {
         kind: node.type,
         tx: node.tx + 0.5,
         ty: node.ty + 0.5,
-        depth
+        depth,
+        node
       });
     }
   }
@@ -332,6 +345,21 @@ function drawRock(ctx, object, offsetX) {
 function drawResource(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
 
+  if (object.node?.depleted) {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.2)";
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y + 3, 10, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#666a64";
+    for (let index = 0; index < 3; index++) {
+      ctx.beginPath();
+      ctx.arc(point.x - 6 + index * 6, point.y - 2 - (index % 2) * 2, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return;
+  }
+
   ctx.fillStyle = "rgba(0, 0, 0, 0.2)";
   ctx.beginPath();
   ctx.ellipse(point.x, point.y + 3, 10, 4, 0, 0, Math.PI * 2);
@@ -354,6 +382,124 @@ function drawResource(ctx, object, offsetX) {
       ctx.fillRect(point.x - 9 + i * 6, point.y - 3 - (i % 2) * 3, 7, 4);
     }
   }
+}
+
+function drawFish(ctx, object, offsetX) {
+  const point = pointAt(object.tx, object.ty, offsetX);
+  const scale = object.scale;
+
+  ctx.strokeStyle = "rgba(220, 240, 250, 0.28)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y + 2, 15 * scale, 6 * scale, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  for (let index = 0; index < 2; index++) {
+    const x = point.x - 5 * scale + index * 10 * scale;
+    const y = point.y - 1 + (index % 2) * 3;
+    ctx.fillStyle = "rgba(205, 225, 232, 0.85)";
+    ctx.beginPath();
+    ctx.ellipse(x, y, 5 * scale, 2.2 * scale, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "rgba(160, 190, 200, 0.9)";
+    ctx.beginPath();
+    ctx.moveTo(x - 5 * scale, y);
+    ctx.lineTo(x - 8 * scale, y - 3 * scale);
+    ctx.lineTo(x - 8 * scale, y + 3 * scale);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function drawNodeStatus(ctx, object, offsetX) {
+  const node = object.node;
+  if (!node) return;
+
+  const point = pointAt(object.tx, object.ty, offsetX);
+
+  if (node.tier === "rich" && !node.depleted) {
+    ctx.strokeStyle = "rgba(226, 192, 107, 0.75)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y + 1, 12, 5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  if (node.depleted) {
+    ctx.strokeStyle = "rgba(220, 90, 70, 0.9)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y + 1, 12, 5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = "rgba(240, 200, 120, 0.95)";
+    ctx.font = "bold 12px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("!", point.x, point.y - 28);
+    ctx.textAlign = "start";
+    return;
+  }
+
+  if (!node.infinite && node.maxAmount > 0 && node.amount / node.maxAmount < 0.3) {
+    const ratio = Math.max(0, node.amount / node.maxAmount);
+    ctx.fillStyle = "rgba(0, 0, 0, 0.65)";
+    ctx.fillRect(point.x - 9, point.y - 24, 18, 3);
+    ctx.fillStyle = ratio > 0.15 ? "#d8b44d" : "#c75a4a";
+    ctx.fillRect(point.x - 9, point.y - 24, 18 * ratio, 3);
+  }
+}
+
+function drawRallyMarker(ctx, building, offsetX) {
+  if (!building.rally) return;
+  const point = pointAt(building.rally.x + 0.5, building.rally.y + 0.5, offsetX);
+  const color = TEAM_COLORS[building.team] || TEAM_COLORS[0];
+
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.5)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y + 2, 9, 4, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = "#3d2c1c";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(point.x, point.y + 2);
+  ctx.lineTo(point.x, point.y - 24);
+  ctx.stroke();
+
+  ctx.fillStyle = color;
+  polygon(
+    ctx,
+    [
+      { x: point.x, y: point.y - 24 },
+      { x: point.x + 11, y: point.y - 20 },
+      { x: point.x, y: point.y - 16 }
+    ],
+    color
+  );
+}
+
+function drawResourceSelection(ctx, node, offsetX, zoom) {
+  const point = tileToProjected(node.tx, node.ty);
+  diamondPath(ctx, point.x + offsetX, point.y);
+  ctx.fillStyle = "rgba(255, 224, 138, 0.13)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 224, 138, 0.95)";
+  ctx.lineWidth = 2 / zoom;
+  ctx.stroke();
+}
+
+function drawTileSelection(ctx, tile, offsetX, zoom) {
+  const point = tileToProjected(tile.x, tile.y);
+  diamondPath(ctx, point.x + offsetX, point.y);
+  ctx.fillStyle = "rgba(255, 224, 138, 0.08)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 224, 138, 0.75)";
+  ctx.lineWidth = 1.5 / zoom;
+  ctx.setLineDash([5, 4]);
+  ctx.stroke();
+  ctx.setLineDash([]);
 }
 
 function drawBerry(ctx, object, offsetX) {
@@ -758,19 +904,41 @@ export class WorldRenderer {
         }
       } else if (object.type === "tree") {
         drawTree(ctx, object, this.offsetX);
+        drawNodeStatus(ctx, object, this.offsetX);
       } else if (object.type === "rock") {
         drawRock(ctx, object, this.offsetX);
+        drawNodeStatus(ctx, object, this.offsetX);
       } else if (object.type === "berry") {
         drawBerry(ctx, object, this.offsetX);
+        drawNodeStatus(ctx, object, this.offsetX);
+      } else if (object.type === "fish") {
+        drawFish(ctx, object, this.offsetX);
+        drawNodeStatus(ctx, object, this.offsetX);
       } else if (object.type === "resource") {
         drawResource(ctx, object, this.offsetX);
+        drawNodeStatus(ctx, object, this.offsetX);
       } else if (object.type === "unit") {
         drawUnit(ctx, object, this.offsetX, state.selected.has(object.unit.id));
       }
     }
 
+    for (const building of this.world.buildings) {
+      if (building.rally && building.team === state.localTeam) {
+        drawRallyMarker(ctx, building, this.offsetX);
+      }
+    }
+
     drawHealthBars(ctx, this.world, state, this.offsetX);
     drawEffects(ctx, this.world.effects, this.offsetX);
+
+    if (state.selectedResourceId) {
+      const node = this.world.resourceNodes.find((item) => item.id === state.selectedResourceId);
+      if (node) drawResourceSelection(ctx, node, this.offsetX, zoom);
+    }
+
+    if (state.selectedTile) {
+      drawTileSelection(ctx, state.selectedTile, this.offsetX, zoom);
+    }
 
     if (state.selectedBuildingId) {
       const building = this.world.buildings.find((item) => item.id === state.selectedBuildingId);

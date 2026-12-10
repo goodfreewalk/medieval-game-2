@@ -461,6 +461,54 @@ h1 {
   margin-top: 18px;
 }
 
+.start-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.start-field select,
+.lobby-format select {
+  padding: 7px 9px;
+  border: 1px solid #464a3b;
+  border-radius: 7px;
+  background: #10140e;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.start-hint {
+  margin: 10px 0 0;
+  color: #8f8875;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.lobby-format {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lobby-format b {
+  color: var(--gold);
+}
+
+.lobby-players li .slot-action {
+  flex: none;
+  padding: 4px 7px;
+  font-size: 10px;
+}
+
 .start-status {
   min-height: 16px;
   margin: 12px 0 0;
@@ -483,6 +531,11 @@ h1 {
   color: var(--gold);
   font: 18px/1 ui-monospace, monospace;
   letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+#roomCodeInput {
+  text-transform: uppercase;
 }
 
 .lobby-players {
@@ -510,6 +563,14 @@ h1 {
 .lobby-players li span {
   color: var(--muted);
   font-size: 10px;
+}
+
+.lobby-players li b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lobby-players li.is-ready span {
