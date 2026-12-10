@@ -114,6 +114,8 @@ VPS `bitva-zamkov.ru` — только nginx/TLS, статический пор�
 - Вторая игра: <http://bitva-zamkov.ru:8081/v2/> (`C:\game\v2`, pm2 `game2-test`, порт 8083)
 - Деплой второй игры: `powershell -File scripts/deploy-test.ps1`
   (триггерит SYSTEM-задачу `7100-deploy-v2`)
+- После изменений в `portal/`: `powershell -File scripts/deploy-portal.ps1`
+  (портал — статика на VPS, отдельно от игр)
 - Полное описание сервера: `C:\AI\general\7100.md`, деплой: `C:\AI\general\DEPLOY.md`
 - Nginx-конфиг теста: `deploy/nginx/bitva-zamkov-test.conf`
 

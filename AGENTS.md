@@ -42,6 +42,7 @@
 - **VPS** `root@193.124.112.208` — только nginx/TLS и статический портал; до 7100 доходит по SSH-туннелю. Полное описание: `C:\AI\general\7100.md`, деплой: `C:\AI\general\DEPLOY.md`.
 - Деплой теста v2: `scripts/deploy-test.ps1` → SYSTEM-задача `7100-deploy-v2` (git fetch + merge --ff-only + pm2 restart `game2-test`).
 - Портал: статика из `portal/` на VPS (тестовый контур — `:8081`).
+  Изменения портала синхронизировать `scripts/deploy-portal.ps1`; игровой деплой его не трогает.
 - Nginx-конфиги — в `deploy/nginx/`. Правки nginx на проде — только после финального подтверждения.
 
 ## Майнинг и локальные модели
