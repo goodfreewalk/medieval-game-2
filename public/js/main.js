@@ -33,7 +33,8 @@ import {
 import { Camera } from "./camera.js";
 import { WorldRenderer } from "./render.js";
 import { createInput } from "./input.js";
-import { connectNetwork } from "./network.js";
+import { connectNetwork, sendMessage } from "./network.js";
+import { OnlineMatch } from "./online.js";
 import { worldToScreen, screenToWorld } from "./view.js";
 import { Minimap } from "./minimap.js";
 
@@ -49,11 +50,16 @@ const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d", { alpha: false });
 
 const map = createMap(64, 64, 20261208);
-const world = createDemoWorld(map, {
+let world = createDemoWorld(map, {
   ai: true,
   aiTruceTicks: 5 * 60 * 20,
   playerResourceMultiplier: 10
 });
+let localTeam = 0;
+let mode = "menu";
+let gameStarted = false;
+let onlineMatch = null;
+let onlineSession = null;
 const mapChecksum = checksumBytes(map.tiles);
 
 const camera = new Camera();
@@ -80,7 +86,35 @@ const gameOverOverlay = document.getElementById("gameOverOverlay");
 const gameOverTitle = document.getElementById("gameOverTitle");
 const gameOverReason = document.getElementById("gameOverReason");
 const playAgainBtn = document.getElementById("playAgainBtn");
+const startMenu = document.getElementById("startMenu");
+const modeSelect = document.getElementById("modeSelect");
+const modeAi = document.getElementById("modeAi");
+const modeOnline = document.getElementById("modeOnline");
+const onlinePanel = document.getElementById("onlinePanel");
+const playerNameInput = document.getElementById("playerName");
+const createRoomBtn = document.getElementById("createRoomBtn");
+const roomCodeInput = document.getElementById("roomCodeInput");
+const joinRoomBtn = document.getElementById("joinRoomBtn");
+const lobbyPanel = document.getElementById("lobbyPanel");
+const lobbyCode = document.getElementById("lobbyCode");
+const lobbyPlayers = document.getElementById("lobbyPlayers");
+const readyBtn = document.getElementById("readyBtn");
+const startGameBtn = document.getElementById("startGameBtn");
+const leaveLobbyBtn = document.getElementById("leaveLobbyBtn");
+const lobbyStatus = document.getElementById("lobbyStatus");
+const menuStatus = document.getElementById("menuStatus");
+const backToModes = document.getElementById("backToModes");
+const toast = document.getElementById("toast");
+
+const ONLINE_SESSION_KEY = "bz2OnlineSession";
+const PLAYER_NAME_KEY = "bz2PlayerName";
+
 let gameOverShown = false;
+let currentLobby = null;
+let lobbyTeam = null;
+
+onlineSession = loadOnlineSession();
+playerNameInput.value = localStorage.getItem(PLAYER_NAME_KEY) || "";
 const resourceElements = {
   food: document.getElementById("resFood"),
   wood: document.getElementById("resWood"),
@@ -91,7 +125,10 @@ const resourceElements = {
 };
 
 function updateBuildLine() {
-  let text = `сборка ${BUILD} • M3 — бой и ИИ`;
+  let text =
+    mode === "online"
+      ? `сборка ${BUILD} • онлайн 1v1 • вы — игрок ${localTeam + 1}`
+      : `сборка ${BUILD} • M4 — онлайн и ИИ`;
 
   if (world.ai && world.tick < world.ai.truceUntil) {
     const remaining = Math.ceil(((world.ai.truceUntil - world.tick) * TICK_MS) / 1000);
@@ -118,9 +155,9 @@ const input = createInput(canvas, camera, () => view, {
       const targetBuilding = buildingAtTile(world, target.tileX, target.tileY);
       const incompleteOwn =
         targetBuilding &&
-        targetBuilding.team === 0 &&
+        targetBuilding.team === localTeam &&
         !isBuildingComplete(targetBuilding);
-      const enemyBuilding = targetBuilding && targetBuilding.team !== 0;
+      const enemyBuilding = targetBuilding && targetBuilding.team !== localTeam;
 
       if (node || incompleteOwn || enemyBuilding) {
         commandAt(point);
@@ -171,7 +208,7 @@ const input = createInput(canvas, camera, () => view, {
     if (!additive) selected.clear();
 
     for (const unit of world.units) {
-      if (unit.team !== 0) continue;
+      if (unit.team !== localTeam) continue;
       const screen = worldToScreen(unit.x, unit.y, camera, view, SUB);
       if (
         screen.x >= rectangle.x &&
@@ -231,7 +268,7 @@ function pickUnit(point) {
   const radiusSquared = radius * radius;
 
   for (const unit of world.units) {
-    if (unit.team !== 0) continue;
+    if (unit.team !== localTeam) continue;
     const screen = worldToScreen(unit.x, unit.y, camera, view, SUB);
     const dx = screen.x - point.x;
     const dy = screen.y - 9 * camera.zoom - point.y;
@@ -257,29 +294,41 @@ function commandAt(point) {
   const target = screenToWorld(point.x, point.y, camera, view, SUB);
   const node = resourceAt(world, target.tileX, target.tileY);
   const building = buildingAtTile(world, target.tileX, target.tileY);
-  const enemyUnit = unitNearTile(world, target.tileX, target.tileY, 1, 1);
-  const enemyBuilding = building && building.team !== 0 ? building : null;
+  const enemyUnit = unitNearTile(world, target.tileX, target.tileY, 1 - localTeam, 1);
+  const enemyBuilding = building && building.team !== localTeam ? building : null;
   const villagers = selectedVillagerIds();
+  const unitIds = [...selected];
 
+  let command = null;
   let handled = false;
 
   if (enemyBuilding || enemyUnit) {
     const targetKind = enemyBuilding ? "building" : "unit";
     const targetId = enemyBuilding ? enemyBuilding.id : enemyUnit.id;
-    handled = issueAttack(world, [...selected], targetKind, targetId);
+    command = { action: "attack", unitIds, targetKind, targetId };
+    handled =
+      mode === "online"
+        ? sendOnlineCommand(command)
+        : issueAttack(world, unitIds, targetKind, targetId);
   } else if (node && villagers.length > 0) {
-    handled = issueGather(world, villagers, node.id);
+    command = { action: "gather", unitIds: villagers, resourceId: node.id };
+    handled =
+      mode === "online" ? sendOnlineCommand(command) : issueGather(world, villagers, node.id);
   } else if (
     building &&
-    building.team === 0 &&
+    building.team === localTeam &&
     !isBuildingComplete(building) &&
     villagers.length > 0
   ) {
-    handled = issueBuild(world, villagers, building.id);
-  }
-
-  if (!handled) {
-    handled = issueMove(world, [...selected], target.tileX, target.tileY);
+    command = { action: "build", unitIds: villagers, buildingId: building.id };
+    handled =
+      mode === "online" ? sendOnlineCommand(command) : issueBuild(world, villagers, building.id);
+  } else {
+    command = { action: "move", unitIds, tx: target.tileX, ty: target.tileY };
+    handled =
+      mode === "online"
+        ? sendOnlineCommand(command)
+        : issueMove(world, unitIds, target.tileX, target.tileY);
   }
 
   if (handled) {
@@ -292,12 +341,17 @@ function commandAt(point) {
   }
 }
 
+function sendOnlineCommand(command) {
+  if (mode !== "online") return false;
+  return sendMessage({ type: "command", command });
+}
+
 function currentPlacement() {
   if (!placement || !input.hover) return null;
   const def = BUILDING_DEFS[placement.kind];
   const valid =
     canPlaceBuilding(world, placement.kind, input.hover.x, input.hover.y) &&
-    canAfford(world, 0, def.cost);
+    canAfford(world, localTeam, def.cost);
 
   return {
     kind: placement.kind,
@@ -317,12 +371,26 @@ function tryPlace(point) {
 
   if (
     !canPlaceBuilding(world, placement.kind, target.tileX, target.tileY) ||
-    !canAfford(world, 0, def.cost)
+    !canAfford(world, localTeam, def.cost)
   ) {
     return;
   }
 
-  const building = placeBuilding(world, 0, placement.kind, target.tileX, target.tileY);
+  if (mode === "online") {
+    const sent = sendOnlineCommand({
+      action: "place",
+      kind: placement.kind,
+      tx: target.tileX,
+      ty: target.tileY,
+      unitIds: selectedVillagerIds()
+    });
+    if (!sent) return;
+    placement = null;
+    syncCommandPanel();
+    return;
+  }
+
+  const building = placeBuilding(world, localTeam, placement.kind, target.tileX, target.tileY);
   if (!building) return;
 
   const villagers = selectedVillagerIds();
@@ -336,6 +404,288 @@ function cancelPlacement() {
   placement = null;
   syncCommandPanel();
 }
+
+function loadOnlineSession() {
+  try {
+    const data = JSON.parse(sessionStorage.getItem(ONLINE_SESSION_KEY));
+    if (
+      data &&
+      typeof data.roomCode === "string" &&
+      Number.isInteger(data.team) &&
+      typeof data.seatToken === "string"
+    ) {
+      return data;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveOnlineSession(session) {
+  onlineSession = session;
+  try {
+    sessionStorage.setItem(ONLINE_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // ignore
+  }
+}
+
+function clearOnlineSession() {
+  onlineSession = null;
+  try {
+    sessionStorage.removeItem(ONLINE_SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function resetMap(seed = 20261208) {
+  const fresh = createMap(64, 64, seed);
+  map.tiles = fresh.tiles;
+  map.width = fresh.width;
+  map.height = fresh.height;
+  map.seed = fresh.seed;
+}
+
+function setMenuStatus(text) {
+  menuStatus.textContent = text || "";
+}
+
+let toastTimer = null;
+
+function showToast(text, duration = 3200) {
+  toast.textContent = text;
+  toast.classList.remove("hidden");
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.classList.add("hidden");
+    toastTimer = null;
+  }, duration);
+}
+
+function showModes() {
+  startMenu.classList.remove("hidden");
+  modeSelect.classList.remove("hidden");
+  onlinePanel.classList.add("hidden");
+  lobbyPanel.classList.add("hidden");
+  backToModes.classList.add("hidden");
+  setMenuStatus("");
+}
+
+function showOnlinePanel() {
+  startMenu.classList.remove("hidden");
+  modeSelect.classList.add("hidden");
+  onlinePanel.classList.remove("hidden");
+  lobbyPanel.classList.add("hidden");
+  backToModes.classList.remove("hidden");
+  setMenuStatus("");
+}
+
+function showLobbyPanel() {
+  startMenu.classList.remove("hidden");
+  modeSelect.classList.add("hidden");
+  onlinePanel.classList.add("hidden");
+  lobbyPanel.classList.remove("hidden");
+  backToModes.classList.add("hidden");
+  setMenuStatus("");
+}
+
+function startLocalMode() {
+  if (onlineSession) {
+    sendMessage({ type: "leaveRoom" });
+    clearOnlineSession();
+  }
+
+  resetMap(20261208);
+  world = createDemoWorld(map, {
+    ai: true,
+    aiTruceTicks: 5 * 60 * 20,
+    playerResourceMultiplier: 10
+  });
+  renderer.world = world;
+  renderer.rebake();
+  minimap.setTerrain(renderer.terrain);
+
+  mode = "local";
+  localTeam = 0;
+  gameStarted = true;
+  onlineMatch = null;
+  currentLobby = null;
+  lobbyTeam = null;
+  selected.clear();
+  selectedBuildingId = null;
+  placement = null;
+  marker = null;
+  gameOverShown = false;
+  gameOverOverlay.classList.add("hidden");
+  startMenu.classList.add("hidden");
+  camera.centerOn(10, 10);
+  camera.zoom = window.innerWidth < 720 ? 0.8 : 1;
+  camera.clamp();
+  syncCommandPanel();
+}
+
+function enterOnlineMatch(message) {
+  if (message.map?.seed) resetMap(message.map.seed);
+
+  onlineMatch = new OnlineMatch(map);
+  onlineMatch.reset(message.team);
+
+  world = onlineMatch.world;
+  renderer.world = world;
+  renderer.rebake();
+  minimap.setTerrain(renderer.terrain);
+
+  mode = "online";
+  localTeam = message.team;
+  gameStarted = true;
+  currentLobby = null;
+  lobbyTeam = message.team;
+  selected.clear();
+  selectedBuildingId = null;
+  placement = null;
+  marker = null;
+  gameOverShown = false;
+  gameOverOverlay.classList.add("hidden");
+  startMenu.classList.add("hidden");
+
+  camera.centerOn(
+    localTeam === 0 ? 10 : map.width - 10,
+    localTeam === 0 ? 10 : map.height - 10
+  );
+  camera.zoom = window.innerWidth < 720 ? 0.8 : 1;
+  camera.clamp();
+  syncCommandPanel();
+}
+
+function handleRoomJoined(message) {
+  lobbyTeam = message.team;
+  saveOnlineSession({
+    roomCode: message.roomCode,
+    team: message.team,
+    seatToken: message.seatToken
+  });
+  lobbyCode.textContent = message.roomCode;
+  showLobbyPanel();
+  lobbyStatus.textContent = "Подключено. Ожидаем данные комнаты…";
+}
+
+function renderLobby(state) {
+  if (!state) return;
+  currentLobby = state;
+  lobbyCode.textContent = state.roomCode;
+
+  const me = state.players.find((player) => player.team === lobbyTeam);
+  lobbyPlayers.innerHTML = state.players
+    .map((player) => {
+      const role = player.team === 0 ? "хозяин" : "гость";
+      const status = player.connected
+        ? player.ready
+          ? "готов"
+          : "не готов"
+        : "отключён";
+      return `<li class="${player.ready ? "is-ready" : ""}">
+        <b>${escapeHtml(player.name)}</b>
+        <span>${role} · ${status}</span>
+      </li>`;
+    })
+    .join("");
+
+  readyBtn.textContent = me?.ready ? "Не готов" : "Готов";
+  startGameBtn.classList.toggle("hidden", lobbyTeam !== 0);
+  startGameBtn.disabled =
+    state.players.length < 2 ||
+    !state.players.every((player) => player.connected && player.ready);
+
+  if (state.players.length < 2) {
+    lobbyStatus.textContent = "Ожидаем второго игрока";
+  } else if (state.players.every((player) => player.ready)) {
+    lobbyStatus.textContent = "Оба игрока готовы. Хозяин может начать игру.";
+  } else {
+    lobbyStatus.textContent = "Ожидаем готовности обоих игроков.";
+  }
+}
+
+function leaveOnline() {
+  if (onlineSession) sendMessage({ type: "leaveRoom" });
+  clearOnlineSession();
+  onlineMatch = null;
+  currentLobby = null;
+  lobbyTeam = null;
+  gameStarted = false;
+  mode = "menu";
+  showModes();
+}
+
+function handleRoomClosed(message) {
+  clearOnlineSession();
+  onlineMatch = null;
+  currentLobby = null;
+  lobbyTeam = null;
+  gameStarted = false;
+  mode = "menu";
+  gameOverShown = false;
+  gameOverOverlay.classList.add("hidden");
+  showModes();
+  setMenuStatus(message.reason || "Комната закрыта");
+}
+
+modeAi.addEventListener("click", startLocalMode);
+modeOnline.addEventListener("click", showOnlinePanel);
+
+backToModes.addEventListener("click", () => {
+  if (onlineSession) leaveOnline();
+  else showModes();
+});
+
+createRoomBtn.addEventListener("click", () => {
+  const name = playerNameInput.value.trim() || "Игрок";
+  localStorage.setItem(PLAYER_NAME_KEY, name);
+  if (!sendMessage({ type: "createRoom", name })) {
+    setMenuStatus("Нет связи с сервером");
+    return;
+  }
+  setMenuStatus("Создаём комнату…");
+});
+
+joinRoomBtn.addEventListener("click", () => {
+  const name = playerNameInput.value.trim() || "Игрок";
+  const code = roomCodeInput.value.trim().toUpperCase();
+  if (!code) {
+    setMenuStatus("Введите код комнаты");
+    return;
+  }
+  localStorage.setItem(PLAYER_NAME_KEY, name);
+  if (!sendMessage({ type: "joinRoom", roomCode: code, name })) {
+    setMenuStatus("Нет связи с сервером");
+    return;
+  }
+  setMenuStatus("Подключаемся к комнате…");
+});
+
+readyBtn.addEventListener("click", () => {
+  const me = currentLobby?.players.find((player) => player.team === lobbyTeam);
+  if (!sendMessage({ type: "setReady", ready: !me?.ready })) {
+    setMenuStatus("Нет связи с сервером");
+  }
+});
+
+startGameBtn.addEventListener("click", () => {
+  if (!sendMessage({ type: "startGame" })) {
+    setMenuStatus("Нет связи с сервером");
+  }
+});
+
+leaveLobbyBtn.addEventListener("click", leaveOnline);
 
 function formatCost(cost) {
   return Object.entries(cost || {})
@@ -385,7 +735,7 @@ function renderCommandPanel() {
       Math.ceil(building.hp)
     )}/${building.maxHp}</span></div>`;
 
-    if (building.team !== 0) {
+    if (building.team !== localTeam) {
       html += `<div class="panel-note">Чужое здание</div>`;
     } else if (!complete) {
       html += `<div class="panel-note" data-progress>Строится: ${percent}%</div>`;
@@ -403,7 +753,7 @@ function renderCommandPanel() {
       html += `<div class="panel-note">Здание готово</div>`;
     }
 
-    if (building.team === 0 && building.queue.length > 0) {
+    if (building.team === localTeam && building.queue.length > 0) {
       html += `<div class="queue">`;
       building.queue.forEach((item, index) => {
         html += `<span class="queue-item" data-queue="${index}">${UNIT_DEFS[item.type].name} — ${Math.ceil(
@@ -480,16 +830,16 @@ function refreshCommandPanel() {
 
   for (const element of commandPanel.querySelectorAll("button[data-kind]")) {
     const def = BUILDING_DEFS[element.dataset.kind];
-    element.disabled = !canAfford(world, 0, def.cost);
+    element.disabled = !canAfford(world, localTeam, def.cost);
   }
 
   for (const element of commandPanel.querySelectorAll("button[data-unit]")) {
     const unitDef = UNIT_DEFS[element.dataset.unit];
-    const population = getPopulation(world, 0);
-    const queued = getQueuedPopulation(world, 0);
-    const cap = getPopulationCap(world, 0);
+    const population = getPopulation(world, localTeam);
+    const queued = getQueuedPopulation(world, localTeam);
+    const cap = getPopulationCap(world, localTeam);
     element.disabled =
-      !canAfford(world, 0, unitDef.cost) || population + queued >= cap;
+      !canAfford(world, localTeam, unitDef.cost) || population + queued >= cap;
   }
 
   if (building?.queue?.length) {
@@ -521,13 +871,22 @@ commandPanel.addEventListener("click", (event) => {
 
   if (action === "build") {
     const kind = target.dataset.kind;
-    if (!canAfford(world, 0, BUILDING_DEFS[kind].cost)) return;
+    if (!canAfford(world, localTeam, BUILDING_DEFS[kind].cost)) return;
     placement = { kind };
     syncCommandPanel();
     return;
   }
 
   if (action === "train" && selectedBuildingId) {
+    if (mode === "online") {
+      sendOnlineCommand({
+        action: "train",
+        buildingId: selectedBuildingId,
+        unitType: target.dataset.unit
+      });
+      return;
+    }
+
     if (queueUnit(world, selectedBuildingId, target.dataset.unit)) {
       syncCommandPanel();
     }
@@ -557,12 +916,12 @@ function isCompactHud() {
 }
 
 function updateResourceBar() {
-  const resources = getResources(world, 0);
+  const resources = getResources(world, localTeam);
   for (const key of Object.keys(resourceElements)) {
     if (key === "population") continue;
     resourceElements[key].textContent = resources ? resources[key] : "0";
   }
-  resourceElements.population.textContent = `${getPopulation(world, 0)}/${getPopulationCap(
+  resourceElements.population.textContent = `${getPopulation(world, localTeam)}/${getPopulationCap(
     world,
     0
   )}`;
@@ -606,7 +965,7 @@ function updateHud(dt) {
 
   debugBox.classList.toggle("hidden", !input.debug);
   if (input.debug) {
-    const resources = getResources(world, 0);
+    const resources = getResources(world, localTeam);
     debugBox.textContent = [
       `fps: ${fps}`,
       `камера: ${camera.x.toFixed(0)} ${camera.y.toFixed(0)}`,
@@ -614,13 +973,14 @@ function updateHud(dt) {
       `тайл: ${hover ? `${hover.x}:${hover.y}` : "—"}`,
       `карта: ${map.width}×${map.height}`,
       `тик: ${world.tick}`,
+      `режим: ${mode} · команда ${localTeam + 1}`,
       `юнитов: ${world.units.length}`,
       `выбрано: ${selected.size}`,
       `здание: ${selectedBuildingId || "—"}`,
-      `население: ${getPopulation(world, 0)}/${getPopulationCap(world, 0)}`,
+      `население: ${getPopulation(world, localTeam)}/${getPopulationCap(world, localTeam)}`,
       `дерево: ${resources?.wood ?? 0} · еда: ${resources?.food ?? 0}`,
       `камни: ${world.resourceNodes.length}`,
-      `checksum: ${mapChecksum}`,
+      `checksum: ${mode === "online" ? onlineMatch?.lastChecksum || "—" : mapChecksum}`,
       `сервер: ${serverBuild}`
     ].join("\n");
   }
@@ -652,12 +1012,23 @@ function updateGameOver() {
   placement = null;
   commandPanel.classList.add("hidden");
 
+  const draw = world.result.winner === null;
+  const victory = !draw && world.result.winner === localTeam;
+
+  if (mode === "online") clearOnlineSession();
+
   gameOverOverlay.classList.remove("hidden");
-  gameOverTitle.textContent =
-    world.result.winner === 0 ? "Победа!" : world.result.winner === 1 ? "Поражение" : "Ничья";
-  gameOverTitle.className =
-    world.result.winner === 0 ? "game-over-victory" : "game-over-defeat";
-  gameOverReason.textContent = world.result.reason;
+  gameOverTitle.textContent = draw ? "Ничья" : victory ? "Победа!" : "Поражение";
+  gameOverTitle.className = draw
+    ? "game-over-defeat"
+    : victory
+      ? "game-over-victory"
+      : "game-over-defeat";
+  gameOverReason.textContent = draw
+    ? "Обе ратуши уничтожены"
+    : victory
+      ? "Ратуша противника уничтожена"
+      : "Ваша ратуша уничтожена";
 }
 
 function frame(now) {
@@ -666,14 +1037,21 @@ function frame(now) {
 
   input.update(dt);
 
-  tickAccumulator += dt * 1000;
-  let steps = 0;
-  while (tickAccumulator >= TICK_MS && steps < 5) {
-    tickWorld(world);
-    tickAccumulator -= TICK_MS;
-    steps += 1;
+  if (gameStarted && mode === "local") {
+    tickAccumulator += dt * 1000;
+    let steps = 0;
+    while (tickAccumulator >= TICK_MS && steps < 5) {
+      tickWorld(world);
+      tickAccumulator -= TICK_MS;
+      steps += 1;
+    }
+    if (steps === 5) tickAccumulator = 0;
+  } else if (gameStarted && mode === "online" && onlineMatch) {
+    tickAccumulator = 0;
+    onlineMatch.update(now);
+  } else {
+    tickAccumulator = 0;
   }
-  if (steps === 5) tickAccumulator = 0;
 
   pruneSelection();
   updateGameOver();
@@ -709,21 +1087,94 @@ connectNetwork({
       netText.textContent =
         status === "online" ? "онлайн" : status === "pending" ? "подключение…" : "нет связи";
     }
+
+    if (status === "online" && onlineSession) {
+      sendMessage({
+        type: "rejoinRoom",
+        roomCode: onlineSession.roomCode,
+        seatToken: onlineSession.seatToken
+      });
+    }
   },
+
   onMessage(message) {
-    if (message.type === "hello" && message.build) {
-      serverBuild = `${message.build}`;
-      netText.textContent = isCompactHud()
-        ? "онлайн"
-        : `сервер онлайн • ${message.build}`;
+    switch (message.type) {
+      case "hello":
+        if (message.build) {
+          serverBuild = `${message.build}`;
+          netText.textContent = isCompactHud()
+            ? "онлайн"
+            : `сервер онлайн • ${message.build}`;
+        }
+        break;
+
+      case "roomCreated":
+      case "roomJoined":
+        handleRoomJoined(message);
+        break;
+
+      case "lobbyState":
+        renderLobby(message);
+        break;
+
+      case "matchStart":
+        enterOnlineMatch(message);
+        break;
+
+      case "snapshot":
+        if (onlineMatch) onlineMatch.applySnapshot(message);
+        break;
+
+      case "opponentDisconnected":
+        if (!lobbyPanel.classList.contains("hidden")) {
+          lobbyStatus.textContent = message.message || "Соперник отключился";
+        }
+        showToast(message.message || "Соперник отключился");
+        break;
+
+      case "roomClosed":
+        handleRoomClosed(message);
+        break;
+
+      case "error":
+        if (onlineSession && /комнат|rejoin|места/i.test(message.message || "")) {
+          clearOnlineSession();
+          onlineMatch = null;
+          currentLobby = null;
+          gameStarted = false;
+        }
+        setMenuStatus(message.message || "Ошибка");
+        if (gameStarted) showToast(message.message || "Ошибка");
+        if (startMenu.classList.contains("hidden") && !gameStarted) {
+          showModes();
+        }
+        break;
+
+      default:
+        break;
     }
   }
 });
 
 // Отладочный доступ для e2e-тестов и консоли разработчика.
 window.__bz2 = {
-  world,
+  get world() {
+    return world;
+  },
   camera,
+  startLocal: startLocalMode,
+  get mode() {
+    return mode;
+  },
+  get localTeam() {
+    return localTeam;
+  },
+  get gameStarted() {
+    return gameStarted;
+  },
+  get online() {
+    return onlineMatch;
+  },
   get selected() {
     return [...selected];
   },
@@ -734,13 +1185,13 @@ window.__bz2 = {
     return placement;
   },
   get resources() {
-    return { ...getResources(world, 0) };
+    return { ...getResources(world, localTeam) };
   },
   get population() {
-    return getPopulation(world, 0);
+    return getPopulation(world, localTeam);
   },
   get populationCap() {
-    return getPopulationCap(world, 0);
+    return getPopulationCap(world, localTeam);
   },
   select(ids) {
     selected.clear();
@@ -766,7 +1217,7 @@ window.__bz2 = {
     return issueAttack(world, ids, targetKind, targetId);
   },
   place(kind, tx, ty) {
-    const building = placeBuilding(world, 0, kind, tx, ty);
+    const building = placeBuilding(world, localTeam, kind, tx, ty);
     if (building) {
       const villagers = selectedVillagerIds();
       if (villagers.length > 0) issueBuild(world, villagers, building.id);

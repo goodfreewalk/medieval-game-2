@@ -43,8 +43,47 @@
 
   <canvas id="minimap" class="hud hud-minimap" width="190" height="190" aria-label="Миникарта"></canvas>
   <div id="commandPanel" class="hud hud-commands hidden"></div>
+  <div id="toast" class="hud toast hidden"></div>
   <div id="tileInfo" class="hud hud-tile"></div>
   <div id="debug" class="hud hud-debug hidden"></div>
+
+  <div id="startMenu" class="start-menu">
+    <div class="start-card">
+      <p class="start-eyebrow">Серия «Битва замков»</p>
+      <h2>Битва замков II</h2>
+      <p class="start-sub">Средневековая стратегия в реальном времени</p>
+
+      <div id="modeSelect" class="start-actions">
+        <button id="modeAi" class="start-primary">Схватка с ИИ</button>
+        <button id="modeOnline">Онлайн 1v1</button>
+      </div>
+
+      <div id="onlinePanel" class="start-section hidden">
+        <input id="playerName" maxlength="24" placeholder="Ваше имя">
+        <div class="start-row">
+          <button id="createRoomBtn" class="start-primary">Создать комнату</button>
+        </div>
+        <div class="start-row">
+          <input id="roomCodeInput" maxlength="4" placeholder="Код комнаты">
+          <button id="joinRoomBtn">Войти</button>
+        </div>
+      </div>
+
+      <div id="lobbyPanel" class="start-section hidden">
+        <div class="lobby-code">Комната <b id="lobbyCode">—</b></div>
+        <ul id="lobbyPlayers" class="lobby-players"></ul>
+        <div class="start-actions">
+          <button id="readyBtn">Готов</button>
+          <button id="startGameBtn" class="start-primary">Начать игру</button>
+          <button id="leaveLobbyBtn">Выйти</button>
+        </div>
+        <p id="lobbyStatus" class="start-status"></p>
+      </div>
+
+      <p id="menuStatus" class="start-status"></p>
+      <button id="backToModes" class="start-back hidden">Назад</button>
+    </div>
+  </div>
 
   <div id="gameOverOverlay" class="game-over hidden">
     <div class="game-over-card">

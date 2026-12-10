@@ -299,6 +299,92 @@ function findAdjacentTile(world, tx, ty, w, h, preferredIndex = 0) {
   return candidates[preferredIndex % candidates.length];
 }
 
+export function createEmptyWorld(map) {
+  return {
+    map,
+    blocked: new Uint8Array(map.width * map.height),
+    buildings: [],
+    units: [],
+    resourceNodes: [],
+    resourceByTile: new Map(),
+    effects: [],
+    result: null,
+    ai: null,
+    players: [
+      { id: 0, team: 0, resources: { food: 0, wood: 0, gold: 0, stone: 0, iron: 0 } },
+      { id: 1, team: 1, resources: { food: 0, wood: 0, gold: 0, stone: 0, iron: 0 } }
+    ],
+    nextUnitId: 1,
+    nextBuildingId: 1,
+    nextResourceId: 1,
+    terrainVersion: 0,
+    tick: 0
+  };
+}
+
+function spawnNear(world, type, team, tx, ty) {
+  let spot = null;
+
+  for (let radius = 0; radius < 10 && !spot; radius++) {
+    for (let dy = -radius; dy <= radius && !spot; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+        const x = tx + dx;
+        const y = ty + dy;
+        if (isTileWalkable(world, x, y) && !unitAtTile(world, x, y)) {
+          spot = { x, y };
+          break;
+        }
+      }
+    }
+  }
+
+  if (!spot) return null;
+  return spawnUnit(world, type, team, spot.x, spot.y);
+}
+
+// Приводит стартовые условия команд к симметричным для онлайна.
+// Карта остаётся общей демо-картой, но здания, юниты, лимит и ресурсы равны.
+export function prepareArena(world) {
+  const extraHouse = world.buildings.find(
+    (building) =>
+      building.team === 1 &&
+      building.kind === "house" &&
+      building.tx === world.map.width - 6
+  );
+
+  if (extraHouse) {
+    destroyBuilding(world, extraHouse);
+    world.effects.length = 0;
+  }
+
+  const extraMilitia = world.units.find(
+    (unit) => unit.team === 1 && unit.type === "militia"
+  );
+  if (extraMilitia) {
+    const index = world.units.indexOf(extraMilitia);
+    if (index >= 0) world.units.splice(index, 1);
+  }
+
+  const spots = [
+    [world.map.width - 10, world.map.height - 9],
+    [world.map.width - 11, world.map.height - 9],
+    [world.map.width - 12, world.map.height - 9],
+    [world.map.width - 9, world.map.height - 9]
+  ];
+
+  for (const [x, y] of spots) {
+    spawnNear(world, "villager", 1, x, y);
+  }
+
+  const resources = { food: 300, wood: 300, gold: 200, stone: 150, iron: 100 };
+  world.players[0].resources = { ...resources };
+  world.players[1].resources = { ...resources };
+  world.result = null;
+
+  return world;
+}
+
 export function createDemoWorld(map, options = {}) {
   const playerMultiplier = options.playerResourceMultiplier ?? 1;
   const world = {
