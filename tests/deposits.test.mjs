@@ -111,7 +111,14 @@ test("рыбное место бесконечно и даёт еду", () => {
   assert.ok(fish);
   assert.equal(fish.infinite, true);
   assert.equal(fish.resource, "food");
+  assert.equal(fish.speedMultiplier, 0.5);
   assert.ok(tiles.length > 0);
+
+  const berry = world.resourceNodes.find(
+    (node) => node.type === "food" && node.tier === "normal"
+  );
+  assert.ok(berry);
+  assert.equal(berry.speedMultiplier, 1);
 
   placeUnit(worker, tiles[0]);
   assert.ok(issueGather(world, [worker.id], fish.id));

@@ -148,6 +148,7 @@ test("ферма после постройки даёт запас еды", () =
   const foodNode = resourceAt(world, farm.tx, farm.ty);
   assert.ok(foodNode);
   assert.equal(foodNode.type, "food");
+  assert.equal(foodNode.speedMultiplier, 1.5);
   assert.ok(foodNode.amount > 0);
 });
 

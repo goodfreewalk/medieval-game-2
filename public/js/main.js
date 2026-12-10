@@ -55,11 +55,7 @@ const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d", { alpha: false });
 
 const map = createMap(64, 64, 20261208);
-let world = createDemoWorld(map, {
-  ai: true,
-  aiTruceTicks: 5 * 60 * 20,
-  playerResourceMultiplier: 10
-});
+let world = createDemoWorld(map);
 let localTeam = 0;
 let mode = "menu";
 let gameStarted = false;
