@@ -106,10 +106,15 @@ npm start
 
 ## Тестовый контур
 
+Игры работают на домашнем сервере **7100** (`DESKTOP-Q0UNAJH`, Windows).
+VPS `bitva-zamkov.ru` — только nginx/TLS, статический портал и SSH-туннель до 7100.
+
 - Портал: <http://bitva-zamkov.ru:8081/>
-- Первая игра: <http://bitva-zamkov.ru:8081/v1/> (`game-test`, порт 8091)
-- Вторая игра: <http://bitva-zamkov.ru:8081/v2/> (`game2-test`, порт 8083)
+- Первая игра: <http://bitva-zamkov.ru:8081/v1/> (`C:\game\v1`, pm2 `game-test`, порт 8091)
+- Вторая игра: <http://bitva-zamkov.ru:8081/v2/> (`C:\game\v2`, pm2 `game2-test`, порт 8083)
 - Деплой второй игры: `powershell -File scripts/deploy-test.ps1`
+  (триггерит SYSTEM-задачу `7100-deploy-v2`)
+- Полное описание сервера: `C:\AI\general\7100.md`, деплой: `C:\AI\general\DEPLOY.md`
 - Nginx-конфиг теста: `deploy/nginx/bitva-zamkov-test.conf`
 
 ## Проверки
