@@ -868,10 +868,45 @@ export function getQueuedPopulation(world, owner) {
   return count;
 }
 
+function distanceToBuilding(x, y, building) {
+  const dx = Math.max(building.tx - x, 0, x - (building.tx + building.w - 1));
+  const dy = Math.max(building.ty - y, 0, y - (building.ty + building.h - 1));
+  return Math.max(dx, dy);
+}
+
+function respectsBuildingSpacing(world, kind, tx, ty, def) {
+  for (const building of world.buildings) {
+    let closest = Infinity;
+    for (let y = ty; y < ty + def.h; y++) {
+      for (let x = tx; x < tx + def.w; x++) {
+        closest = Math.min(closest, distanceToBuilding(x, y, building));
+      }
+    }
+    // Ратуша: две пустые клетки, остальные здания: одна пустая клетка.
+    const minimum = building.kind === "town" ? 3 : 2;
+    if (closest < minimum) return false;
+  }
+  return true;
+}
+
+function respectsOreSpacing(world, tx, ty, def) {
+  for (let y = ty - 1; y <= ty + def.h; y++) {
+    for (let x = tx - 1; x <= tx + def.w; x++) {
+      const node = resourceAt(world, x, y);
+      if (!node) continue;
+      if (node.type === "gold" || node.type === "iron" || node.type === "stone") {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function canPlaceBuilding(world, kind, tx, ty, owner = 0) {
   const def = BUILDING_DEFS[kind];
   if (!def) return false;
   if (def.requiresTech && !hasTech(world, owner, def.requiresTech)) return false;
+  if (!respectsBuildingSpacing(world, kind, tx, ty, def)) return false;
 
   if (kind === "mine") {
     const deposit = world.deposits.find(
@@ -881,6 +916,8 @@ export function canPlaceBuilding(world, kind, tx, ty, owner = 0) {
     if (buildingAtTile(world, tx, ty)) return false;
     return true;
   }
+
+  if (!respectsOreSpacing(world, tx, ty, def)) return false;
 
   for (let y = ty; y < ty + def.h; y++) {
     for (let x = tx; x < tx + def.w; x++) {

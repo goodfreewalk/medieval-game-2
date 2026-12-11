@@ -1521,6 +1521,7 @@ function renderCommandPanel() {
       y: selectedTile.y
     })}</div>`;
     html += `<div class="panel-note">${t("panel.buildHint")}</div>`;
+    html += `<div class="panel-note">${t("panel.spacingHint")}</div>`;
     html += `<div class="panel-buttons">`;
 
     for (const kind of BUILD_ORDER) {
@@ -1675,6 +1676,7 @@ function renderCommandPanel() {
           resource: resourceName(carrying.carryType)
         })}</div>`;
       }
+      html += `<div class="panel-note">${t("panel.spacingHint")}</div>`;
       html += `<div class="panel-buttons">`;
       for (const kind of BUILD_ORDER) {
         const def = BUILDING_DEFS[kind];
