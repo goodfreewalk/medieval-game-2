@@ -10,20 +10,6 @@
 <body>
   <canvas id="game"></canvas>
 
-  <header class="hud hud-top">
-    <div class="brand">
-      <span class="brand-mark" data-icon="castle"></span>
-      <div>
-        <h1 data-i18n="app.title">Королевская власть</h1>
-        <p id="buildLine">сборка …</p>
-      </div>
-    </div>
-    <div class="status">
-      <span id="netDot" class="dot"></span>
-      <span id="netText">подключение…</span>
-    </div>
-  </header>
-
   <div id="resourceBar" class="hud hud-resources">
     <span class="res" data-i18n-title="res.food"><span class="res-icon food" data-icon="food"></span><b id="resFood">0</b><small data-i18n="res.short.food">ед.</small></span>
     <span class="res" data-i18n-title="res.wood"><span class="res-icon wood" data-icon="wood"></span><b id="resWood">0</b><small data-i18n="res.short.wood">дер.</small></span>
@@ -47,10 +33,20 @@
   <div id="tileInfo" class="hud hud-tile"></div>
   <div id="debug" class="hud hud-debug hidden"></div>
 
-  <button id="menuToggle" class="hud hud-menu-toggle" aria-label="Меню">
-    <span data-icon="menu" data-icon-size="22"></span>
-  </button>
+  <div class="hud hud-menu-cluster">
+    <button id="menuToggle" class="hud-menu-toggle" aria-label="Меню">
+      <span data-icon="menu" data-icon-size="26"></span>
+    </button>
+    <span id="netDot" class="dot" role="status"></span>
+  </div>
   <div id="gameMenu" class="hud game-menu hidden">
+    <div class="game-menu-brand">
+      <span class="brand-mark" data-icon="castle"></span>
+      <div>
+        <div class="game-menu-title" data-i18n="app.title">Королевская власть</div>
+        <p id="buildLine">сборка …</p>
+      </div>
+    </div>
     <button id="saveGameBtn"><span data-icon="save"></span><span data-i18n="menu.save">Сохранить игру</span></button>
     <label class="game-menu-lang">
       <span data-i18n="language.label">Язык</span>

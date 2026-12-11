@@ -869,18 +869,31 @@ h1 {
   color: #77b35c;
 }
 
+.hud-menu-cluster {
+  top: 10px;
+  right: 12px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hud-menu-cluster .dot {
+  width: 12px;
+  height: 12px;
+  margin-right: 2px;
+}
+
 .hud-menu-toggle {
-  top: 64px;
-  right: 14px;
   z-index: 5;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: 11px;
   background: rgba(12, 16, 11, 0.9);
   color: #d8cfb8;
   cursor: pointer;
@@ -893,19 +906,56 @@ h1 {
 }
 
 .game-menu {
-  top: 106px;
-  right: 14px;
+  top: 64px;
+  right: 12px;
   z-index: 6;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  width: 220px;
+  width: 236px;
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: rgba(12, 16, 11, 0.96);
   box-shadow: 0 14px 38px rgba(0, 0, 0, 0.55);
   pointer-events: auto;
+}
+
+.game-menu-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 2px 8px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid rgba(226, 192, 107, 0.18);
+}
+
+.game-menu-brand .brand-mark {
+  font-size: 24px;
+}
+
+.game-menu-brand .brand-mark .icon {
+  width: 24px;
+  height: 24px;
+}
+
+.game-menu-title {
+  color: var(--gold);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  line-height: 1.15;
+  text-transform: uppercase;
+}
+
+.game-menu-brand #buildLine {
+  max-width: 178px;
+  margin: 3px 0 0;
+  overflow: hidden;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .game-menu button {
@@ -1102,7 +1152,7 @@ h1 {
   }
 
   .hud-resources {
-    top: 64px;
+    top: 10px;
   }
 
   .hud-commands {
@@ -1128,13 +1178,13 @@ h1 {
   }
 
   .hud-resources {
-    top: 62px;
-    left: 10px;
-    right: 10px;
+    top: 8px;
+    left: 8px;
+    right: 84px;
     transform: none;
-    justify-content: center;
+    justify-content: flex-start;
     flex-wrap: wrap;
-    gap: 7px;
+    gap: 6px;
     padding: 5px 8px;
     font-size: 10px;
   }
@@ -1154,6 +1204,21 @@ h1 {
   .cmd {
     padding: 6px 8px;
     font-size: 11px;
+  }
+
+  .hud-menu-cluster {
+    top: 8px;
+    right: 10px;
+  }
+
+  .hud-menu-toggle {
+    width: 46px;
+    height: 46px;
+  }
+
+  .game-menu {
+    top: 62px;
+    right: 10px;
   }
 
   .hud-top {

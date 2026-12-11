@@ -99,7 +99,6 @@ let lastPanelKey = null;
 
 const buildLine = document.getElementById("buildLine");
 const netDot = document.getElementById("netDot");
-const netText = document.getElementById("netText");
 const languageSelectMenu = document.getElementById("languageSelectMenu");
 const tileInfo = document.getElementById("tileInfo");
 const debugBox = document.getElementById("debug");
@@ -1050,27 +1049,18 @@ function applyIcons(root = document) {
 }
 
 function updateNetText(status) {
-  if (isCompactHud()) {
-    netText.textContent = t(
-      status === "online"
-        ? "net.onlineShort"
-        : status === "pending"
-          ? "net.connectingShort"
-          : "net.offlineShort"
-    );
-    return;
-  }
-  if (status === "online" && serverBuild && serverBuild !== "—") {
-    netText.textContent = `${t("net.online")} • ${serverBuild}`;
-    return;
-  }
-  netText.textContent = t(
+  let text = t(
     status === "online"
       ? "net.online"
       : status === "pending"
         ? "net.connecting"
         : "net.offline"
   );
+  if (status === "online" && serverBuild && serverBuild !== "—") {
+    text += ` • ${serverBuild}`;
+  }
+  netDot.title = text;
+  netDot.setAttribute("aria-label", text);
 }
 
 function refreshLanguageUI() {
