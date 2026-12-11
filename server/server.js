@@ -23,12 +23,14 @@ import {
   issueAttack,
   placeBuilding,
   queueUnit,
+  cancelQueueUnit,
   queueResearch,
   setRally,
   isBuildingComplete,
   buildingById,
   canCommandUnit,
   transferResources,
+  removePlayerAssets,
   SUB,
   worldChecksum
 } from "../public/js/shared/world.js";
@@ -50,8 +52,166 @@ const DISCONNECT_GRACE_MS = 60_000;
 const BOT_TRUCE_TICKS = 6000;
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const BOT_DIFFICULTIES = ["easy", "medium", "hard"];
+const SAVE_VERSION = 1;
+const MAX_SAVES = 50;
 
 const rooms = new Map();
+// Старые коды комнат после потери хозяина ведут в переименованную комнату.
+const codeRedirects = new Map();
+const CODE_REDIRECT_MS = 10 * 60_000;
+
+function resolveRoomCode(code) {
+  const room = rooms.get(code);
+  if (room) return { room, code };
+  const redirect = codeRedirects.get(code);
+  if (!redirect) return { room: null, code };
+  if (Date.now() > redirect.expiresAt) {
+    codeRedirects.delete(code);
+    return { room: null, code };
+  }
+  return { room: rooms.get(redirect.code) || null, code: redirect.code };
+}
+
+function savePath(code) {
+  return path.join(SAVES_DIR, `${code}.json`);
+}
+
+function serializeWorld(world) {
+  return {
+    map: {
+      ...world.map,
+      tiles: Array.from(world.map.tiles)
+    },
+    blocked: Array.from(world.blocked),
+    buildings: world.buildings.map((building) => ({
+      ...building,
+      queue: building.queue.map((item) => ({ ...item }))
+    })),
+    units: world.units.map((unit) => ({
+      ...unit,
+      path: unit.path.map((point) => ({ ...point }))
+    })),
+    resourceNodes: world.resourceNodes.map((node) => ({ ...node })),
+    players: world.players.map((player) => ({
+      ...player,
+      resources: { ...player.resources },
+      techs: { ...player.techs },
+      research: player.research ? { ...player.research } : null
+    })),
+    deposits: world.deposits || [],
+    effects: world.effects.map((effect) => ({ ...effect })),
+    result: world.result,
+    ai: Array.isArray(world.ai) ? world.ai.map((ai) => ({ ...ai })) : null,
+    passiveOwners: Array.from(world.passiveOwners || []),
+    nextUnitId: world.nextUnitId,
+    nextBuildingId: world.nextBuildingId,
+    nextResourceId: world.nextResourceId,
+    terrainVersion: world.terrainVersion,
+    tick: world.tick,
+    assistCursor: world.assistCursor || 0
+  };
+}
+
+function deserializeWorld(data) {
+  const map = {
+    ...data.map,
+    tiles: Uint8Array.from(data.map.tiles || [])
+  };
+  const world = {
+    ...data,
+    map,
+    blocked: Uint8Array.from(data.blocked || []),
+    resourceByTile: new Map(),
+    passiveOwners: new Set(data.passiveOwners || []),
+    terrainChanges: [],
+    buildings: data.buildings.map((building) => ({
+      ...building,
+      queue: building.queue ? building.queue.map((item) => ({ ...item })) : []
+    })),
+    units: data.units.map((unit) => ({
+      ...unit,
+      path: unit.path ? unit.path.map((point) => ({ ...point })) : []
+    })),
+    resourceNodes: data.resourceNodes.map((node) => ({
+      ...node,
+      tier: node.tier === "rich" ? "normal" : node.tier,
+      depositId: null,
+      speedMultiplier: node.tier === "rich" ? 1 : node.speedMultiplier
+    })),
+    players: data.players.map((player) => ({
+      ...player,
+      resources: { ...player.resources },
+      techs: { ...player.techs },
+      research: player.research ? { ...player.research } : null
+    })),
+    effects: data.effects ? data.effects.map((effect) => ({ ...effect })) : [],
+    ai: Array.isArray(data.ai) ? data.ai.map((ai) => ({ ...ai })) : null
+  };
+  for (const node of world.resourceNodes) {
+    world.resourceByTile.set(node.ty * map.width + node.tx, node);
+  }
+  return world;
+}
+
+function readSave(code) {
+  try {
+    const raw = fs.readFileSync(savePath(code), "utf8");
+    const save = JSON.parse(raw);
+    if (!save || save.version !== SAVE_VERSION || !save.world) return null;
+    return save;
+  } catch {
+    return null;
+  }
+}
+
+function listSaves() {
+  try {
+    const files = fs.readdirSync(SAVES_DIR).filter((file) => file.endsWith(".json"));
+    const saves = [];
+    for (const file of files) {
+      try {
+        const save = JSON.parse(fs.readFileSync(path.join(SAVES_DIR, file), "utf8"));
+        if (!save || save.version !== SAVE_VERSION) continue;
+        const active = rooms.get(save.code);
+        saves.push({
+          roomCode: save.code,
+          savedAt: save.savedAt,
+          mapId: save.mapId,
+          mapName: save.mapName || save.mapId,
+          hostName: save.hostName,
+          hostSlot: save.hostSlot,
+          seats: save.seats?.length || 0,
+          active: Boolean(active && active.world),
+          loaded: Boolean(active && !active.world)
+        });
+      } catch {
+        // ignore broken save
+      }
+    }
+    saves.sort((first, second) => second.savedAt - first.savedAt);
+    return saves.slice(0, MAX_SAVES);
+  } catch {
+    return [];
+  }
+}
+
+function cleanOldSaves() {
+  try {
+    const files = fs
+      .readdirSync(SAVES_DIR)
+      .filter((file) => file.endsWith(".json"))
+      .map((file) => ({
+        file,
+        time: fs.statSync(path.join(SAVES_DIR, file)).mtimeMs
+      }))
+      .sort((first, second) => second.time - first.time);
+    for (const entry of files.slice(MAX_SAVES)) {
+      fs.unlinkSync(path.join(SAVES_DIR, entry.file));
+    }
+  } catch {
+    // ignore
+  }
+}
 
 const app = express();
 app.disable("x-powered-by");
@@ -171,6 +331,7 @@ function seatInfo(room, slot) {
     kind,
     team: human?.team ?? bot?.team ?? defaultTeam(slot),
     color: human?.color ?? bot?.color ?? defaultColor(slot),
+    colorLocked: human ? Boolean(human.colorLocked) : Boolean(bot?.colorLocked),
     name: human ? human.name : bot ? botName(slot) : null,
     ready: human ? human.ready : kind === "bot",
     connected: human ? human.connected : true,
@@ -188,7 +349,7 @@ function lobbyMessage(room) {
   return {
     type: "lobbyState",
     roomCode: room.code,
-    hostSlot: 0,
+    hostSlot: room.hostSlot ?? 0,
     mapId: room.mapId,
     maxSeats: room.maxSeats,
     seats: lobbySeats(room),
@@ -215,11 +376,23 @@ function broadcastLobby(room) {
   for (const spectator of room.spectators) send(spectator.ws, message);
 }
 
+function nextFreeColor(room, excludeSlots = []) {
+  const excluded = new Set(excludeSlots);
+  const used = new Set();
+  for (const player of room.players) {
+    if (!excluded.has(player.slot)) used.add(player.color);
+  }
+  for (const [slot, bot] of room.bots) {
+    if (!excluded.has(slot)) used.add(bot.color);
+  }
+  return PLAYER_COLORS.find((color) => !used.has(color.id))?.id || PLAYER_COLORS[0].id;
+}
+
 function firstFreeColor(room, slot) {
+  const preferred = defaultColor(slot);
   const used = new Set(
     [...room.players, ...room.bots.values()].map((item) => item.color)
   );
-  const preferred = defaultColor(slot);
   if (!used.has(preferred)) return preferred;
   return PLAYER_COLORS.find((color) => !used.has(color.id))?.id || preferred;
 }
@@ -263,6 +436,7 @@ function snapshotMessage(room, fullResources = false) {
   return {
     type: "snapshot",
     tick: world.tick,
+    hostSlot: room.hostSlot ?? 0,
     players: world.players.map((player) => ({
       id: player.id,
       team: player.team,
@@ -347,6 +521,12 @@ function broadcastSnapshot(room, fullResources = false) {
 function closeRoom(room, reason, code = null) {
   if (room.interval) clearInterval(room.interval);
   if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
+  for (const entry of room.disconnectTimers?.values() || []) clearTimeout(entry.timer);
+  for (const entry of room.pendingReturns?.values() || []) clearTimeout(entry.timer);
+  for (const entry of room.pendingJoins?.values() || []) clearTimeout(entry.timer);
+  room.disconnectTimers?.clear();
+  room.pendingReturns?.clear();
+  room.pendingJoins?.clear();
 
   for (const player of room.players) {
     send(player.ws, { type: "roomClosed", reason, code });
@@ -371,6 +551,299 @@ function scheduleCleanup(room) {
   }, DISCONNECT_GRACE_MS);
 }
 
+function roomMessage(room, message) {
+  for (const player of room.players) {
+    if (player.connected) send(player.ws, message);
+  }
+  for (const spectator of room.spectators) {
+    if (spectator.connected) send(spectator.ws, message);
+  }
+}
+
+function hostMessage(room, message) {
+  const host = room.players.find((player) => player.slot === (room.hostSlot ?? 0));
+  if (host?.connected) send(host.ws, message);
+}
+
+function clearDisconnectTimer(room, player) {
+  const entry = room.disconnectTimers.get(player.slot);
+  if (entry) {
+    clearTimeout(entry.timer);
+    room.disconnectTimers.delete(player.slot);
+  }
+  player.disconnectDeadline = null;
+}
+
+function setPassive(room, player, passive) {
+  player.passive = Boolean(passive);
+  if (room.world) {
+    if (!room.world.passiveOwners) room.world.passiveOwners = new Set();
+    if (player.passive) room.world.passiveOwners.add(player.slot);
+    else room.world.passiveOwners.delete(player.slot);
+  }
+}
+
+function startDisconnectGrace(room, player, graceMs, kind) {
+  clearDisconnectTimer(room, player);
+  if (room.world) setPassive(room, player, true);
+  player.ready = false;
+  player.connected = false;
+  player.disconnectKind = kind;
+  player.returnRequiresApproval = false;
+  player.blocked = false;
+  room.returnAttempts.delete(player.slot);
+  const deadline = Date.now() + graceMs;
+  player.disconnectDeadline = deadline;
+
+  const timer = setTimeout(() => handleGraceExpired(room, player), graceMs);
+  room.disconnectTimers.set(player.slot, { timer, deadline, kind });
+
+  roomMessage(room, {
+    type: "disconnectState",
+    seat: player.slot,
+    name: player.name,
+    deadline,
+    graceMs,
+    kind,
+    host: player.slot === (room.hostSlot ?? 0)
+  });
+}
+
+function detachBot(room, slot) {
+  if (!room.world) return;
+  room.gameBots?.delete(slot);
+  room.bots.delete(slot);
+  if (Array.isArray(room.world.ai)) {
+    room.world.ai = room.world.ai.filter((ai) => ai.owner !== slot);
+    if (room.world.ai.length === 0) room.world.ai = null;
+  }
+  const player = room.world.players.find((item) => item.id === slot);
+  if (player) player.bot = false;
+}
+
+function attachBot(room, slot) {
+  if (!room.world) return;
+  const player = room.world.players.find((item) => item.id === slot);
+  if (!player) return;
+  player.bot = true;
+  player.difficulty = player.difficulty || "medium";
+  room.gameBots?.add(slot);
+  const list = Array.isArray(room.world.ai) ? room.world.ai : [];
+  if (!list.some((ai) => ai.owner === slot)) {
+    list.push({
+      owner: slot,
+      team: player.team,
+      difficulty: player.difficulty,
+      decisionTimer: (slot * 9) % 30,
+      attackTimer: 0,
+      unitToggle: 0,
+      villagerCursor: 0,
+      truceUntil: 0
+    });
+  }
+  room.world.ai = list;
+}
+
+function removeLivePlayer(room, player) {
+  player.removed = true;
+  player.connected = false;
+  player.passive = false;
+  clearDisconnectTimer(room, player);
+  const pendingReturn = room.pendingReturns.get(player.slot);
+  if (pendingReturn) {
+    clearTimeout(pendingReturn.timer);
+    room.pendingReturns.delete(player.slot);
+    if (pendingReturn.socket) {
+      send(pendingReturn.socket, {
+        type: "error",
+        code: "removed",
+        message: "Хозяин убрал игрока из игры"
+      });
+      pendingReturn.socket.meta = { roomCode: null };
+    }
+  }
+  room.returnAttempts.delete(player.slot);
+  room.gameBots?.delete(player.slot);
+  room.bots.delete(player.slot);
+  if (room.world) {
+    removePlayerAssets(room.world, player.slot);
+    room.world.passiveOwners?.delete(player.slot);
+  }
+  room.players = room.players.filter((item) => item !== player);
+  roomMessage(room, {
+    type: "playerRemoved",
+    seat: player.slot,
+    name: player.name
+  });
+}
+
+function chooseNewHost(room) {
+  const candidates = room.players
+    .filter((player) => player.connected && player.slot !== (room.hostSlot ?? 0))
+    .sort((first, second) => first.slot - second.slot);
+  return candidates[0] || null;
+}
+
+function handleHostLoss(room, host) {
+  if (host.removed) return;
+  clearDisconnectTimer(room, host);
+  removePlayerAssets(room.world, host.slot);
+  host.removed = true;
+  host.connected = false;
+  host.passive = false;
+  room.players = room.players.filter((player) => player !== host);
+  room.gameBots?.delete(host.slot);
+  room.bots.delete(host.slot);
+  room.world?.passiveOwners?.delete(host.slot);
+
+  const newHost = chooseNewHost(room);
+  if (!newHost) {
+    closeRoom(room, "Хозяин покинул игру", "hostLeft");
+    return;
+  }
+
+  const oldCode = room.code;
+  let newCode = makeRoomCode();
+  while (rooms.has(newCode)) newCode = makeRoomCode();
+  rooms.delete(oldCode);
+  room.code = newCode;
+  room.hostSlot = newHost.slot;
+  rooms.set(newCode, room);
+  codeRedirects.set(oldCode, {
+    code: newCode,
+    expiresAt: Date.now() + CODE_REDIRECT_MS
+  });
+
+  for (const player of room.players) {
+    if (player.ws) player.ws.meta = { roomCode: newCode, slot: player.slot };
+  }
+  for (const spectator of room.spectators) {
+    if (spectator.ws) spectator.ws.meta = { roomCode: newCode, spectatorId: spectator.id };
+  }
+
+  roomMessage(room, {
+    type: "hostLost",
+    oldCode,
+    roomCode: newCode,
+    hostSlot: newHost.slot,
+    hostName: host.name,
+    message: `Хозяин ${host.name} выбыл. Новый хозяин — ${newHost.name}. Код комнаты изменён.`
+  });
+}
+
+function handleGraceExpired(room, player) {
+  if (player.connected || player.removed) return;
+  room.disconnectTimers.delete(player.slot);
+
+  if (player.slot === (room.hostSlot ?? 0)) {
+    handleHostLoss(room, player);
+    return;
+  }
+
+  player.awaitingDecision = true;
+  player.returnRequiresApproval = true;
+  hostMessage(room, {
+    type: "playerTimeout",
+    seat: player.slot,
+    name: player.name
+  });
+  roomMessage(room, {
+    type: "playerGraceExpired",
+    seat: player.slot,
+    name: player.name
+  });
+}
+
+function handleHostSeatAction(room, host, message) {
+  if (host.slot !== (room.hostSlot ?? 0)) return;
+  const seat = Number(message.seat);
+  const player = room.players.find((item) => item.slot === seat);
+  if (!player || player.connected || player.removed) return;
+  const action = message.action;
+
+  if (action === "remove") {
+    removeLivePlayer(room, player);
+    return;
+  }
+
+  if (action === "passive") {
+    player.awaitingDecision = false;
+    player.returnRequiresApproval = true;
+    player.botTakeover = false;
+    detachBot(room, seat);
+    setPassive(room, player, true);
+    roomMessage(room, { type: "seatUpdated", seat, mode: "passive" });
+    return;
+  }
+
+  if (action === "bot") {
+    player.awaitingDecision = false;
+    player.returnRequiresApproval = true;
+    player.botTakeover = true;
+    setPassive(room, player, false);
+    attachBot(room, seat);
+    roomMessage(room, { type: "seatUpdated", seat, mode: "bot" });
+  }
+}
+
+function resolveReturnRequest(room, host, message) {
+  if (host.slot !== (room.hostSlot ?? 0)) return;
+  const seat = Number(message.seat);
+  const pending = room.pendingReturns.get(seat);
+  const player = room.players.find((item) => item.slot === seat);
+  if (!pending || !player) return;
+
+  clearTimeout(pending.timer);
+  room.pendingReturns.delete(seat);
+  hostMessage(room, { type: "returnRequestClosed", seat });
+  const approve = Boolean(message.approve);
+
+  if (approve && !player.removed) {
+    detachBot(room, seat);
+    player.awaitingDecision = false;
+    player.connected = true;
+    player.ws = pending.socket;
+    player.ws.meta = { roomCode: room.code, slot: seat };
+    setPassive(room, player, false);
+    player.returnRequiresApproval = false;
+    player.blocked = false;
+    player.botTakeover = false;
+    room.returnAttempts.delete(seat);
+    send(player.ws, {
+      type: "returnApproved",
+      roomCode: room.code,
+      seat,
+      slot: seat,
+      team: player.team,
+      color: player.color,
+      hostSlot: room.hostSlot ?? 0,
+      seatToken: player.seatToken,
+      build: BUILD,
+      map: matchMapMessage(room.world.map)
+    });
+    send(player.ws, snapshotMessage(room, true));
+    roomMessage(room, {
+      type: "disconnectCleared",
+      seat,
+      name: player.name
+    });
+    return;
+  }
+
+  const attempts = (room.returnAttempts.get(seat) || 0) + 1;
+  room.returnAttempts.set(seat, attempts);
+  send(pending.socket, {
+    type: "returnDenied",
+    seat,
+    attempts,
+    remaining: Math.max(0, 2 - attempts),
+    blocked: attempts >= 2
+  });
+  pending.socket.meta = { roomCode: null };
+  if (attempts >= 2) player.blocked = true;
+}
+
+
 function matchMapMessage(map) {
   return {
     id: map.id || "duel",
@@ -382,7 +855,49 @@ function matchMapMessage(map) {
   };
 }
 
-function startMatch(room) {
+function applyResumeSeats(room, world) {
+  const seats = lobbySeats(room).filter(
+    (seat) => seat.kind === "human" || seat.kind === "bot"
+  );
+  const active = new Set(seats.map((seat) => seat.slot));
+
+  for (const player of [...world.players]) {
+    if (!active.has(player.id)) removePlayerAssets(world, player.id);
+  }
+
+  const oldAi = new Map((world.ai || []).map((ai) => [ai.owner, ai]));
+  const nextAi = [];
+
+  for (const seat of seats) {
+    const player = world.players.find((item) => item.id === seat.slot);
+    if (!player) continue;
+    player.team = seat.team;
+    player.color = seat.color;
+    player.name = seat.name;
+    player.bot = seat.kind === "bot";
+    player.difficulty = seat.difficulty || "medium";
+    player.allowAllyControl = Boolean(seat.allowAllyControl);
+    player.passive = false;
+    if (player.bot) {
+      const existing = oldAi.get(seat.slot);
+      nextAi.push({
+        owner: seat.slot,
+        team: seat.team,
+        difficulty: player.difficulty,
+        decisionTimer: existing?.decisionTimer || (seat.slot * 9) % 30,
+        attackTimer: existing?.attackTimer || 0,
+        unitToggle: existing?.unitToggle || 0,
+        villagerCursor: existing?.villagerCursor || 0,
+        truceUntil: existing?.truceUntil || 0
+      });
+    }
+  }
+
+  world.ai = nextAi.length > 0 ? nextAi : null;
+  world.passiveOwners = new Set();
+}
+
+function startMatch(room, resumeWorld = null) {
   if (room.world) return;
 
   const seats = lobbySeats(room).filter(
@@ -397,43 +912,54 @@ function startMatch(room) {
     return;
   }
 
-  const map = createPresetMap(room.mapId);
-  const specs = seats.map((seat) => ({
-    id: seat.slot,
-    team: seat.team,
-    color: seat.color,
-    name: seat.name,
-    bot: seat.kind === "bot",
-    difficulty: seat.difficulty || "medium",
-    allowAllyControl: seat.allowAllyControl
-  }));
+  let world;
+  if (resumeWorld) {
+    world = resumeWorld;
+    applyResumeSeats(room, world);
+  } else {
+    const map = createPresetMap(room.mapId);
+    const specs = seats.map((seat) => ({
+      id: seat.slot,
+      team: seat.team,
+      color: seat.color,
+      name: seat.name,
+      bot: seat.kind === "bot",
+      difficulty: seat.difficulty || "medium",
+      allowAllyControl: seat.allowAllyControl
+    }));
 
-  const world = prepareArena(createDemoWorld(map, { seats: specs, ai: false }));
+    world = prepareArena(createDemoWorld(map, { seats: specs, ai: false }));
 
-  if (Array.isArray(world.ai)) {
-    for (const ai of world.ai) {
-      ai.truceUntil = world.tick + BOT_TRUCE_TICKS;
-      const player = world.players.find((item) => item.id === ai.owner);
-      if (!player) continue;
-      if (ai.difficulty === "hard") {
-        for (const key of Object.keys(player.resources)) {
-          player.resources[key] = Math.round(player.resources[key] * 1.25);
-        }
-      } else if (ai.difficulty === "easy") {
-        for (const key of Object.keys(player.resources)) {
-          player.resources[key] = Math.round(player.resources[key] * 0.85);
+    if (Array.isArray(world.ai)) {
+      for (const ai of world.ai) {
+        ai.truceUntil = world.tick + BOT_TRUCE_TICKS;
+        const player = world.players.find((item) => item.id === ai.owner);
+        if (!player) continue;
+        if (ai.difficulty === "hard") {
+          for (const key of Object.keys(player.resources)) {
+            player.resources[key] = Math.round(player.resources[key] * 1.25);
+          }
+        } else if (ai.difficulty === "easy") {
+          for (const key of Object.keys(player.resources)) {
+            player.resources[key] = Math.round(player.resources[key] * 0.85);
+          }
         }
       }
-    }
 
-    for (const player of world.players) {
-      if (player.bot) continue;
-      for (const key of Object.keys(player.resources)) {
-        player.resources[key] *= 10;
+      for (const player of world.players) {
+        if (player.bot) continue;
+        for (const key of Object.keys(player.resources)) {
+          player.resources[key] *= 10;
+        }
       }
     }
   }
 
+  room.gameBots = new Set(
+    seats.filter((seat) => seat.kind === "bot").map((seat) => seat.slot)
+  );
+  room.savedWorld = null;
+  room.resumeMode = false;
   room.world = world;
   room.pending = [];
   room.prevResources = new Map();
@@ -445,13 +971,14 @@ function startMatch(room) {
     send(player.ws, {
       type: "matchStart",
       roomCode: room.code,
+      hostSlot: room.hostSlot ?? 0,
       seat: player.slot,
       slot: player.slot,
       team: player.team,
       color: player.color,
       spectator: false,
       build: BUILD,
-      map: matchMapMessage(map)
+      map: matchMapMessage(world.map)
     });
   }
 
@@ -460,12 +987,13 @@ function startMatch(room) {
     send(spectator.ws, {
       type: "matchStart",
       roomCode: room.code,
+      hostSlot: room.hostSlot ?? 0,
       seat: null,
       team: null,
       color: null,
       spectator: true,
       build: BUILD,
-      map: matchMapMessage(map)
+      map: matchMapMessage(world.map)
     });
   }
 
@@ -548,6 +1076,13 @@ function applyCommand(room, player, command) {
     const building = buildingById(world, command.buildingId);
     if (!building || building.owner !== player.slot) return;
     queueUnit(world, building.id, command.unitType);
+    return;
+  }
+
+  if (command.action === "cancelTrain") {
+    const building = buildingById(world, command.buildingId);
+    if (!building || building.owner !== player.slot) return;
+    cancelQueueUnit(world, building.id, command.unitType);
     return;
   }
 
@@ -661,7 +1196,11 @@ function handleCreateRoom(socket, message) {
     slot: 0,
     team: defaultTeam(0),
     color: defaultColor(0),
+    colorLocked: false,
     allowAllyControl: false,
+    passive: false,
+    blocked: false,
+    removed: false,
     name: sanitizeName(message.name),
     seatToken: makeSeatToken(),
     ws: socket,
@@ -671,12 +1210,22 @@ function handleCreateRoom(socket, message) {
 
   const room = {
     code,
+    originalCode: code,
+    hostSlot: 0,
     mapId: preset.id,
     maxSeats: preset.maxPlayers,
     players: [player],
     bots: new Map(),
     closed: new Set(),
+    gameBots: new Set(),
     spectators: [],
+    disconnectTimers: new Map(),
+    returnAttempts: new Map(),
+    pendingReturns: new Map(),
+    pendingJoins: new Map(),
+    joinAttempts: new Map(),
+    joinBlocked: new Set(),
+    pendingSpectators: new Map(),
     world: null,
     interval: null,
     pending: [],
@@ -735,6 +1284,7 @@ function handleJoinSpectator(socket, room, message) {
     send(socket, {
       type: "matchStart",
       roomCode: room.code,
+      hostSlot: room.hostSlot ?? 0,
       seat: null,
       team: null,
       color: null,
@@ -776,26 +1326,442 @@ function pickJoinSlot(room, openSlots) {
   return best;
 }
 
+function handleSaveGame(socket, room, player) {
+  if (!room.world) {
+    send(socket, { type: "error", message: "Сохранить можно только идущую игру" });
+    return;
+  }
+  if (player.slot !== (room.hostSlot ?? 0)) {
+    send(socket, { type: "error", message: "Игру сохраняет хозяин комнаты" });
+    return;
+  }
+
+  const seats = lobbySeats(room).map((seat) => {
+    const human = room.players.find((item) => item.slot === seat.slot);
+    const worldPlayer = room.world?.players.find((item) => item.id === seat.slot);
+    if (human?.botTakeover) {
+      return {
+        ...seat,
+        kind: "bot",
+        name: botName(seat.slot),
+        difficulty: worldPlayer?.difficulty || "medium",
+        seatToken: null
+      };
+    }
+    return {
+      ...seat,
+      seatToken: human?.seatToken || null
+    };
+  });
+
+  const preset = getMapPreset(room.mapId);
+  const save = {
+    version: SAVE_VERSION,
+    savedAt: Date.now(),
+    code: room.code,
+    originalCode: room.originalCode || room.code,
+    mapId: room.mapId,
+    mapName: preset.name,
+    maxSeats: room.maxSeats,
+    hostSlot: room.hostSlot ?? 0,
+    hostName: player.name,
+    hostToken: player.seatToken,
+    seats,
+    world: serializeWorld(room.world)
+  };
+
+  try {
+    fs.writeFileSync(savePath(room.code), JSON.stringify(save));
+    cleanOldSaves();
+    send(socket, {
+      type: "saveOk",
+      roomCode: room.code,
+      token: player.seatToken,
+      savedAt: save.savedAt,
+      mapId: save.mapId,
+      mapName: save.mapName
+    });
+    roomMessage(room, {
+      type: "saveAvailable",
+      roomCode: room.code,
+      savedAt: save.savedAt,
+      mapId: save.mapId,
+      mapName: save.mapName
+    });
+  } catch (error) {
+    send(socket, { type: "error", message: `Не удалось сохранить игру: ${error.message}` });
+  }
+}
+
+function handleListSaves(socket) {
+  send(socket, { type: "savesList", saves: listSaves() });
+}
+
+function handleLoadSave(socket, message) {
+  if (socket.meta?.roomCode) {
+    send(socket, { type: "error", message: "Сначала выйдите из текущей комнаты" });
+    return;
+  }
+  const code = String(message.roomCode || "").trim().toUpperCase();
+  const save = readSave(code);
+  if (!save) {
+    send(socket, { type: "error", message: "Сохранение не найдено" });
+    return;
+  }
+  if (save.hostToken !== message.seatToken) {
+    send(socket, { type: "error", message: "Загрузить сохранение может только хозяин" });
+    return;
+  }
+  if (rooms.has(code)) {
+    send(socket, { type: "error", message: "Комната с этим кодом уже открыта" });
+    return;
+  }
+
+  const preset = getMapPreset(save.mapId);
+  const room = {
+    code,
+    originalCode: save.originalCode || code,
+    hostSlot: save.hostSlot ?? 0,
+    mapId: save.mapId,
+    maxSeats: save.maxSeats ?? preset.maxPlayers,
+    players: [],
+    bots: new Map(),
+    closed: new Set(),
+    gameBots: new Set(),
+    spectators: [],
+    disconnectTimers: new Map(),
+    returnAttempts: new Map(),
+    pendingReturns: new Map(),
+    pendingJoins: new Map(),
+    joinAttempts: new Map(),
+    joinBlocked: new Set(),
+    pendingSpectators: new Map(),
+    world: null,
+    savedWorld: deserializeWorld(save.world),
+    resumeMode: true,
+    interval: null,
+    pending: [],
+    prevResources: new Map(),
+    tickCounter: 0,
+    resultSent: false,
+    cleanupTimer: null
+  };
+
+  for (const seat of save.seats || []) {
+    if (seat.slot === room.hostSlot) {
+      room.players.push({
+        slot: seat.slot,
+        team: seat.team,
+        color: seat.color,
+        colorLocked: Boolean(seat.colorLocked),
+        allowAllyControl: Boolean(seat.allowAllyControl),
+        passive: false,
+        blocked: false,
+        removed: false,
+        name: sanitizeName(seat.name || save.hostName),
+        seatToken: save.hostToken,
+        ws: socket,
+        ready: true,
+        connected: true
+      });
+      continue;
+    }
+    if (seat.kind === "bot") {
+      room.bots.set(seat.slot, {
+        team: seat.team,
+        color: seat.color,
+        colorLocked: Boolean(seat.colorLocked),
+        difficulty: seat.difficulty || "medium",
+        allowAllyControl: Boolean(seat.allowAllyControl)
+      });
+      continue;
+    }
+    if (seat.kind === "closed") {
+      room.closed.add(seat.slot);
+      continue;
+    }
+    if (seat.kind === "human" && seat.seatToken) {
+      room.players.push({
+        slot: seat.slot,
+        team: seat.team,
+        color: seat.color,
+        colorLocked: Boolean(seat.colorLocked),
+        allowAllyControl: Boolean(seat.allowAllyControl),
+        passive: false,
+        blocked: false,
+        removed: false,
+        name: sanitizeName(seat.name),
+        seatToken: seat.seatToken,
+        ws: null,
+        ready: false,
+        connected: false
+      });
+    }
+  }
+
+  rooms.set(code, room);
+  socket.meta = { roomCode: code, slot: room.hostSlot };
+  send(socket, {
+    type: "saveLoaded",
+    roomCode: code,
+    hostSlot: room.hostSlot ?? 0,
+    seat: room.hostSlot,
+    slot: room.hostSlot,
+    team: room.players.find((item) => item.slot === room.hostSlot)?.team,
+    color: room.players.find((item) => item.slot === room.hostSlot)?.color,
+    seatToken: save.hostToken,
+    build: BUILD
+  });
+  broadcastLobby(room);
+}
+
+function findJoinableSeat(room) {
+  if (!room.world) return null;
+  const slots = new Set([...room.bots.keys(), ...(room.gameBots || [])]);
+  for (const player of room.players) {
+    if (player.passive && !player.connected && !player.removed) {
+      slots.add(player.slot);
+    }
+  }
+  const available = [...slots]
+    .filter((slot) => room.world.players.some((player) => player.id === slot))
+    .sort((first, second) => first - second);
+  return available[0] ?? null;
+}
+
+function requestJoin(room, socket, name, wants, seat = null) {
+  const key = name.toLowerCase();
+  if (room.joinBlocked?.has(key)) {
+    send(socket, { type: "error", message: "Хозяин отклонил вход два раза" });
+    return;
+  }
+  const attempts = room.joinAttempts?.get(key) || 0;
+  if (attempts >= 2) {
+    room.joinBlocked?.add(key);
+    send(socket, { type: "error", message: "Хозяин отклонил вход два раза" });
+    return;
+  }
+  if (wants === "spectator" && room.spectators.length >= MAX_SPECTATORS) {
+    send(socket, { type: "error", message: "Наблюдателей уже 4" });
+    return;
+  }
+
+  const requestId = crypto.randomBytes(4).toString("hex");
+  const expiresAt = Date.now() + 20_000;
+  socket.meta = { roomCode: room.code, joinRequestId: requestId };
+  const timer = setTimeout(() => {
+    resolveJoinRequest(room, { slot: room.hostSlot ?? 0 }, {
+      requestId,
+      approve: false
+    });
+  }, 20_000);
+
+  room.pendingJoins.set(requestId, {
+    requestId,
+    socket,
+    name,
+    wants,
+    seat,
+    expiresAt,
+    timer
+  });
+  send(socket, { type: "joinPending", requestId, expiresAt, wants });
+  hostMessage(room, {
+    type: "joinRequest",
+    requestId,
+    name,
+    wants,
+    seat,
+    expiresAt
+  });
+}
+
+function resolveJoinRequest(room, host, message) {
+  if (host.slot !== (room.hostSlot ?? 0)) return;
+  const requestId = message.requestId;
+  const pending = room.pendingJoins.get(requestId);
+  if (!pending) return;
+
+  clearTimeout(pending.timer);
+  room.pendingJoins.delete(requestId);
+  hostMessage(room, { type: "joinRequestClosed", requestId });
+  const approve = Boolean(message.approve);
+  const key = pending.name.toLowerCase();
+
+  if (!approve) {
+    const attempts = (room.joinAttempts.get(key) || 0) + 1;
+    room.joinAttempts.set(key, attempts);
+    if (attempts >= 2) room.joinBlocked.add(key);
+    send(pending.socket, {
+      type: "joinDenied",
+      attempts,
+      remaining: Math.max(0, 2 - attempts),
+      blocked: attempts >= 2
+    });
+    pending.socket.meta = { roomCode: null };
+    return;
+  }
+
+  if (pending.wants === "spectator") {
+    if (room.spectators.length >= MAX_SPECTATORS) {
+      send(pending.socket, { type: "error", message: "Наблюдателей уже 4" });
+      pending.socket.meta = { roomCode: null };
+      return;
+    }
+    const spectator = {
+      id: room.spectators.length > 0
+        ? Math.max(...room.spectators.map((item) => item.id)) + 1
+        : 1,
+      name: pending.name,
+      token: makeSeatToken(),
+      ws: pending.socket,
+      connected: true
+    };
+    room.spectators.push(spectator);
+    pending.socket.meta = { roomCode: room.code, spectatorId: spectator.id };
+    send(pending.socket, {
+      type: "roomJoined",
+      roomCode: room.code,
+      seat: null,
+      slot: null,
+      team: null,
+      color: null,
+      spectatorId: spectator.id,
+      seatToken: spectator.token,
+      build: BUILD
+    });
+    send(pending.socket, {
+      type: "matchStart",
+      roomCode: room.code,
+      hostSlot: room.hostSlot ?? 0,
+      seat: null,
+      team: null,
+      color: null,
+      spectator: true,
+      build: BUILD,
+      map: matchMapMessage(room.world.map)
+    });
+    send(pending.socket, snapshotMessage(room, true));
+    return;
+  }
+
+  const seat = pending.seat ?? findJoinableSeat(room);
+  const worldPlayer = room.world?.players.find((item) => item.id === seat);
+  if (seat === null || !worldPlayer) {
+    send(pending.socket, { type: "joinDenied", attempts: 1, remaining: 1, blocked: false });
+    pending.socket.meta = { roomCode: null };
+    return;
+  }
+
+  // Место могло быть пассивным: новый игрок забирает владение без сброса армии.
+  const oldPlayer = room.players.find((item) => item.slot === seat);
+  if (oldPlayer) {
+    if ((!oldPlayer.passive && !oldPlayer.botTakeover) || oldPlayer.connected) {
+      send(pending.socket, { type: "joinDenied", attempts: 1, remaining: 1, blocked: false });
+      pending.socket.meta = { roomCode: null };
+      return;
+    }
+    const pendingReturn = room.pendingReturns.get(seat);
+    if (pendingReturn) {
+      clearTimeout(pendingReturn.timer);
+      room.pendingReturns.delete(seat);
+      send(pendingReturn.socket, {
+        type: "error",
+        code: "seatTaken",
+        message: "Место занято другим игроком"
+      });
+      pendingReturn.socket.meta = { roomCode: null };
+    }
+    room.players = room.players.filter((item) => item !== oldPlayer);
+    room.returnAttempts.delete(seat);
+    room.world?.passiveOwners?.delete(seat);
+  }
+
+  const bot = room.bots.get(seat);
+  detachBot(room, seat);
+  worldPlayer.bot = false;
+  worldPlayer.name = pending.name;
+  const player = {
+    slot: seat,
+    team: worldPlayer.team,
+    color: worldPlayer.color ?? bot?.color ?? defaultColor(seat),
+    colorLocked: false,
+    allowAllyControl: false,
+    passive: false,
+    blocked: false,
+    removed: false,
+    name: pending.name,
+    seatToken: makeSeatToken(),
+    ws: pending.socket,
+    ready: true,
+    connected: true
+  };
+  room.players.push(player);
+  pending.socket.meta = { roomCode: room.code, slot: seat };
+
+  send(pending.socket, {
+    type: "roomJoined",
+    roomCode: room.code,
+    seat,
+    slot: seat,
+    team: player.team,
+    color: player.color,
+    seatToken: player.seatToken,
+    build: BUILD
+  });
+  send(pending.socket, {
+    type: "matchStart",
+    roomCode: room.code,
+    hostSlot: room.hostSlot ?? 0,
+    seat,
+    slot: seat,
+    team: player.team,
+    color: player.color,
+    spectator: false,
+    build: BUILD,
+    map: matchMapMessage(room.world.map)
+  });
+  send(pending.socket, snapshotMessage(room, true));
+  roomMessage(room, {
+    type: "playerJoined",
+    seat,
+    name: player.name
+  });
+}
+
 function handleJoinRoom(socket, message) {
   if (socket.meta?.roomCode) {
     send(socket, { type: "error", message: "Вы уже в комнате" });
     return;
   }
 
-  const code = String(message.roomCode || "").trim().toUpperCase();
-  const room = rooms.get(code);
+  const resolved = resolveRoomCode(String(message.roomCode || "").trim().toUpperCase());
+  const room = resolved.room;
   if (!room) {
-    send(socket, { type: "error", message: "Комната не найдена" });
+    send(socket, { type: "error", code: "roomNotFound", message: "Комната не найдена" });
+    return;
+  }
+
+  if (room.world) {
+    const name = sanitizeName(message.name);
+    if (message.asSpectator) {
+      requestJoin(room, socket, name, "spectator");
+      return;
+    }
+    const botSeat = findJoinableSeat(room);
+    if (botSeat !== null) {
+      requestJoin(room, socket, name, "player", botSeat);
+      return;
+    }
+    send(socket, {
+      type: "error",
+      message: "Свободных мест нет. Можно войти наблюдателем с разрешения хозяина"
+    });
     return;
   }
 
   if (message.asSpectator) {
     handleJoinSpectator(socket, room, message);
-    return;
-  }
-
-  if (room.world) {
-    send(socket, { type: "error", message: "Матч уже идёт. Можно войти наблюдателем" });
     return;
   }
 
@@ -815,7 +1781,11 @@ function handleJoinRoom(socket, message) {
     slot,
     team: defaultTeam(slot),
     color: firstFreeColor(room, slot),
+    colorLocked: false,
     allowAllyControl: false,
+    passive: false,
+    blocked: false,
+    removed: false,
     name: sanitizeName(message.name),
     seatToken: makeSeatToken(),
     ws: socket,
@@ -824,11 +1794,11 @@ function handleJoinRoom(socket, message) {
   };
 
   room.players.push(player);
-  socket.meta = { roomCode: code, slot };
+  socket.meta = { roomCode: room.code, slot };
 
   send(socket, {
     type: "roomJoined",
-    roomCode: code,
+    roomCode: room.code,
     seat: slot,
     slot,
     team: player.team,
@@ -840,14 +1810,86 @@ function handleJoinRoom(socket, message) {
 }
 
 function handleRejoinRoom(socket, message) {
-  const room = rooms.get(String(message.roomCode || "").trim().toUpperCase());
+  const resolved = resolveRoomCode(String(message.roomCode || "").trim().toUpperCase());
+  const room = resolved.room;
   if (!room) {
-    send(socket, { type: "error", message: "Комната уже закрыта" });
+    send(socket, { type: "error", code: "roomNotFound", message: "Комната уже закрыта" });
     return;
   }
 
   const player = room.players.find((item) => item.seatToken === message.seatToken);
   if (player) {
+    if (player.removed) {
+      send(socket, { type: "error", code: "removed", message: "Вас убрали из этой игры" });
+      return;
+    }
+    if (player.blocked) {
+      send(socket, {
+        type: "error",
+        code: "blocked",
+        message: "Возврат заблокирован после двух отказов"
+      });
+      return;
+    }
+
+    const entry = room.disconnectTimers.get(player.slot);
+    const withinGrace =
+      Boolean(entry) && Date.now() <= entry.deadline && !player.awaitingDecision;
+    const autoReturn =
+      !room.world ||
+      withinGrace ||
+      (!player.returnRequiresApproval &&
+        !player.passive &&
+        !player.awaitingDecision &&
+        !entry);
+
+    if (!autoReturn) {
+      const attempts = room.returnAttempts.get(player.slot) || 0;
+      if (attempts >= 2) {
+        send(socket, {
+          type: "error",
+          code: "blocked",
+          message: "Возврат заблокирован после двух отказов"
+        });
+        return;
+      }
+      if (room.pendingReturns.has(player.slot)) {
+        send(socket, {
+          type: "error",
+          code: "returnPending",
+          message: "Запрос на возврат уже отправлен"
+        });
+        return;
+      }
+
+      const expiresAt = Date.now() + 20_000;
+      player.pendingWs = socket;
+      socket.meta = { roomCode: room.code, slot: player.slot, pending: true };
+      const timer = setTimeout(() => {
+        const host = room.players.find(
+          (item) => item.slot === (room.hostSlot ?? 0)
+        ) || { slot: room.hostSlot ?? 0 };
+        resolveReturnRequest(room, host, { seat: player.slot, approve: false });
+      }, 20_000);
+      room.pendingReturns.set(player.slot, { socket, timer, expiresAt });
+
+      send(socket, {
+        type: "returnPending",
+        roomCode: room.code,
+        seat: player.slot,
+        expiresAt,
+        attempts
+      });
+      hostMessage(room, {
+        type: "returnRequest",
+        seat: player.slot,
+        name: player.name,
+        expiresAt,
+        attempt: attempts + 1
+      });
+      return;
+    }
+
     if (player.ws && player.ws !== socket && player.ws.readyState === 1) {
       try {
         player.ws.close();
@@ -855,8 +1897,16 @@ function handleRejoinRoom(socket, message) {
         // ignore
       }
     }
+    clearDisconnectTimer(room, player);
     player.ws = socket;
     player.connected = true;
+    player.passive = false;
+    player.awaitingDecision = false;
+    player.returnRequiresApproval = false;
+    player.blocked = false;
+    player.botTakeover = false;
+    room.returnAttempts.delete(player.slot);
+    if (room.world) setPassive(room, player, false);
     if (room.cleanupTimer) {
       clearTimeout(room.cleanupTimer);
       room.cleanupTimer = null;
@@ -878,6 +1928,7 @@ function handleRejoinRoom(socket, message) {
       send(socket, {
         type: "matchStart",
         roomCode: room.code,
+        hostSlot: room.hostSlot ?? 0,
         seat: player.slot,
         slot: player.slot,
         team: player.team,
@@ -887,6 +1938,11 @@ function handleRejoinRoom(socket, message) {
         map: matchMapMessage(room.world.map)
       });
       send(socket, snapshotMessage(room, true));
+      roomMessage(room, {
+        type: "disconnectCleared",
+        seat: player.slot,
+        name: player.name
+      });
     } else {
       broadcastLobby(room);
     }
@@ -895,7 +1951,7 @@ function handleRejoinRoom(socket, message) {
 
   const spectator = room.spectators.find((item) => item.token === message.seatToken);
   if (!spectator) {
-    send(socket, { type: "error", message: "Не удалось вернуться в комнату" });
+    send(socket, { type: "error", code: "rejoinFailed", message: "Не удалось вернуться в комнату" });
     return;
   }
 
@@ -930,6 +1986,7 @@ function handleRejoinRoom(socket, message) {
     send(socket, {
       type: "matchStart",
       roomCode: room.code,
+      hostSlot: room.hostSlot ?? 0,
       seat: null,
       team: null,
       color: null,
@@ -945,7 +2002,7 @@ function handleRejoinRoom(socket, message) {
 }
 
 function handleSetMap(socket, room, player, message) {
-  if (player.slot !== 0) {
+  if (player.slot !== (room.hostSlot ?? 0)) {
     send(socket, { type: "error", message: "Карту выбирает хозяин комнаты" });
     return;
   }
@@ -973,7 +2030,7 @@ function handleSetMap(socket, room, player, message) {
 }
 
 function handleSetSeatKind(socket, room, player, message) {
-  if (player.slot !== 0) {
+  if (player.slot !== (room.hostSlot ?? 0)) {
     send(socket, { type: "error", message: "Места настраивает хозяин комнаты" });
     return;
   }
@@ -981,9 +2038,29 @@ function handleSetSeatKind(socket, room, player, message) {
 
   const slot = Number(message.slot);
   const kind = message.kind;
-  if (!Number.isInteger(slot) || slot <= 0 || slot >= room.maxSeats) return;
+  if (!Number.isInteger(slot) || slot < 0 || slot === (room.hostSlot ?? 0)) return;
+  if (slot >= room.maxSeats) return;
   if (!["open", "bot", "closed"].includes(kind)) return;
-  if (room.players.some((item) => item.slot === slot)) return;
+
+  const existing = room.players.find((item) => item.slot === slot);
+  if (existing) {
+    if (existing.connected) return;
+    if (message.kind === "bot") {
+      room.players = room.players.filter((item) => item !== existing);
+      room.bots.set(slot, {
+        team: existing.team,
+        color: existing.color,
+        colorLocked: false,
+        difficulty: BOT_DIFFICULTIES.includes(message.difficulty)
+          ? message.difficulty
+          : "medium",
+        allowAllyControl: false
+      });
+      broadcastLobby(room);
+      return;
+    }
+    room.players = room.players.filter((item) => item !== existing);
+  }
 
   room.bots.delete(slot);
   room.closed.delete(slot);
@@ -992,6 +2069,7 @@ function handleSetSeatKind(socket, room, player, message) {
     room.bots.set(slot, {
       team: defaultTeam(slot),
       color: firstFreeColor(room, slot),
+      colorLocked: false,
       difficulty: BOT_DIFFICULTIES.includes(message.difficulty) ? message.difficulty : "medium",
       allowAllyControl: false
     });
@@ -1003,7 +2081,7 @@ function handleSetSeatKind(socket, room, player, message) {
 }
 
 function handleMoveSeat(socket, room, player, message) {
-  if (player.slot !== 0) {
+  if (player.slot !== (room.hostSlot ?? 0)) {
     send(socket, { type: "error", message: "Места переставляет хозяин комнаты" });
     return;
   }
@@ -1040,7 +2118,7 @@ function handleMoveSeat(socket, room, player, message) {
 }
 
 function handleSetSeatTeam(socket, room, player, message) {
-  if (player.slot !== 0) {
+  if (player.slot !== (room.hostSlot ?? 0)) {
     send(socket, { type: "error", message: "Команды настраивает хозяин комнаты" });
     return;
   }
@@ -1063,34 +2141,87 @@ function handleSetSeatTeam(socket, room, player, message) {
 function handleSetSeatColor(socket, room, player, message) {
   if (room.world) return;
 
+  const hostSlot = room.hostSlot ?? 0;
   const slot = Number(message.slot);
   if (!Number.isInteger(slot) || slot < 0 || slot >= room.maxSeats) return;
-  if (player.slot !== 0 && player.slot !== slot) return;
+  if (player.slot !== hostSlot && player.slot !== slot) return;
   if (!PLAYER_COLORS.some((color) => color.id === message.color)) return;
 
   const human = room.players.find((item) => item.slot === slot);
   const bot = room.bots.get(slot);
   if (!human && !bot) return;
 
-  const taken =
-    room.players.some(
-      (item) => item.slot !== slot && item.color === message.color
-    ) ||
-    [...room.bots.entries()].some(
-      ([botSlot, bot]) => botSlot !== slot && bot.color === message.color
-    );
-  if (taken) {
-    send(socket, { type: "error", message: "Этот цвет уже занят" });
+  const isHost = player.slot === hostSlot;
+  if (!isHost && human?.colorLocked) {
+    send(socket, { type: "error", message: "Цвет закреплён хозяином комнаты" });
     return;
   }
 
-  if (human) human.color = message.color;
-  if (bot) bot.color = message.color;
+  const chosen = message.color;
+
+  if (isHost) {
+    const others = [];
+    for (const item of room.players) {
+      if (item.slot !== slot && item.color === chosen) others.push(item);
+    }
+    for (const [botSlot, item] of room.bots) {
+      if (botSlot !== slot && item.color === chosen) others.push(item);
+    }
+    for (let index = 0; index < others.length; index++) {
+      const other = others[index];
+      const otherSlot =
+        other.slot ?? [...room.bots.entries()].find(([, item]) => item === other)?.[0];
+      other.color = nextFreeColor(room, [slot, otherSlot]);
+    }
+    if (human) {
+      human.color = chosen;
+      human.colorLocked = true;
+    }
+    if (bot) {
+      bot.color = chosen;
+      bot.colorLocked = true;
+    }
+    broadcastLobby(room);
+    return;
+  }
+
+  const hostPlayer = room.players.find((item) => item.slot === hostSlot);
+  const hostColor = hostPlayer?.color;
+  const otherHuman = room.players.find(
+    (item) => item.slot !== slot && item.color === chosen
+  );
+  const otherBotEntry = [...room.bots.entries()].find(
+    ([botSlot, item]) => botSlot !== slot && item.color === chosen
+  );
+  const otherSlot = otherHuman?.slot ?? otherBotEntry?.[0];
+  const other = otherHuman || otherBotEntry?.[1] || null;
+
+  if (!other) {
+    if (human) human.color = chosen;
+    if (bot) bot.color = chosen;
+    broadcastLobby(room);
+    return;
+  }
+
+  const blocked =
+    chosen === hostColor ||
+    Boolean(other.colorLocked) ||
+    otherSlot === hostSlot;
+
+  if (blocked) {
+    const free = nextFreeColor(room);
+    if (human) human.color = free;
+    if (bot) bot.color = free;
+  } else {
+    other.color = nextFreeColor(room, [slot, otherSlot]);
+    if (human) human.color = chosen;
+    if (bot) bot.color = chosen;
+  }
   broadcastLobby(room);
 }
 
 function handleSetBotDifficulty(socket, room, player, message) {
-  if (player.slot !== 0) return;
+  if (player.slot !== (room.hostSlot ?? 0)) return;
   if (room.world) return;
 
   const slot = Number(message.slot);
@@ -1108,7 +2239,7 @@ function handleSetAllowAllyControl(socket, room, player, message) {
 }
 
 function handleStartGame(socket, room, player) {
-  if (player.slot !== 0) {
+  if (player.slot !== (room.hostSlot ?? 0)) {
     send(socket, { type: "error", message: "Игру начинает хозяин комнаты" });
     return;
   }
@@ -1133,7 +2264,7 @@ function handleStartGame(socket, room, player) {
     return;
   }
 
-  startMatch(room);
+  startMatch(room, room.savedWorld || null);
 }
 
 function handleLeaveRoom(socket, room, player, spectator) {
@@ -1145,13 +2276,25 @@ function handleLeaveRoom(socket, room, player, spectator) {
   }
 
   if (!player) return;
-  if (player.slot === 0) {
-    closeRoom(room, "Хозяин покинул комнату", "hostLeft");
+
+  if (room.world) {
+    send(socket, {
+      type: "leftRoom",
+      roomCode: room.code,
+      seat: player.slot,
+      seatToken: player.seatToken,
+      team: player.team,
+      map: matchMapMessage(room.world.map),
+      graceMs: 10_000
+    });
+    player.ws = null;
+    socket.meta = { roomCode: null };
+    startDisconnectGrace(room, player, 10_000, "exit");
     return;
   }
 
-  if (room.world) {
-    closeRoom(room, "Игрок покинул матч", "playerLeft");
+  if (player.slot === (room.hostSlot ?? 0)) {
+    closeRoom(room, "Хозяин покинул комнату", "hostLeft");
     return;
   }
 
@@ -1184,25 +2327,45 @@ function handleDisconnect(socket) {
 
   if (!room.world) {
     broadcastLobby(room);
-  } else {
-    for (const other of room.players) {
-      if (other !== player && other.connected) {
-        send(other.ws, {
-          type: "opponentDisconnected",
-          code: "opponentDisconnected",
-          params: { name: player.name },
-          message: `${player.name} отключился. Ждём переподключения…`
-        });
-      }
-    }
+    scheduleCleanup(room);
+    return;
   }
 
-  scheduleCleanup(room);
+  startDisconnectGrace(room, player, 60_000, "network");
+  for (const other of room.players) {
+    if (other !== player && other.connected) {
+      send(other.ws, {
+        type: "opponentDisconnected",
+        code: "opponentDisconnected",
+        params: { name: player.name },
+        message: `${player.name} отключился. Ждём переподключения…`
+      });
+    }
+  }
 }
+
+setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.isAlive === false) {
+      client.terminate();
+      continue;
+    }
+    client.isAlive = false;
+    try {
+      client.ping();
+    } catch {
+      // ignore
+    }
+  }
+}, 30_000);
 
 wss.on("connection", (socket) => {
   socket.meta = { roomCode: null };
   socket.rate = { window: Date.now(), count: 0 };
+  socket.isAlive = true;
+  socket.on("pong", () => {
+    socket.isAlive = true;
+  });
 
   send(socket, {
     type: "hello",
@@ -1256,6 +2419,16 @@ wss.on("connection", (socket) => {
       return;
     }
 
+    if (message.type === "listSaves") {
+      handleListSaves(socket);
+      return;
+    }
+
+    if (message.type === "loadSave") {
+      handleLoadSave(socket, message);
+      return;
+    }
+
     if (message.type === "createRoom") {
       handleCreateRoom(socket, message);
       return;
@@ -1288,6 +2461,7 @@ wss.on("connection", (socket) => {
     }
 
     const { room, player } = found;
+    if (!player.connected) return;
 
     if (message.type === "setMap") {
       handleSetMap(socket, room, player, message);
@@ -1324,6 +2498,26 @@ wss.on("connection", (socket) => {
       return;
     }
 
+    if (message.type === "hostSeatAction") {
+      handleHostSeatAction(room, player, message);
+      return;
+    }
+
+    if (message.type === "saveGame") {
+      handleSaveGame(socket, room, player);
+      return;
+    }
+
+    if (message.type === "resolveReturn") {
+      resolveReturnRequest(room, player, message);
+      return;
+    }
+
+    if (message.type === "resolveJoin") {
+      resolveJoinRequest(room, player, message);
+      return;
+    }
+
     if (message.type === "setReady") {
       if (room.world) return;
       player.ready = Boolean(message.ready);
@@ -1342,7 +2536,7 @@ wss.on("connection", (socket) => {
     }
 
     if (message.type === "command") {
-      if (!room.world || room.world.result) return;
+      if (!room.world || room.world.result || !player.connected) return;
       if (room.pending.length >= 120) return;
       room.pending.push({ player, command: message.command });
       return;

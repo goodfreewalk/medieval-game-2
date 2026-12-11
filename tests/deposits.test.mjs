@@ -13,8 +13,10 @@ import {
   isBuildingComplete,
   isTileWalkable,
   resourceAt,
-  SUB
+  SUB,
+  removePlayerAssets
 } from "../public/js/shared/world.js";
+import { TERRAIN } from "../public/js/shared/constants.js";
 
 function perimeter(world, deposit) {
   const tiles = [];
@@ -43,22 +45,27 @@ function placeUnit(unit, tile) {
   unit.task = null;
 }
 
-test("месторождение 2×2 открывает шахту только после технологии", () => {
+test("шахта ставится на рудную клетку только после технологии", () => {
   const map = createMap(48, 48, 7);
   const world = createDemoWorld(map);
-  const deposit = world.deposits[0];
-  const tiles = perimeter(world, deposit);
+  const ore = world.resourceNodes.find(
+    (item) =>
+      item.tier === "normal" &&
+      (item.type === "gold" || item.type === "iron" || item.type === "stone")
+  );
+  const tiles = perimeter(world, { tx: ore.tx, ty: ore.ty, w: 1, h: 1 });
 
-  assert.ok(deposit);
-  assert.ok(tiles.length >= 3);
-  assert.equal(canPlaceBuilding(world, "mine", deposit.tx, deposit.ty, 0), false);
+  assert.ok(ore);
+  assert.ok(tiles.length > 0);
+  assert.equal(canPlaceBuilding(world, "mine", ore.tx, ore.ty, 0), false);
 
   assert.ok(queueResearch(world, 0, "mining"));
   for (let tick = 0; tick < 420; tick++) tickWorld(world);
   assert.ok(hasTech(world, 0, "mining"));
-  assert.equal(canPlaceBuilding(world, "mine", deposit.tx, deposit.ty, 0), true);
+  assert.equal(canPlaceBuilding(world, "mine", ore.tx, ore.ty, 0), true);
 
-  const mine = placeBuilding(world, 0, "mine", deposit.tx, deposit.ty);
+  const amount = ore.amount;
+  const mine = placeBuilding(world, 0, "mine", ore.tx, ore.ty);
   assert.ok(mine);
 
   const builders = world.units
@@ -73,32 +80,43 @@ test("месторождение 2×2 открывает шахту только
   for (let tick = 0; tick < 1200; tick++) tickWorld(world);
 
   assert.ok(isBuildingComplete(mine));
-  const node = resourceAt(world, deposit.tx, deposit.ty);
+  const node = resourceAt(world, ore.tx, ore.ty);
   assert.ok(node);
   assert.equal(node.source, "mine");
-  assert.equal(node.infinite, true);
-  assert.equal(node.resource, deposit.type);
+  assert.equal(node.resource, ore.type);
+  assert.equal(node.infinite, false);
+  assert.ok(node.amount <= amount);
+  assert.equal(node.speedMultiplier, 1.5);
 });
 
-test("истощённое богатое месторождение остаётся, но замедляет добычу", () => {
+test("шахта после истощения даёт ресурс с обычной скоростью", () => {
   const map = createMap(48, 48, 7);
   const world = createDemoWorld(map);
-  const node = world.resourceNodes.find((item) => item.tier === "rich");
+  const ore = world.resourceNodes.find(
+    (item) =>
+      item.tier === "normal" &&
+      (item.type === "gold" || item.type === "iron" || item.type === "stone")
+  );
   const worker = world.units.find((unit) => unit.team === 0 && unit.type === "villager");
-  const tiles = perimeter(world, { tx: node.tx, ty: node.ty, w: 1, h: 1 });
+  const tiles = perimeter(world, { tx: ore.tx, ty: ore.ty, w: 1, h: 1 });
+
+  world.players[0].techs.mining = true;
+  const mine = placeBuilding(world, 0, "mine", ore.tx, ore.ty);
+  assert.ok(mine);
+  const mineNode = resourceAt(world, ore.tx, ore.ty);
+  mineNode.amount = 1;
 
   placeUnit(worker, tiles[0]);
-  node.amount = 1;
-  assert.ok(issueGather(world, [worker.id], node.id));
+  assert.ok(issueGather(world, [worker.id], mineNode.id));
 
   for (let tick = 0; tick < 500; tick++) tickWorld(world);
 
-  const current = world.resourceNodes.find((item) => item.id === node.id);
-  assert.ok(current, "богатое месторождение не должно исчезать");
-  assert.equal(current.tier, "rich");
+  const current = world.resourceNodes.find((item) => item.id === mineNode.id);
+  assert.ok(current, "клетка под шахтой должна остаться");
+  assert.equal(current.source, "mine");
   assert.equal(current.depleted, true);
   assert.equal(current.infinite, true);
-  assert.ok(current.speedMultiplier < 1);
+  assert.equal(current.speedMultiplier, 1);
 });
 
 test("рыбное место бесконечно и даёт еду", () => {
@@ -129,4 +147,52 @@ test("рыбное место бесконечно и даёт еду", () => {
   assert.ok(current);
   assert.equal(current.infinite, true);
   assert.ok(worker.carry > 0);
+});
+
+test("разрушение шахты до истощения возвращает оставшуюся руду", () => {
+  const map = createMap(48, 48, 7);
+  const world = createDemoWorld(map);
+  const ore = world.resourceNodes.find(
+    (item) =>
+      item.tier === "normal" &&
+      (item.type === "gold" || item.type === "iron" || item.type === "stone")
+  );
+
+  world.players[0].techs.mining = true;
+  const mine = placeBuilding(world, 0, "mine", ore.tx, ore.ty);
+  assert.ok(mine);
+  const mineNode = resourceAt(world, ore.tx, ore.ty);
+  mineNode.amount = 40;
+
+  removePlayerAssets(world, 0);
+
+  const restored = resourceAt(world, ore.tx, ore.ty);
+  assert.ok(restored);
+  assert.equal(restored.type, ore.type);
+  assert.equal(restored.amount, 40);
+  assert.equal(restored.source, "map");
+  assert.equal(restored.tier, "normal");
+});
+
+test("разрушение истощённой шахты убирает клетку руды", () => {
+  const map = createMap(48, 48, 7);
+  const world = createDemoWorld(map);
+  const ore = world.resourceNodes.find(
+    (item) =>
+      item.tier === "normal" &&
+      (item.type === "gold" || item.type === "iron" || item.type === "stone")
+  );
+
+  world.players[0].techs.mining = true;
+  assert.ok(placeBuilding(world, 0, "mine", ore.tx, ore.ty));
+  const mineNode = resourceAt(world, ore.tx, ore.ty);
+  mineNode.amount = 0;
+  mineNode.infinite = true;
+  mineNode.depleted = true;
+
+  removePlayerAssets(world, 0);
+
+  assert.equal(resourceAt(world, ore.tx, ore.ty), null);
+  const tile = world.map.tiles[ore.ty * world.map.width + ore.tx];
+  assert.equal(tile, ore.type === "stone" ? TERRAIN.DIRT : TERRAIN.GRASS);
 });

@@ -15,6 +15,7 @@ import {
   canAfford,
   canCommandUnit,
   queueUnit,
+  cancelQueueUnit,
   getResources,
   getPopulation,
   getPopulationCap,
@@ -71,6 +72,7 @@ const map = createMap(64, 64, 20261208);
 let world = createDemoWorld(map);
 let localSeat = 0;
 let localTeam = 0;
+let hostSlot = 0;
 let isSpectator = false;
 let mode = "menu";
 let gameStarted = false;
@@ -98,7 +100,6 @@ let lastPanelKey = null;
 const buildLine = document.getElementById("buildLine");
 const netDot = document.getElementById("netDot");
 const netText = document.getElementById("netText");
-const languageSelect = document.getElementById("languageSelect");
 const languageSelectMenu = document.getElementById("languageSelectMenu");
 const tileInfo = document.getElementById("tileInfo");
 const debugBox = document.getElementById("debug");
@@ -115,12 +116,20 @@ const roomCodeInput = document.getElementById("roomCodeInput");
 const joinRoomBtn = document.getElementById("joinRoomBtn");
 const joinSpectatorBtn = document.getElementById("joinSpectatorBtn");
 const lobbyPanel = document.getElementById("lobbyPanel");
+const cardsPanel = document.getElementById("cardsPanel");
 const lobbyCode = document.getElementById("lobbyCode");
 const lobbyMapName = document.getElementById("lobbyMapName");
 const lobbyMapSelect = document.getElementById("lobbyMapSelect");
 const lobbyMapPreview = document.getElementById("lobbyMapPreview");
 const lobbyPlayers = document.getElementById("lobbyPlayers");
 const lobbySpectators = document.getElementById("lobbySpectators");
+const menuToggle = document.getElementById("menuToggle");
+const gameMenu = document.getElementById("gameMenu");
+const saveGameBtn = document.getElementById("saveGameBtn");
+const exitGameBtn = document.getElementById("exitGameBtn");
+const languageSelectGame = document.getElementById("languageSelectGame");
+const disconnectPanel = document.getElementById("disconnectPanel");
+const hostDialogs = document.getElementById("hostDialogs");
 const readyBtn = document.getElementById("readyBtn");
 const readyBtnText = document.getElementById("readyBtnText");
 const startGameBtn = document.getElementById("startGameBtn");
@@ -131,12 +140,21 @@ const toast = document.getElementById("toast");
 
 const ONLINE_SESSION_KEY = "bz2OnlineSession";
 const PLAYER_NAME_KEY = "bz2PlayerName";
+const RETURN_CARD_KEY = "bz2ReturnCard";
+const SAVE_TOKENS_KEY = "bz2SaveTokens";
 
 let gameOverShown = false;
 let currentLobby = null;
 let selectedResourceId = null;
 let selectedTile = null;
 let lastUnitClick = null;
+const disconnectStates = new Map();
+let hostTimeouts = [];
+let returnRequests = [];
+let joinRequests = [];
+let savedGames = [];
+let pendingReturn = null;
+let offlineMenuTimer = null;
 
 onlineSession = loadOnlineSession();
 playerNameInput.value = localStorage.getItem(PLAYER_NAME_KEY) || "";
@@ -340,12 +358,7 @@ const input = createInput(canvas, camera, () => view, {
       cancelPlacement();
       return;
     }
-    selected.clear();
-    selectedBuildingId = null;
-    selectedResourceId = null;
-    selectedTile = null;
-    lastUnitClick = null;
-    syncCommandPanel();
+    clearSelection();
   }
 });
 
@@ -490,7 +503,9 @@ function resourceSummary(node) {
     );
   }
   if (node.tier === "fish") parts.push(t("resource.summary.fish"));
-  if (node.source === "mine") parts.push(t("resource.summary.mine"));
+  if (node.source === "mine") {
+    parts.push(node.depleted ? t("resource.summary.mine") : t("resource.summary.mineBoosted"));
+  }
   return parts.join(" · ");
 }
 
@@ -544,6 +559,22 @@ function setRallyAt(tx, ty) {
     };
     syncCommandPanel();
   }
+}
+
+function clearSelection() {
+  selected.clear();
+  selectedBuildingId = null;
+  selectedResourceId = null;
+  selectedTile = null;
+  lastUnitClick = null;
+  placement = null;
+  syncCommandPanel();
+}
+
+function panelBackButton() {
+  return `<button class="panel-back" data-action="deselect" title="${t(
+    "panel.deselect"
+  )}" aria-label="${t("panel.deselect")}">${icon("back")}</button>`;
 }
 
 function commandAt(point) {
@@ -777,6 +808,213 @@ function clearOnlineSession() {
   }
 }
 
+function readReturnCard() {
+  try {
+    return JSON.parse(localStorage.getItem(RETURN_CARD_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function saveReturnCard(card) {
+  try {
+    localStorage.setItem(RETURN_CARD_KEY, JSON.stringify(card));
+  } catch {
+    // ignore
+  }
+  renderCards();
+}
+
+function removeReturnCard() {
+  try {
+    localStorage.removeItem(RETURN_CARD_KEY);
+  } catch {
+    // ignore
+  }
+  renderCards();
+}
+
+function readSaveTokens() {
+  try {
+    return JSON.parse(localStorage.getItem(SAVE_TOKENS_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberSaveToken(roomCode, token) {
+  const tokens = readSaveTokens();
+  tokens[roomCode] = token;
+  try {
+    localStorage.setItem(SAVE_TOKENS_KEY, JSON.stringify(tokens));
+  } catch {
+    // ignore
+  }
+}
+
+let lastDisconnectPanel = "";
+let lastHostDialogs = "";
+
+function renderDisconnectPanel() {
+  const now = Date.now();
+  const rows = [...disconnectStates.values()]
+    .sort((first, second) => first.seat - second.seat)
+    .map((state) => {
+      if (state.awaiting) {
+        return t("disconnect.awaiting", { name: state.name });
+      }
+      const seconds = Math.max(0, Math.ceil((state.deadline - now) / 1000));
+      return t("disconnect.seconds", { name: state.name, seconds });
+    });
+  const html = rows.join("<br>");
+  disconnectPanel.classList.toggle("hidden", rows.length === 0);
+  if (html !== lastDisconnectPanel) {
+    disconnectPanel.innerHTML = html;
+    lastDisconnectPanel = html;
+  }
+}
+
+function renderHostDialogs() {
+  const now = Date.now();
+  const cards = [];
+
+  for (const timeout of hostTimeouts) {
+    cards.push(`<div class="host-dialog">
+      <div class="host-dialog-title">${t("host.timeoutTitle", {
+        name: escapeHtml(timeout.name)
+      })}</div>
+      <div class="host-dialog-note">${t("host.timeoutNote")}</div>
+      <div class="host-dialog-actions">
+        <button data-host-seat="${timeout.seat}" data-host-action="remove">${t("host.remove")}</button>
+        <button data-host-seat="${timeout.seat}" data-host-action="passive">${t("host.passive")}</button>
+        <button data-host-seat="${timeout.seat}" data-host-action="bot">${t("host.bot")}</button>
+      </div>
+    </div>`);
+  }
+
+  for (const request of joinRequests) {
+    const seconds = Math.max(0, Math.ceil((request.expiresAt - now) / 1000));
+    const label =
+      request.wants === "spectator"
+        ? t("panel.spectatorTitle")
+        : t("seat.label", { n: (request.seat ?? 0) + 1 });
+    cards.push(`<div class="host-dialog">
+      <div class="host-dialog-title">${escapeHtml(request.name)}</div>
+      <div class="host-dialog-note">${label} · ${t("host.returnNote", { seconds })}</div>
+      <div class="host-dialog-actions">
+        <button data-join-request="${request.requestId}" data-join-approve="1">${t("host.allow")}</button>
+        <button data-join-request="${request.requestId}" data-join-approve="0">${t("host.deny")}</button>
+      </div>
+    </div>`);
+  }
+
+  for (const request of returnRequests) {
+    const seconds = Math.max(0, Math.ceil((request.expiresAt - now) / 1000));
+    cards.push(`<div class="host-dialog">
+      <div class="host-dialog-title">${t("host.returnTitle", {
+        name: escapeHtml(request.name)
+      })}</div>
+      <div class="host-dialog-note">${t("host.returnNote", { seconds })}</div>
+      <div class="host-dialog-actions">
+        <button data-return-seat="${request.seat}" data-return-approve="1">${t("host.allow")}</button>
+        <button data-return-seat="${request.seat}" data-return-approve="0">${t("host.deny")}</button>
+      </div>
+    </div>`);
+  }
+
+  const html = cards.join("");
+  hostDialogs.classList.toggle("hidden", cards.length === 0);
+  if (html !== lastHostDialogs) {
+    hostDialogs.innerHTML = html;
+    lastHostDialogs = html;
+  }
+}
+
+hostDialogs.addEventListener("click", (event) => {
+  const seatAction = event.target.closest("[data-host-action]");
+  if (seatAction) {
+    sendMessage({
+      type: "hostSeatAction",
+      seat: Number(seatAction.dataset.hostSeat),
+      action: seatAction.dataset.hostAction
+    });
+    hostTimeouts = hostTimeouts.filter(
+      (item) => item.seat !== Number(seatAction.dataset.hostSeat)
+    );
+    renderHostDialogs();
+    return;
+  }
+
+  const returnAction = event.target.closest("[data-return-approve]");
+  if (returnAction) {
+    sendMessage({
+      type: "resolveReturn",
+      seat: Number(returnAction.dataset.returnSeat),
+      approve: returnAction.dataset.returnApprove === "1"
+    });
+    returnRequests = returnRequests.filter(
+      (item) => item.seat !== Number(returnAction.dataset.returnSeat)
+    );
+    renderHostDialogs();
+    return;
+  }
+
+  const joinAction = event.target.closest("[data-join-approve]");
+  if (joinAction) {
+    sendMessage({
+      type: "resolveJoin",
+      requestId: joinAction.dataset.joinRequest,
+      approve: joinAction.dataset.joinApprove === "1"
+    });
+    joinRequests = joinRequests.filter(
+      (item) => item.requestId !== joinAction.dataset.joinRequest
+    );
+    renderHostDialogs();
+  }
+});
+
+function renderCards() {
+  if (!cardsPanel) return;
+  const cards = [];
+  const returnCard = readReturnCard();
+  if (returnCard) {
+    const seconds = Math.max(
+      0,
+      Math.ceil(((returnCard.expiresAt || 0) - Date.now()) / 1000)
+    );
+    cards.push(`<div class="start-card-card">
+      <b>${t("menu.returnCard")} · ${escapeHtml(returnCard.mapName || returnCard.roomCode)}</b>
+      <span>${
+        seconds > 0
+          ? t("menu.returnNote", { seconds })
+          : t("menu.returnExpired")
+      }</span>
+      <button data-return-card="${escapeHtml(returnCard.roomCode)}">${t("menu.returnCard")}</button>
+    </div>`);
+  }
+
+  for (const save of savedGames) {
+    const token = readSaveTokens()[save.roomCode];
+    const canLoad = Boolean(token) && !save.active && !save.loaded;
+    cards.push(`<div class="start-card-card ${canLoad ? "" : "is-disabled"}">
+      <b>${t("menu.saveCard")} · ${escapeHtml(save.mapName || save.mapId)} · ${escapeHtml(
+        save.roomCode
+      )}</b>
+      <span>${escapeHtml(save.hostName || "")} · ${new Date(
+        save.savedAt
+      ).toLocaleString()} · ${t("menu.seats", { n: save.seats })}</span>
+      <button data-load-save="${escapeHtml(save.roomCode)}" ${
+        canLoad ? "" : "disabled"
+      }>${canLoad ? t("menu.loadSave") : t("menu.saveWaitingHost")}</button>
+    </div>`);
+  }
+
+  cardsPanel.innerHTML = cards.join("");
+  cardsPanel.classList.toggle("hidden", cards.length === 0);
+}
+
+
+
 function escapeHtml(value) {
   return String(value)
     .replaceAll("&", "&amp;")
@@ -796,7 +1034,6 @@ function resetMap(seed = 20261208, width = 64, height = 64, spawns = null) {
   map.seed = fresh.seed;
   map.spawns = fresh.spawns;
   map.maxPlayers = fresh.maxPlayers;
-  map.richDeposits = fresh.richDeposits;
   map.fishSites = fresh.fishSites;
   map.ponds = fresh.ponds;
 }
@@ -840,8 +1077,8 @@ function refreshLanguageUI() {
   applyStaticTranslations();
   applyIcons();
   applyDocumentLanguage();
-  languageSelect.value = getLanguage();
   languageSelectMenu.value = getLanguage();
+  languageSelectGame.value = getLanguage();
   updateBuildLine();
   lastResourceBar = "";
   lastTileInfo = "";
@@ -852,6 +1089,7 @@ function refreshLanguageUI() {
       : "pending";
   updateNetText(netStatus);
   if (currentLobby) renderLobby(currentLobby);
+  renderCards();
   if (gameOverShown) {
     gameOverShown = false;
     updateGameOver();
@@ -875,7 +1113,11 @@ function showModes() {
   startMenu.classList.remove("hidden");
   onlinePanel.classList.remove("hidden");
   lobbyPanel.classList.add("hidden");
+  gameMenu.classList.add("hidden");
+  disconnectPanel.classList.add("hidden");
+  hostDialogs.classList.add("hidden");
   setMenuStatus("");
+  renderCards();
 }
 
 function showLobbyPanel() {
@@ -927,6 +1169,10 @@ function startLocalMode() {
 }
 
 function enterOnlineMatch(message) {
+  if (offlineMenuTimer) {
+    clearTimeout(offlineMenuTimer);
+    offlineMenuTimer = null;
+  }
   if (message.map?.seed) {
     resetMap(message.map.seed, message.map.width, message.map.height, message.map.spawns);
   }
@@ -934,6 +1180,7 @@ function enterOnlineMatch(message) {
   isSpectator = Boolean(message.spectator);
   localSeat = Number.isInteger(message.seat) ? message.seat : -1;
   localTeam = Number.isInteger(message.team) ? message.team : -1;
+  hostSlot = Number.isInteger(message.hostSlot) ? message.hostSlot : 0;
   onlineMapName = message.map?.name || t("net.onlineShort");
   onlineMapId = message.map?.id || null;
 
@@ -948,6 +1195,8 @@ function enterOnlineMatch(message) {
   mode = "online";
   gameStarted = true;
   currentLobby = null;
+  removeReturnCard();
+  gameMenu.classList.add("hidden");
   selected.clear();
   selectedBuildingId = null;
   selectedResourceId = null;
@@ -970,9 +1219,14 @@ function enterOnlineMatch(message) {
 }
 
 function handleRoomJoined(message) {
+  if (offlineMenuTimer) {
+    clearTimeout(offlineMenuTimer);
+    offlineMenuTimer = null;
+  }
   localSeat = Number.isInteger(message.seat) ? message.seat : null;
   localTeam = Number.isInteger(message.team) ? message.team : null;
   isSpectator = message.spectatorId != null;
+  removeReturnCard();
   saveOnlineSession({
     roomCode: message.roomCode,
     seatToken: message.seatToken
@@ -1071,14 +1325,15 @@ function renderLobby(state) {
   lobbyCode.textContent = String(state.roomCode || "").toUpperCase();
 
   const seats = state.seats || [];
-  const isHost = localSeat === 0;
+  hostSlot = Number.isInteger(state.hostSlot) ? state.hostSlot : 0;
+  const isHost = localSeat === hostSlot;
   const me = seats.find((seat) => seat.slot === localSeat);
   const active = seats.filter((seat) => seat.kind === "human" || seat.kind === "bot");
   const humans = seats.filter((seat) => seat.kind === "human");
   const teams = new Set(active.map((seat) => seat.team));
   const hasOpen = seats.some((seat) => seat.kind === "open");
   const freeSlots = seats
-    .filter((seat) => seat.slot !== 0 && seat.kind !== "human")
+    .filter((seat) => seat.slot !== hostSlot && seat.kind !== "human")
     .map((seat) => seat.slot);
 
   lobbyMapName.textContent = mapName(state.mapId);
@@ -1117,7 +1372,7 @@ function renderLobby(state) {
       }
 
       let kindControl = "";
-      if (isHost && seat.slot > 0 && !human) {
+      if (isHost && seat.slot !== hostSlot && !human) {
         kindControl = `
           <select data-seat-kind="${seat.slot}" title="${t("seat.kindTitle")}">
             <option value="open" ${seat.kind === "open" ? "selected" : ""}>${t("seat.kind.open")}</option>
@@ -1127,7 +1382,7 @@ function renderLobby(state) {
       }
 
       let moveControl = "";
-      if (isHost && human && seat.slot > 0 && freeSlots.length > 0) {
+      if (isHost && human && seat.slot !== hostSlot && freeSlots.length > 0) {
         moveControl = `
           <select data-move-seat="${seat.slot}" title="${t("seat.moveTitle")}">
             <option value="">${t("seat.move")}</option>
@@ -1146,10 +1401,16 @@ function renderLobby(state) {
 
       let colorControl = "";
       if (occupied) {
-        if (isHost || seat.slot === localSeat) {
+        const canEditColor =
+          isHost || (seat.slot === localSeat && !seat.colorLocked);
+        if (canEditColor) {
           colorControl = `<select data-seat-color="${seat.slot}" title="${t("seat.colorTitle")}">${colorOptions(seat.color)}</select>`;
         } else {
-          colorControl = `<span class="color-swatch" style="background:${playerColorValue(seat.color)}"></span>`;
+          colorControl = `<span class="color-swatch" style="background:${playerColorValue(seat.color)}" title="${
+            seat.colorLocked ? t("seat.colorLocked") : t("seat.colorTitle")
+          }"></span>${
+            seat.colorLocked ? `<span class="seat-lock" title="${t("seat.colorLocked")}">${icon("lock", 10)}</span>` : ""
+          }`;
         }
       }
 
@@ -1181,7 +1442,7 @@ function renderLobby(state) {
       }
 
       const title = `${t("seat.label", { n: seat.slot + 1 })}${
-        seat.slot === 0 ? ` · ${t("seat.host")}` : ""
+        seat.slot === hostSlot ? ` · ${t("seat.host")}` : ""
       }${seat.slot === localSeat ? ` · ${t("seat.you")}` : ""}`;
 
       const seatIcon =
@@ -1249,6 +1510,10 @@ function renderLobby(state) {
 }
 
 function leaveOnline() {
+  if (offlineMenuTimer) {
+    clearTimeout(offlineMenuTimer);
+    offlineMenuTimer = null;
+  }
   if (onlineSession) sendMessage({ type: "leaveRoom" });
   clearOnlineSession();
   onlineMatch = null;
@@ -1262,6 +1527,10 @@ function leaveOnline() {
 }
 
 function handleRoomClosed(message) {
+  if (offlineMenuTimer) {
+    clearTimeout(offlineMenuTimer);
+    offlineMenuTimer = null;
+  }
   clearOnlineSession();
   onlineMatch = null;
   currentLobby = null;
@@ -1272,6 +1541,13 @@ function handleRoomClosed(message) {
   mode = "menu";
   gameOverShown = false;
   gameOverOverlay.classList.add("hidden");
+  disconnectStates.clear();
+  hostTimeouts = [];
+  returnRequests = [];
+  renderDisconnectPanel();
+  renderHostDialogs();
+  const card = readReturnCard();
+  if (card && card.roomCode === message.roomCode) removeReturnCard();
   showModes();
   setMenuStatus(serverText(message) || t("toast.roomClosed"));
 }
@@ -1386,34 +1662,125 @@ lobbyPlayers.addEventListener("change", (event) => {
   }
 });
 
+cardsPanel.addEventListener("click", (event) => {
+  const returnButton = event.target.closest("[data-return-card]");
+  if (returnButton) {
+    const card = readReturnCard();
+    if (!card) return;
+    onlineSession = {
+      roomCode: card.roomCode,
+      seatToken: card.seatToken
+    };
+    sendMessage({ type: "rejoinRoom", ...onlineSession });
+    setMenuStatus(t("host.returnPending"));
+    return;
+  }
+
+  const loadButton = event.target.closest("[data-load-save]");
+  if (!loadButton || loadButton.disabled) return;
+  const roomCode = loadButton.dataset.loadSave;
+  const token = readSaveTokens()[roomCode];
+  if (!token) return;
+  sendMessage({ type: "loadSave", roomCode, seatToken: token });
+  setMenuStatus(t("menu.loadSave"));
+});
+
+menuToggle.addEventListener("click", () => {
+  gameMenu.classList.toggle("hidden");
+  const canSave =
+    mode === "online" &&
+    gameStarted &&
+    !isSpectator &&
+    localSeat === hostSlot;
+  saveGameBtn.disabled = !canSave;
+  saveGameBtn.title = canSave ? t("menu.save") : t("menu.saveHostOnly");
+});
+
+saveGameBtn.addEventListener("click", () => {
+  if (saveGameBtn.disabled) return;
+  sendMessage({ type: "saveGame" });
+  gameMenu.classList.add("hidden");
+});
+
+exitGameBtn.addEventListener("click", () => {
+  const text =
+    localSeat === hostSlot ? t("menu.hostExitConfirm") : t("menu.exitConfirm");
+  if (!window.confirm(text)) return;
+  softExitToMenu();
+  gameMenu.classList.add("hidden");
+});
+
+function softExitToMenu() {
+  if (mode === "online" && onlineSession && !isSpectator) {
+    saveReturnCard({
+      roomCode: onlineSession.roomCode,
+      seatToken: onlineSession.seatToken,
+      seat: localSeat,
+      team: localTeam,
+      mapName: onlineMapId ? mapName(onlineMapId) : onlineMapName,
+      name: playerNameInput.value.trim() || t("player.default"),
+      expiresAt: Date.now() + 10_000,
+      graceMs: 10_000
+    });
+    sendMessage({ type: "leaveRoom" });
+    clearOnlineSession();
+  }
+  onlineMatch = null;
+  currentLobby = null;
+  gameStarted = false;
+  mode = "menu";
+  showModes();
+  renderCards();
+}
+
 leaveLobbyBtn.addEventListener("click", leaveOnline);
+
+
 
 const languageOptions = LANGUAGES.map(
   (language) => `<option value="${language.id}">${language.name}</option>`
 ).join("");
-const languageShortOptions = LANGUAGES.map(
-  (language) => `<option value="${language.id}">${language.short}</option>`
-).join("");
-languageSelect.innerHTML = languageShortOptions;
 languageSelectMenu.innerHTML = languageOptions;
-languageSelect.value = getLanguage();
+languageSelectGame.innerHTML = languageOptions;
 languageSelectMenu.value = getLanguage();
-languageSelect.title = t("language.label");
+languageSelectGame.value = getLanguage();
 languageSelectMenu.title = t("language.label");
-languageSelect.addEventListener("change", () => {
-  setLanguage(languageSelect.value);
-});
+languageSelectGame.title = t("language.label");
 languageSelectMenu.addEventListener("change", () => {
   setLanguage(languageSelectMenu.value);
 });
+languageSelectGame.addEventListener("change", () => {
+  setLanguage(languageSelectGame.value);
+});
 onLanguageChange(() => {
-  languageSelect.title = t("language.label");
   languageSelectMenu.title = t("language.label");
   refreshLanguageUI();
 });
 refreshLanguageUI();
 
+setInterval(() => {
+  if (!startMenu.classList.contains("hidden")) {
+    sendMessage({ type: "listSaves" });
+  }
+}, 3000);
+
 showModes();
+
+// При закрытии вкладки оставляем карточку возврата: сервер ждёт переподключения.
+window.addEventListener("beforeunload", () => {
+  if (mode === "online" && onlineSession && gameStarted && !isSpectator) {
+    saveReturnCard({
+      roomCode: onlineSession.roomCode,
+      seatToken: onlineSession.seatToken,
+      seat: localSeat,
+      team: localTeam,
+      mapName: onlineMapId ? mapName(onlineMapId) : onlineMapName,
+      name: playerNameInput.value.trim() || t("player.default"),
+      expiresAt: Date.now() + 60_000,
+      graceMs: 60_000
+    });
+  }
+});
 
 function formatCost(cost) {
   return Object.entries(cost || {})
@@ -1447,7 +1814,7 @@ function panelKey() {
     units: [...selected].sort((first, second) => first - second),
     building: selectedBuildingId,
     complete: building ? isBuildingComplete(building) : null,
-    queue: building ? building.queue.length : 0,
+    queue: building ? building.queue.map((item) => item.type).join(",") : "",
     rally: building?.rally ? `${building.rally.x}:${building.rally.y}` : null,
     placement: placement?.kind || null,
     resource: selectedResourceId,
@@ -1464,6 +1831,7 @@ function renderCommandPanel() {
 
   if (isSpectator) {
     html = `
+      ${panelBackButton()}
       <div class="panel-title">${t("panel.spectatorTitle")}</div>
       <div class="panel-note">${t("panel.spectatorNote")}</div>
     `;
@@ -1507,7 +1875,9 @@ function renderCommandPanel() {
     } else if (node.tier === "fish") {
       html += `<div class="panel-note">${t("panel.fish")}</div>`;
     } else if (node.source === "mine") {
-      html += `<div class="panel-note">${t("panel.mine")}</div>`;
+      html += `<div class="panel-note">${
+        node.depleted ? t("panel.mineDepleted") : t("panel.mineBoosted")
+      }</div>`;
     } else if (node.tier === "farm") {
       html += `<div class="panel-note">${t("panel.farm")}</div>`;
     } else if (node.type === "food") {
@@ -1645,14 +2015,39 @@ function renderCommandPanel() {
     }
 
     if (own && building.queue.length > 0) {
+      const groups = new Map();
+      for (const item of building.queue) {
+        if (!groups.has(item.type)) {
+          groups.set(item.type, { type: item.type, count: 0 });
+        }
+        groups.get(item.type).count += 1;
+      }
+      const currentType = building.queue[0]?.type;
       html += `<div class="queue">`;
-      building.queue.forEach((item, index) => {
-        html += `<span class="queue-item" data-queue="${index}">${unitName(
-          item.type
-        )} — ${t("queue.seconds", {
-          seconds: Math.ceil((item.remaining * TICK_MS) / 1000)
-        })}</span>`;
-      });
+      for (const group of groups.values()) {
+        const unitDef = UNIT_DEFS[group.type];
+        const current = currentType === group.type ? building.queue[0] : null;
+        const progress = current
+          ? Math.max(0, Math.min(1, 1 - current.remaining / unitDef.trainTime))
+          : 0;
+        html += `<button class="queue-item queue-group" data-cancel-unit="${group.type}" title="${t(
+          "queue.cancel"
+        )}">
+          ${icon(group.type === "archer" ? "bow" : group.type === "villager" ? "villager" : "sword")}
+          <span class="queue-name" data-queue-name="${group.type}">${unitName(group.type)}</span>
+          <span class="queue-state" data-queue-state="${group.type}">${
+            current
+              ? t("queue.seconds", {
+                  seconds: Math.ceil((current.remaining * TICK_MS) / 1000)
+                })
+              : t("queue.waiting")
+          }</span>
+          <span class="queue-bar"><i data-queue-progress="${group.type}" style="width:${
+            Math.round(progress * 100)
+          }%"></i></span>
+          <span class="queue-count" data-queue-count="${group.type}">×${group.count}</span>
+        </button>`;
+      }
       html += `</div>`;
     }
   } else if (units.length > 0) {
@@ -1714,6 +2109,7 @@ function renderCommandPanel() {
     return;
   }
 
+  html = `${panelBackButton()}${html}`;
   commandPanel.innerHTML = html;
   commandPanel.classList.remove("hidden");
   lastPanelKey = panelKey();
@@ -1767,8 +2163,13 @@ function refreshCommandPanel() {
     const population = getPopulation(world, localSeat);
     const queued = getQueuedPopulation(world, localSeat);
     const cap = getPopulationCap(world, localSeat);
+    const queuedOfType = building
+      ? building.queue.filter((item) => item.type === element.dataset.unit).length
+      : 0;
     element.disabled =
-      !canAfford(world, localSeat, unitDef.cost) || population + queued >= cap;
+      !canAfford(world, localSeat, unitDef.cost) ||
+      population + queued >= cap ||
+      queuedOfType >= 9;
   }
 
   const player = getLocalPlayer();
@@ -1792,12 +2193,34 @@ function refreshCommandPanel() {
   }
 
   if (building?.queue?.length) {
-    for (const element of commandPanel.querySelectorAll("[data-queue]")) {
-      const item = building.queue[Number(element.dataset.queue)];
-      if (!item) continue;
-      element.textContent = `${unitName(item.type)} — ${t("queue.seconds", {
-        seconds: Math.ceil((item.remaining * TICK_MS) / 1000)
-      })}`;
+    const currentType = building.queue[0]?.type;
+    for (const element of commandPanel.querySelectorAll("[data-queue-count]")) {
+      const type = element.dataset.queueCount;
+      const items = building.queue.filter((item) => item.type === type);
+      element.textContent = `×${items.length}`;
+      if (items.length === 0) continue;
+
+      const stateElement = commandPanel.querySelector(`[data-queue-state="${type}"]`);
+      if (stateElement) {
+        stateElement.textContent =
+          currentType === type
+            ? t("queue.seconds", {
+                seconds: Math.ceil((items[0].remaining * TICK_MS) / 1000)
+              })
+            : t("queue.waiting");
+      }
+
+      const progressElement = commandPanel.querySelector(
+        `[data-queue-progress="${type}"]`
+      );
+      if (progressElement) {
+        const unitDef = UNIT_DEFS[type];
+        const progress =
+          currentType === type
+            ? Math.max(0, Math.min(1, 1 - items[0].remaining / unitDef.trainTime))
+            : 0;
+        progressElement.style.width = `${Math.round(progress * 100)}%`;
+      }
     }
   }
 }
@@ -1809,10 +2232,30 @@ function syncCommandPanel() {
 
 commandPanel.addEventListener("click", (event) => {
   if (isSpectator) return;
-  const target = event.target.closest("button[data-action]");
+  const target = event.target.closest("button[data-action], button[data-cancel-unit]");
   if (!target || target.disabled) return;
 
+  if (target.dataset.cancelUnit) {
+    if (!selectedBuildingId) return;
+    const unitType = target.dataset.cancelUnit;
+    if (mode === "online") {
+      sendOnlineCommand({
+        action: "cancelTrain",
+        buildingId: selectedBuildingId,
+        unitType
+      });
+    } else if (cancelQueueUnit(world, selectedBuildingId, unitType)) {
+      syncCommandPanel();
+    }
+    return;
+  }
+
   const action = target.dataset.action;
+
+  if (action === "deselect") {
+    clearSelection();
+    return;
+  }
 
   if (action === "cancel") {
     cancelPlacement();
@@ -1939,6 +2382,8 @@ function updateHud(dt) {
   }
 
   updateResourceBar();
+  renderDisconnectPanel();
+  renderHostDialogs();
 
   const hover = input.hover;
   const tileValue = hover ? map.tiles[hover.y * map.width + hover.x] : null;
@@ -2137,12 +2582,38 @@ connectNetwork({
     netDot.className = `dot ${status}`;
     updateNetText(status);
 
-    if (status === "online" && onlineSession) {
-      sendMessage({
-        type: "rejoinRoom",
+    if (status === "online") {
+      if (offlineMenuTimer) {
+        clearTimeout(offlineMenuTimer);
+        offlineMenuTimer = null;
+      }
+      if (onlineSession) {
+        sendMessage({
+          type: "rejoinRoom",
+          roomCode: onlineSession.roomCode,
+          seatToken: onlineSession.seatToken
+        });
+      }
+    } else if (status === "offline" && onlineSession && gameStarted && !isSpectator) {
+      saveReturnCard({
         roomCode: onlineSession.roomCode,
-        seatToken: onlineSession.seatToken
+        seatToken: onlineSession.seatToken,
+        seat: localSeat,
+        team: localTeam,
+        mapName: onlineMapId ? mapName(onlineMapId) : onlineMapName,
+        name: playerNameInput.value.trim() || t("player.default"),
+        expiresAt: Date.now() + 60_000,
+        graceMs: 60_000
       });
+      if (offlineMenuTimer) clearTimeout(offlineMenuTimer);
+      offlineMenuTimer = setTimeout(() => {
+        offlineMenuTimer = null;
+        if (netDot.classList.contains("online")) return;
+        if (!onlineSession || !gameStarted || isSpectator) return;
+        mode = "menu";
+        showModes();
+        setMenuStatus(t("net.offline"));
+      }, 1500);
     }
   },
 
@@ -2152,6 +2623,7 @@ connectNetwork({
         if (message.build) {
           serverBuild = `${message.build}`;
           updateNetText("online");
+          sendMessage({ type: "listSaves" });
         }
         break;
 
@@ -2169,12 +2641,215 @@ connectNetwork({
         break;
 
       case "snapshot":
+        if (Number.isInteger(message.hostSlot)) hostSlot = message.hostSlot;
         if (onlineMatch) onlineMatch.applySnapshot(message);
         break;
 
       case "notice":
         showToast(serverText(message));
         break;
+
+      case "saveOk":
+        rememberSaveToken(message.roomCode, message.token);
+        showToast(t("menu.saved"));
+        sendMessage({ type: "listSaves" });
+        break;
+
+      case "saveAvailable":
+        sendMessage({ type: "listSaves" });
+        break;
+
+      case "savesList":
+        savedGames = message.saves || [];
+        renderCards();
+        break;
+
+      case "saveLoaded":
+        localSeat = Number.isInteger(message.seat) ? message.seat : 0;
+        localTeam = Number.isInteger(message.team) ? message.team : null;
+        hostSlot = Number.isInteger(message.hostSlot) ? message.hostSlot : localSeat;
+        isSpectator = false;
+        removeReturnCard();
+        saveOnlineSession({ roomCode: message.roomCode, seatToken: message.seatToken });
+        lobbyCode.textContent = String(message.roomCode || "").toUpperCase();
+        showLobbyPanel();
+        lobbyStatus.textContent = t("lobby.connected");
+        break;
+
+      case "disconnectState":
+        disconnectStates.set(message.seat, {
+          seat: message.seat,
+          name: message.name,
+          deadline: message.deadline,
+          graceMs: message.graceMs,
+          awaiting: false
+        });
+        renderDisconnectPanel();
+        break;
+
+      case "disconnectCleared":
+        disconnectStates.delete(message.seat);
+        renderDisconnectPanel();
+        break;
+
+      case "playerGraceExpired": {
+        const state = disconnectStates.get(message.seat);
+        if (state) {
+          state.awaiting = true;
+          disconnectStates.set(message.seat, state);
+        }
+        renderDisconnectPanel();
+        break;
+      }
+
+      case "playerTimeout":
+        if (localSeat === hostSlot && mode === "online") {
+          hostTimeouts.push({ seat: message.seat, name: message.name });
+          renderHostDialogs();
+        }
+        break;
+
+      case "returnRequest":
+        if (localSeat === hostSlot && mode === "online") {
+          returnRequests = returnRequests.filter(
+            (item) => item.seat !== message.seat
+          );
+          returnRequests.push({
+            seat: message.seat,
+            name: message.name,
+            expiresAt: message.expiresAt
+          });
+          renderHostDialogs();
+        }
+        break;
+
+      case "returnRequestClosed":
+        returnRequests = returnRequests.filter((item) => item.seat !== message.seat);
+        renderHostDialogs();
+        break;
+
+      case "returnPending":
+        pendingReturn = message;
+        setMenuStatus(t("host.returnPending"));
+        break;
+
+      case "joinPending":
+        setMenuStatus(t("host.returnPending"));
+        break;
+
+      case "joinDenied": {
+        const text = message.blocked
+          ? t("host.returnBlocked")
+          : t("host.returnDenied", { remaining: message.remaining });
+        showToast(text);
+        setMenuStatus(text);
+        if (message.blocked) removeReturnCard();
+        break;
+      }
+
+      case "joinRequest":
+        if (localSeat === hostSlot && mode === "online") {
+          joinRequests = joinRequests.filter(
+            (item) => item.requestId !== message.requestId
+          );
+          joinRequests.push(message);
+          renderHostDialogs();
+        }
+        break;
+
+      case "joinRequestClosed":
+        joinRequests = joinRequests.filter(
+          (item) => item.requestId !== message.requestId
+        );
+        renderHostDialogs();
+        break;
+
+      case "playerJoined":
+        showToast(t("host.joined", { name: message.name }));
+        break;
+
+      case "returnApproved":
+        removeReturnCard();
+        clearOnlineSession();
+        saveOnlineSession({
+          roomCode: message.roomCode,
+          seatToken: message.seatToken
+        });
+        pendingReturn = null;
+        disconnectStates.clear();
+        renderDisconnectPanel();
+        enterOnlineMatch(message);
+        break;
+
+      case "returnDenied": {
+        const key = message.blocked ? "host.returnBlocked" : "host.returnDenied";
+        const text = t(key, { remaining: message.remaining });
+        showToast(text);
+        setMenuStatus(text);
+        pendingReturn = null;
+        clearOnlineSession();
+        if (message.blocked) removeReturnCard();
+        break;
+      }
+
+      case "hostLost": {
+        const previousHost = hostSlot;
+        hostSlot = message.hostSlot ?? hostSlot;
+        disconnectStates.delete(previousHost);
+        disconnectStates.delete(hostSlot);
+        renderDisconnectPanel();
+
+        if (onlineSession) {
+          onlineSession = { ...onlineSession, roomCode: message.roomCode };
+          try {
+            sessionStorage.setItem(ONLINE_SESSION_KEY, JSON.stringify(onlineSession));
+          } catch {
+            // ignore
+          }
+        }
+
+        const returnCard = readReturnCard();
+        if (returnCard && returnCard.roomCode === message.oldCode) {
+          if (!onlineSession) {
+            saveOnlineSession({
+              roomCode: message.roomCode,
+              seatToken: returnCard.seatToken
+            });
+          }
+          saveReturnCard({ ...returnCard, roomCode: message.roomCode });
+        }
+        showToast(t("host.lost"));
+        updateBuildLine();
+        break;
+      }
+
+      case "seatUpdated":
+        hostTimeouts = hostTimeouts.filter((item) => item.seat !== message.seat);
+        renderHostDialogs();
+        break;
+
+      case "playerRemoved":
+        disconnectStates.delete(message.seat);
+        renderDisconnectPanel();
+        showToast(t("host.removed"));
+        break;
+
+      case "leftRoom": {
+        const current = readReturnCard();
+        if (!current || current.roomCode !== message.roomCode) {
+          saveReturnCard({
+            roomCode: message.roomCode,
+            seatToken: message.seatToken,
+            seat: message.seat,
+            team: message.team,
+            mapName: message.map?.name || message.roomCode,
+            name: playerNameInput.value.trim() || t("player.default"),
+            expiresAt: Date.now() + (message.graceMs || 10_000),
+            graceMs: message.graceMs || 10_000
+          });
+        }
+        break;
+      }
 
       case "opponentDisconnected":
         if (!lobbyPanel.classList.contains("hidden")) {
@@ -2190,14 +2865,22 @@ connectNetwork({
       case "error": {
         const text = serverText(message) || t("toast.error");
         const fatal =
-          ["roomNotFound", "rejoinFailed", "noSeats", "roomClosed", "matchRunning"].includes(
-            message.code
-          ) || /комнат|rejoin|места/i.test(message.message || "");
+          [
+            "roomNotFound",
+            "rejoinFailed",
+            "noSeats",
+            "roomClosed",
+            "matchRunning",
+            "removed",
+            "seatTaken",
+            "blocked"
+          ].includes(message.code) || /комнат|rejoin|места/i.test(message.message || "");
         if (onlineSession && fatal) {
           clearOnlineSession();
           onlineMatch = null;
           currentLobby = null;
           gameStarted = false;
+          removeReturnCard();
         }
         setMenuStatus(text);
         if (gameStarted) showToast(text);
@@ -2228,6 +2911,12 @@ window.__bz2 = {
   },
   get localSeat() {
     return localSeat;
+  },
+  get hostSlot() {
+    return hostSlot;
+  },
+  get onlineSession() {
+    return onlineSession;
   },
   get isSpectator() {
     return isSpectator;

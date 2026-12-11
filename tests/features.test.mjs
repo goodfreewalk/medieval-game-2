@@ -178,30 +178,6 @@ test("ягодник исчезает после истощения", () => {
   assert.equal(resourceAt(world, node.tx, node.ty), null, "ягодник должен исчезнуть");
 });
 
-test("шахта ускоряет добычу на истощённом месторождении", () => {
-  const map = createMap(48, 48, 7);
-  const world = createDemoWorld(map);
-  const rich = world.resourceNodes.find((item) => item.tier === "rich");
-  assert.ok(rich);
-
-  const before = rich.speedMultiplier;
-  rich.depleted = true;
-  rich.infinite = true;
-  rich.amount = 0;
-  rich.speedMultiplier = 0.25;
-
-  const worker = world.units.find((unit) => unit.team === 0 && unit.type === "villager");
-  const spot = adjacentWalkable(world, rich.tx, rich.ty);
-  assert.ok(spot);
-  placeUnit(worker, spot);
-  assert.ok(issueGather(world, [worker.id], rich.id));
-
-  const startTile = unitTile(worker);
-  for (let tick = 0; tick < 600; tick++) tickWorld(world);
-  assert.ok(worker.carry > 0, `добыча должна идти рядом с клеткой ${startTile.x}:${startTile.y}`);
-  assert.ok(before > rich.speedMultiplier);
-});
-
 test("повреждённое здание ремонтируется крестьянином", () => {
   const map = createMap(48, 48, 7);
   const world = createDemoWorld(map);

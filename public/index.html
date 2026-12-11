@@ -21,7 +21,6 @@
     <div class="status">
       <span id="netDot" class="dot"></span>
       <span id="netText">подключение…</span>
-      <select id="languageSelect" class="lang-select" aria-label="Language"></select>
     </div>
   </header>
 
@@ -48,6 +47,21 @@
   <div id="tileInfo" class="hud hud-tile"></div>
   <div id="debug" class="hud hud-debug hidden"></div>
 
+  <button id="menuToggle" class="hud hud-menu-toggle" aria-label="Меню">
+    <span data-icon="menu" data-icon-size="22"></span>
+  </button>
+  <div id="gameMenu" class="hud game-menu hidden">
+    <button id="saveGameBtn"><span data-icon="save"></span><span data-i18n="menu.save">Сохранить игру</span></button>
+    <label class="game-menu-lang">
+      <span data-i18n="language.label">Язык</span>
+      <select id="languageSelectGame" class="lang-select-menu"></select>
+    </label>
+    <button id="exitGameBtn" class="game-menu-danger"><span data-icon="leave"></span><span data-i18n="menu.exit">Выйти из игры</span></button>
+  </div>
+
+  <div id="disconnectPanel" class="hud disconnect-panel hidden"></div>
+  <div id="hostDialogs" class="hud host-dialogs hidden"></div>
+
   <div id="startMenu" class="start-menu">
     <div class="start-card">
       <p class="start-eyebrow" data-i18n="app.english">Royal Power</p>
@@ -57,6 +71,8 @@
         <span data-i18n="language.label">Язык</span>
         <select id="languageSelectMenu" class="lang-select-menu" aria-label="Language"></select>
       </div>
+
+      <div id="cardsPanel" class="cards-panel"></div>
 
       <div id="onlinePanel" class="start-section">
         <input id="playerName" maxlength="24" data-i18n-placeholder="name.placeholder" placeholder="Ваше имя">

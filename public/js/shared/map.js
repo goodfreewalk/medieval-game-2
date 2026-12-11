@@ -130,60 +130,10 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337, options = 
   }
   blob(Math.floor(width / 2), Math.floor(height / 2), 2, TERRAIN.BERRY, 70);
 
-  // Ценные месторождения 2×2: их немного, но на них можно ставить шахту.
-  const richDeposits = [];
-
-  function canPlaceRich(tx, ty) {
-    for (let y = ty; y < ty + 2; y++) {
-      for (let x = tx; x < tx + 2; x++) {
-        if (x < 1 || y < 1 || x >= width - 1 || y >= height - 1) return false;
-        const tile = tiles[indexOf(width, x, y)];
-        if (tile !== TERRAIN.GRASS && tile !== TERRAIN.GRASS_DARK && tile !== TERRAIN.DIRT) {
-          return false;
-        }
-      }
-    }
-
-    return spawns.every((spawn) => Math.hypot(tx + 1 - spawn.x, ty + 1 - spawn.y) > 12);
-  }
-
-  function placeRichDeposit(type, count) {
-    const terrain =
-      type === "gold" ? TERRAIN.GOLD : type === "iron" ? TERRAIN.IRON : TERRAIN.ROCK;
-
-    let placed = 0;
-    let guard = 0;
-    while (placed < count && guard < 3000) {
-      guard++;
-      const tx = 2 + randomInt(rng, width - 4);
-      const ty = 2 + randomInt(rng, height - 4);
-      if (!canPlaceRich(tx, ty)) continue;
-
-      for (let y = ty; y < ty + 2; y++) {
-        for (let x = tx; x < tx + 2; x++) {
-          tiles[indexOf(width, x, y)] = terrain;
-        }
-      }
-
-      richDeposits.push({
-        id: richDeposits.length + 1,
-        type,
-        tx,
-        ty,
-        w: 2,
-        h: 2
-      });
-      placed++;
-    }
-  }
-
-  const richScale = maxPlayers <= 2 ? 1 : maxPlayers <= 4 ? 1.5 : 2;
-  placeRichDeposit("gold", Math.round(2 * richScale));
-  placeRichDeposit("iron", Math.round(2 * richScale));
-  placeRichDeposit("stone", Math.max(1, Math.round(richScale)));
-
-  placeResource(TERRAIN.GOLD, 2 + maxPlayers);
-  placeResource(TERRAIN.IRON, 3 + maxPlayers);
+  // Рудные клетки — только обычные 1×1. Богатых месторождений 2×2 больше нет.
+  placeResource(TERRAIN.GOLD, 4 + maxPlayers);
+  placeResource(TERRAIN.IRON, 5 + maxPlayers);
+  placeResource(TERRAIN.ROCK, 2 + maxPlayers);
 
   // Рыбные места: вода у берега. Ловят с соседней суши.
   const fishSites = [];
@@ -231,7 +181,6 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337, options = 
     spawns,
     maxPlayers,
     ponds,
-    richDeposits,
     fishSites
   };
 }

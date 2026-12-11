@@ -8,6 +8,8 @@ const SERVER_URL = `${protocol}//${location.host}${basePath}`;
 let socket = null;
 let reconnectAttempts = 0;
 let reconnectTimer = null;
+let heartbeatTimer = null;
+let awaitingPong = false;
 let stopped = false;
 let handlers = {
   onStatus: () => {},
@@ -22,11 +24,32 @@ function connect() {
 
   socket.onopen = () => {
     reconnectAttempts = 0;
+    awaitingPong = false;
     handlers.onStatus("online", "сервер онлайн");
     socket.send(JSON.stringify({ type: "clientHello", build: BUILD }));
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(() => {
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      if (awaitingPong) {
+        // Сервер не ответил за интервал — считаем связь потерянной.
+        try {
+          socket.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      awaitingPong = true;
+      try {
+        socket.send(JSON.stringify({ type: "ping", time: Date.now() }));
+      } catch {
+        // ignore, onclose переподключит
+      }
+    }, 3000);
   };
 
   socket.onmessage = (event) => {
+    awaitingPong = false;
     let message;
     try {
       message = JSON.parse(event.data);
@@ -37,6 +60,11 @@ function connect() {
   };
 
   socket.onclose = () => {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    awaitingPong = false;
     if (stopped) return;
     reconnectAttempts += 1;
     handlers.onStatus("offline", "сервер недоступен, переподключение…");
@@ -63,5 +91,9 @@ export function sendMessage(message) {
 export function stopNetwork() {
   stopped = true;
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
   socket?.close();
 }

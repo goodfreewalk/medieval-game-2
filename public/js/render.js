@@ -429,7 +429,7 @@ function drawNodeStatus(ctx, object, offsetX) {
     ctx.stroke();
   }
 
-  if (node.depleted) {
+  if (node.depleted && node.source !== "mine") {
     ctx.strokeStyle = "rgba(220, 90, 70, 0.9)";
     ctx.lineWidth = 2;
     ctx.beginPath();

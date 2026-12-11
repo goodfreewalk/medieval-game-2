@@ -86,26 +86,13 @@ test("дом не ставится вплотную к золоту, желез�
   assert.equal(canPlaceBuilding(world, "house", 32, 30, 0), true);
 });
 
-test("шахта ставится на месторождение без отступа от его клеток", () => {
+test("шахта ставится на одну рудную клетку", () => {
   const world = emptyWorld();
-  world.deposits.push({
-    id: 1,
-    type: "gold",
-    tx: 40,
-    ty: 40,
-    w: 2,
-    h: 2,
-    mineBuildingId: null
-  });
-  for (let y = 40; y < 42; y++) {
-    for (let x = 40; x < 42; x++) {
-      world.map.tiles[y * world.map.width + x] = TERRAIN.GOLD;
-      addOre(world, 10 + y * 2 + x, "gold", x, y);
-    }
-  }
+  addOre(world, 1, "gold", 40, 40);
+  world.map.tiles[40 * world.map.width + 40] = TERRAIN.GOLD;
 
   assert.equal(canPlaceBuilding(world, "mine", 40, 40, 0), true);
-  assert.equal(canPlaceBuilding(world, "house", 42, 40, 0), false);
+  assert.equal(canPlaceBuilding(world, "house", 41, 40, 0), false);
 });
 
 test("на стартовой базе остаётся место под новый дом", () => {

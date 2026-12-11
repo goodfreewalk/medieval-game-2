@@ -27,6 +27,10 @@ const ICONS = {
   iron: '<path d="M5 7h14l-2 12H7L5 7Z"/><path d="M8 4h8l1 3"/><path d="M9 11h6"/>',
   population: '<circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2"/><circle cx="17" cy="9" r="2"/><path d="M15 21v-1a4 4 0 0 1 6-3.5"/>',
   arrowUp: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
+  back: '<path d="M19 12H5m6-6-6 6 6 6"/>',
+  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  save: '<path d="M5 3h12l3 3v15H4V3h1Z"/><path d="M8 3v6h8V3"/><path d="M8 21v-7h8v7"/>',
   warning: '<path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5"/><circle cx="12" cy="18" r="1"/>'
 };
 

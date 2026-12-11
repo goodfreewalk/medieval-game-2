@@ -40,7 +40,6 @@ const NODE_AMOUNT = {
   stone: 150
 };
 
-const RICH_SURFACE_AMOUNT = 400;
 const INFINITE_AMOUNT = 1_000_000_000;
 
 export const UNIT_DEFS = Object.freeze({
@@ -194,8 +193,8 @@ export const BUILDING_DEFS = Object.freeze({
   },
   mine: {
     name: "Шахта",
-    w: 2,
-    h: 2,
+    w: 1,
+    h: 1,
     cost: { wood: 75 },
     hp: 600,
     armor: 0,
@@ -337,6 +336,7 @@ export function createEmptyWorld(map) {
     nextResourceId: 1,
     terrainVersion: 0,
     terrainChanges: [],
+    passiveOwners: new Set(),
     tick: 0,
     assistCursor: 0
   };
@@ -435,10 +435,7 @@ export function createDemoWorld(map, options = {}) {
     units: [],
     resourceNodes: [],
     resourceByTile: new Map(),
-    deposits: (map.richDeposits || []).map((deposit) => ({
-      ...deposit,
-      mineBuildingId: null
-    })),
+    deposits: [],
     effects: [],
     result: null,
     ai: null,
@@ -448,6 +445,7 @@ export function createDemoWorld(map, options = {}) {
     nextResourceId: 1,
     terrainVersion: 0,
     terrainChanges: [],
+    passiveOwners: new Set(),
     tick: 0,
     assistCursor: 0
   };
@@ -499,15 +497,6 @@ export function createDemoWorld(map, options = {}) {
     addPrebuilt("barracks", spawn.x + 2, spawn.y + 4, seat.id);
   }
 
-  const richByTile = new Map();
-  for (const deposit of world.deposits) {
-    for (let y = deposit.ty; y < deposit.ty + deposit.h; y++) {
-      for (let x = deposit.tx; x < deposit.tx + deposit.w; x++) {
-        richByTile.set(y * map.width + x, deposit);
-      }
-    }
-  }
-
   // Ресурсные жилы
   for (let y = 0; y < map.height; y++) {
     for (let x = 0; x < map.width; x++) {
@@ -515,17 +504,7 @@ export function createDemoWorld(map, options = {}) {
       const type = NODE_RESOURCE[map.tiles[index]];
       if (!type) continue;
       if (world.blocked[index]) continue;
-
-      const deposit = richByTile.get(index);
-      if (deposit) {
-        addResourceNode(world, type, x, y, RICH_SURFACE_AMOUNT, "map", {
-          tier: "rich",
-          depositId: deposit.id,
-          speedMultiplier: 1
-        });
-      } else {
-        addResourceNode(world, type, x, y, NODE_AMOUNT[type], "map");
-      }
+      addResourceNode(world, type, x, y, NODE_AMOUNT[type], "map");
     }
   }
 
@@ -616,35 +595,6 @@ function addFarmFood(world, building) {
   });
 }
 
-function activateMineDeposit(world, building) {
-  const deposit = world.deposits.find((item) => item.id === building.depositId);
-  if (!deposit) return;
-
-  for (const node of [...world.resourceNodes]) {
-    if (node.depositId !== deposit.id) continue;
-    const index = indexOf(world.map, node.tx, node.ty);
-    const position = world.resourceNodes.indexOf(node);
-    if (position >= 0) world.resourceNodes.splice(position, 1);
-    world.resourceByTile.delete(index);
-  }
-
-  addResourceNode(
-    world,
-    deposit.type,
-    building.tx,
-    building.ty,
-    INFINITE_AMOUNT,
-    "mine",
-    {
-      tier: "mine",
-      depositId: deposit.id,
-      infinite: true,
-      speedMultiplier: 1,
-      resource: deposit.type
-    }
-  );
-}
-
 function addResourceNode(world, type, tx, ty, amount, source, options = {}) {
   const index = indexOf(world.map, tx, ty);
   if (world.resourceByTile.has(index)) return null;
@@ -683,11 +633,11 @@ function addResourceNode(world, type, tx, ty, amount, source, options = {}) {
 function depleteResourceNode(world, node) {
   if (node.infinite) return;
 
-  if (node.tier === "rich") {
+  if (node.source === "mine") {
     node.depleted = true;
     node.infinite = true;
     node.amount = 0;
-    node.speedMultiplier = 0.25;
+    node.speedMultiplier = 1;
     return;
   }
 
@@ -909,10 +859,10 @@ export function canPlaceBuilding(world, kind, tx, ty, owner = 0) {
   if (!respectsBuildingSpacing(world, kind, tx, ty, def)) return false;
 
   if (kind === "mine") {
-    const deposit = world.deposits.find(
-      (item) => item.tx === tx && item.ty === ty && !item.mineBuildingId
-    );
-    if (!deposit) return false;
+    const node = resourceAt(world, tx, ty);
+    if (!node) return false;
+    if (node.type !== "gold" && node.type !== "iron" && node.type !== "stone") return false;
+    if (node.source === "mine") return false;
     if (buildingAtTile(world, tx, ty)) return false;
     return true;
   }
@@ -938,12 +888,18 @@ export function placeBuilding(world, owner, kind, tx, ty) {
   const building = createBuilding(world, kind, tx, ty, owner, 0, false);
 
   if (kind === "mine") {
-    const deposit = world.deposits.find(
-      (item) => item.tx === tx && item.ty === ty && !item.mineBuildingId
-    );
-    if (deposit) {
-      deposit.mineBuildingId = building.id;
-      building.depositId = deposit.id;
+    const node = resourceAt(world, tx, ty);
+    if (node) {
+      const amount = node.amount;
+      const type = node.type;
+      removeResourceNodeSilently(world, node);
+      addResourceNode(world, type, tx, ty, amount, "mine", {
+        tier: "mine",
+        infinite: false,
+        speedMultiplier: 1.5,
+        resource: type
+      });
+      building.mineType = type;
     }
   }
 
@@ -1170,6 +1126,12 @@ export function issueBuild(world, unitIds, buildingId) {
   let issued = 0;
 
   villagers.forEach((unit, index) => {
+    if (isAdjacentToBuilding(unit, building)) {
+      unit.task = { type: "build", buildingId: building.id, phase: "building" };
+      issued++;
+      return;
+    }
+
     const adjacent = findAdjacentTile(
       world,
       building.tx,
@@ -1299,16 +1261,20 @@ function destroyBuilding(world, building) {
   const farmNode = world.resourceByTile.get(indexOf(world.map, building.tx, building.ty));
   if (farmNode && farmNode.source === "farm") removeResourceNodeSilently(world, farmNode);
 
-  const deposit =
-    building.kind === "mine" && building.depositId
-      ? world.deposits.find((item) => item.id === building.depositId)
-      : null;
-  const mineNode = deposit
-    ? world.resourceByTile.get(indexOf(world.map, building.tx, building.ty))
-    : null;
-  const activatedMine = Boolean(mineNode && mineNode.source === "mine");
-  if (activatedMine) removeResourceNodeSilently(world, mineNode);
-  if (deposit) deposit.mineBuildingId = null;
+  let mineNode = null;
+  let mineType = null;
+  let mineAmount = 0;
+  let mineDepleted = false;
+
+  if (building.kind === "mine") {
+    mineNode = world.resourceByTile.get(indexOf(world.map, building.tx, building.ty)) || null;
+    if (mineNode && mineNode.source === "mine") {
+      mineType = mineNode.type;
+      mineAmount = mineNode.amount;
+      mineDepleted = Boolean(mineNode.infinite || mineNode.depleted);
+      removeResourceNodeSilently(world, mineNode);
+    }
+  }
 
   for (let y = building.ty; y < building.ty + building.h; y++) {
     for (let x = building.tx; x < building.tx + building.w; x++) {
@@ -1320,18 +1286,16 @@ function destroyBuilding(world, building) {
     }
   }
 
-  if (activatedMine && deposit) {
-    for (let y = deposit.ty; y < deposit.ty + deposit.h; y++) {
-      for (let x = deposit.tx; x < deposit.tx + deposit.w; x++) {
-        const node = addResourceNode(world, deposit.type, x, y, 0, "map", {
-          tier: "rich",
-          depositId: deposit.id,
-          infinite: true,
-          speedMultiplier: 0.25,
-          resource: deposit.type
-        });
-        if (node) node.depleted = true;
+  if (building.kind === "mine" && mineNode) {
+    if (mineDepleted) {
+      const tileIndex = indexOf(world.map, building.tx, building.ty);
+      world.map.tiles[tileIndex] = mineType === "stone" ? TERRAIN.DIRT : TERRAIN.GRASS;
+      world.terrainVersion += 1;
+      if (Array.isArray(world.terrainChanges)) {
+        world.terrainChanges.push({ x: building.tx, y: building.ty });
       }
+    } else {
+      addResourceNode(world, mineType, building.tx, building.ty, mineAmount, "map");
     }
   }
 
@@ -1349,6 +1313,21 @@ function destroyBuilding(world, building) {
     (building.tx + building.w / 2) * SUB,
     (building.ty + building.h / 2) * SUB
   );
+}
+
+export function removePlayerAssets(world, owner) {
+  const units = world.units.filter((unit) => unit.owner === owner);
+  for (const unit of units) destroyUnit(world, unit);
+
+  const buildings = world.buildings.filter((building) => building.owner === owner);
+  for (const building of buildings) destroyBuilding(world, building);
+
+  world.players = world.players.filter((player) => player.id !== owner);
+  if (Array.isArray(world.ai)) {
+    world.ai = world.ai.filter((ai) => ai.owner !== owner);
+    if (world.ai.length === 0) world.ai = null;
+  }
+  world.passiveOwners?.delete(owner);
 }
 
 function damageTarget(world, attacker, target, targetKind) {
@@ -1860,7 +1839,6 @@ function tickConstruction(world) {
     const repaired = building.hp >= building.maxHp;
     if (complete && !wasComplete) {
       if (building.kind === "farm") addFarmFood(world, building);
-      if (building.kind === "mine") activateMineDeposit(world, building);
     }
 
     if ((complete && !wasComplete) || (complete && repaired)) {
@@ -1880,7 +1858,8 @@ function tickAutoAssist(world) {
     (unit) =>
       unit.type === "villager" &&
       !unit.task &&
-      unit.path.length === 0
+      unit.path.length === 0 &&
+      !(world.passiveOwners?.has?.(unit.owner))
   );
   if (idle.length === 0) return;
 
@@ -1927,7 +1906,8 @@ export function queueUnit(world, buildingId, unitType) {
   const def = BUILDING_DEFS[building.kind];
   const unitDef = UNIT_DEFS[unitType];
   if (!def?.trains?.includes(unitType) || !unitDef) return false;
-  if (building.queue.length >= 5) return false;
+  const queuedOfType = building.queue.filter((item) => item.type === unitType).length;
+  if (queuedOfType >= 9) return false;
   if (!canAfford(world, building.owner, unitDef.cost)) return false;
 
   const population = getPopulation(world, building.owner);
@@ -1937,6 +1917,31 @@ export function queueUnit(world, buildingId, unitType) {
 
   if (!spend(world, building.owner, unitDef.cost)) return false;
   building.queue.push({ type: unitType, remaining: unitDef.trainTime });
+  return true;
+}
+
+export function cancelQueueUnit(world, buildingId, unitType) {
+  const building = buildingById(world, buildingId);
+  if (!building) return false;
+  const unitDef = UNIT_DEFS[unitType];
+  if (!unitDef) return false;
+
+  let position = -1;
+  for (let index = building.queue.length - 1; index >= 0; index--) {
+    if (building.queue[index].type === unitType) {
+      position = index;
+      break;
+    }
+  }
+  if (position < 0) return false;
+
+  building.queue.splice(position, 1);
+  const player = getPlayer(world, building.owner);
+  if (player) {
+    for (const [key, value] of Object.entries(unitDef.cost || {})) {
+      player.resources[key] = (player.resources[key] || 0) + value;
+    }
+  }
   return true;
 }
 
