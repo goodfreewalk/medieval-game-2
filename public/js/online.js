@@ -20,6 +20,7 @@ export class OnlineMatch {
     this.world = createEmptyWorld(map);
     this.snapshots = [];
     this.lastChecksum = null;
+    this.blockedSignature = "";
   }
 
   reset(team) {
@@ -27,6 +28,7 @@ export class OnlineMatch {
     this.world = createEmptyWorld(this.map);
     this.snapshots = [];
     this.lastChecksum = null;
+    this.blockedSignature = "";
   }
 
   rebuildBlocked() {
@@ -53,6 +55,8 @@ export class OnlineMatch {
   setMapTiles(tiles) {
     this.map.tiles = Uint8Array.from(tiles);
     this.world.terrainVersion += 1;
+    this.world.terrainChanges = [];
+    this.world.forceTerrainRebake = true;
   }
 
   removeResourceNode(node) {
@@ -71,6 +75,9 @@ export class OnlineMatch {
     }
     this.map.tiles[index] = node.type === "stone" ? TERRAIN.DIRT : TERRAIN.GRASS;
     world.terrainVersion += 1;
+    if (Array.isArray(world.terrainChanges)) {
+      world.terrainChanges.push({ x: node.tx, y: node.ty });
+    }
   }
 
   upsertResourceNode(data) {
@@ -156,7 +163,14 @@ export class OnlineMatch {
       queue: building.queue ? building.queue.map((item) => ({ ...item })) : []
     }));
 
-    this.rebuildBlocked();
+    const firstResource = world.resourceNodes[0]?.id || 0;
+    const lastResource =
+      world.resourceNodes[world.resourceNodes.length - 1]?.id || 0;
+    const blockedSignature = `${this.map.width}x${this.map.height}:${world.terrainVersion}:${world.buildings.length}:${world.resourceNodes.length}:${firstResource}:${lastResource}`;
+    if (blockedSignature !== this.blockedSignature) {
+      this.rebuildBlocked();
+      this.blockedSignature = blockedSignature;
+    }
 
     world.units = (message.units || []).map((unit) => ({
       ...unit,

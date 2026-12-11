@@ -5,9 +5,13 @@ import {
   createDemoWorld,
   issueGather,
   issueMove,
+  issueBuild,
+  placeBuilding,
+  canPlaceBuilding,
   queueUnit,
   setRally,
   tickWorld,
+  isBuildingComplete,
   isTileWalkable,
   resourceAt,
   unitTile,
@@ -52,6 +56,20 @@ function findClearSquare(world, side) {
       }
       if (clear) {
         return { tx: tx + Math.floor(side / 2), ty: ty + Math.floor(side / 2) };
+      }
+    }
+  }
+  return null;
+}
+
+function findPlacement(world, kind, around) {
+  for (let radius = 3; radius < 12; radius++) {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+        const tx = around.tx + dx;
+        const ty = around.ty + dy;
+        if (canPlaceBuilding(world, kind, tx, ty, 0)) return { tx, ty };
       }
     }
   }
@@ -182,4 +200,60 @@ test("шахта ускоряет добычу на истощённом мес�
   for (let tick = 0; tick < 600; tick++) tickWorld(world);
   assert.ok(worker.carry > 0, `добыча должна идти рядом с клеткой ${startTile.x}:${startTile.y}`);
   assert.ok(before > rich.speedMultiplier);
+});
+
+test("повреждённое здание ремонтируется крестьянином", () => {
+  const map = createMap(48, 48, 7);
+  const world = createDemoWorld(map);
+  const town = world.buildings.find(
+    (building) => building.kind === "town" && building.team === 0
+  );
+  const worker = world.units.find((unit) => unit.team === 0 && unit.type === "villager");
+  world.units = [worker];
+
+  town.hp = 100;
+  const spot = adjacentWalkable(world, town.tx + 1, town.ty + 1);
+  assert.ok(spot);
+  placeUnit(worker, spot);
+
+  assert.ok(issueBuild(world, [worker.id], town.id));
+  for (let tick = 0; tick < 200; tick++) tickWorld(world);
+
+  assert.ok(town.hp > 100, `здание должно ремонтироваться: ${town.hp}`);
+});
+
+test("свободный крестьянин сам переходит к следующей стройке", () => {
+  const map = createMap(48, 48, 7);
+  const world = createDemoWorld(map);
+  const town = world.buildings.find(
+    (building) => building.kind === "town" && building.team === 0
+  );
+  const worker = world.units.find((unit) => unit.team === 0 && unit.type === "villager");
+  world.units = [worker];
+
+  const first = findPlacement(world, "house", town);
+  assert.ok(first);
+  const houseOne = placeBuilding(world, 0, "house", first.tx, first.ty);
+  assert.ok(houseOne);
+
+  const second = findPlacement(world, "house", { tx: first.tx, ty: first.ty });
+  assert.ok(second);
+  const houseTwo = placeBuilding(world, 0, "house", second.tx, second.ty);
+  assert.ok(houseTwo);
+
+  const spot = adjacentWalkable(world, houseOne.tx + 1, houseOne.ty + 1);
+  assert.ok(spot);
+  placeUnit(worker, spot);
+
+  assert.ok(issueBuild(world, [worker.id], houseOne.id));
+  for (let tick = 0; tick < 1800 && !isBuildingComplete(houseOne); tick++) {
+    tickWorld(world);
+  }
+  assert.ok(isBuildingComplete(houseOne), "первый дом должен достроиться");
+
+  for (let tick = 0; tick < 300; tick++) tickWorld(world);
+  assert.ok(
+    houseTwo.progress > 0 || worker.task?.buildingId === houseTwo.id,
+    "крестьянин должен перейти к следующей стройке"
+  );
 });

@@ -1,7 +1,7 @@
 import { BUILD } from "./build.js";
 import { createMap } from "./shared/map.js";
-import { PLAYER_COLORS, TERRAIN_INFO, playerColorValue } from "./shared/constants.js";
-import { MAP_PRESETS } from "./shared/maps.js";
+import { PLAYER_COLORS, TERRAIN, TERRAIN_INFO, playerColorValue } from "./shared/constants.js";
+import { MAP_PRESETS, createPresetMap } from "./shared/maps.js";
 import { checksumBytes } from "./shared/checksum.js";
 import {
   createDemoWorld,
@@ -33,7 +33,6 @@ import {
   BUILD_ORDER,
   TECH_DEFS,
   RESOURCE_KEYS,
-  RESOURCE_NAMES,
   SUB,
   TICK_MS,
   BUILD_PROGRESS_MAX
@@ -45,14 +44,25 @@ import { connectNetwork, sendMessage } from "./network.js";
 import { OnlineMatch } from "./online.js";
 import { worldToScreen, screenToWorld } from "./view.js";
 import { Minimap } from "./minimap.js";
-
-const SHORT_RESOURCE = {
-  food: "ед.",
-  wood: "дер.",
-  gold: "зол.",
-  stone: "кам.",
-  iron: "жел."
-};
+import {
+  LANGUAGES,
+  getLanguage,
+  setLanguage,
+  t,
+  applyStaticTranslations,
+  applyDocumentLanguage,
+  onLanguageChange,
+  serverText,
+  unitName,
+  buildingName,
+  techName,
+  resourceName,
+  shortResource,
+  mapName,
+  colorName,
+  difficultyName
+} from "./i18n.js";
+import { icon } from "./icons.js";
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d", { alpha: false });
@@ -67,6 +77,8 @@ let gameStarted = false;
 let onlineMatch = null;
 let onlineSession = null;
 let onlineMapName = "";
+let onlineMapId = null;
+let serverBuild = "—";
 const mapChecksum = checksumBytes(map.tiles);
 
 const camera = new Camera();
@@ -86,6 +98,8 @@ let lastPanelKey = null;
 const buildLine = document.getElementById("buildLine");
 const netDot = document.getElementById("netDot");
 const netText = document.getElementById("netText");
+const languageSelect = document.getElementById("languageSelect");
+const languageSelectMenu = document.getElementById("languageSelectMenu");
 const tileInfo = document.getElementById("tileInfo");
 const debugBox = document.getElementById("debug");
 const commandPanel = document.getElementById("commandPanel");
@@ -104,9 +118,11 @@ const lobbyPanel = document.getElementById("lobbyPanel");
 const lobbyCode = document.getElementById("lobbyCode");
 const lobbyMapName = document.getElementById("lobbyMapName");
 const lobbyMapSelect = document.getElementById("lobbyMapSelect");
+const lobbyMapPreview = document.getElementById("lobbyMapPreview");
 const lobbyPlayers = document.getElementById("lobbyPlayers");
 const lobbySpectators = document.getElementById("lobbySpectators");
 const readyBtn = document.getElementById("readyBtn");
+const readyBtnText = document.getElementById("readyBtnText");
 const startGameBtn = document.getElementById("startGameBtn");
 const leaveLobbyBtn = document.getElementById("leaveLobbyBtn");
 const lobbyStatus = document.getElementById("lobbyStatus");
@@ -132,21 +148,30 @@ const resourceElements = {
   iron: document.getElementById("resIron"),
   population: document.getElementById("resPop")
 };
+let lastResourceBar = "";
+let lastTileInfo = "";
 
 function updateBuildLine() {
   let text =
     mode === "online"
-      ? `сборка ${BUILD} • ${onlineMapName || "онлайн"} • ${
-          isSpectator ? "наблюдатель" : `команда ${localTeam}`
-        }`
-      : `сборка ${BUILD} • лобби`;
+      ? isSpectator
+        ? t("build.spectator", {
+            build: BUILD,
+            map: onlineMapId ? mapName(onlineMapId) : onlineMapName || t("net.onlineShort")
+          })
+        : t("build.online", {
+            build: BUILD,
+            map: onlineMapId ? mapName(onlineMapId) : onlineMapName || t("net.onlineShort"),
+            team: localTeam
+          })
+      : t("build.lobby", { build: BUILD });
 
   const ai = Array.isArray(world.ai) ? world.ai[0] : world.ai;
   if (ai && world.tick < ai.truceUntil) {
     const remaining = Math.ceil(((ai.truceUntil - world.tick) * TICK_MS) / 1000);
     const minutes = Math.floor(remaining / 60);
     const seconds = String(remaining % 60).padStart(2, "0");
-    text += ` • перемирие ${minutes}:${seconds}`;
+    text += ` • ${t("build.truce", { minutes, seconds })}`;
   }
 
   buildLine.textContent = text;
@@ -213,6 +238,13 @@ const input = createInput(canvas, camera, () => view, {
     }
 
     if (targetBuilding) {
+      if (!additive && selectedBuildingId === targetBuilding.id) {
+        selectedBuildingId = null;
+        selectedResourceId = null;
+        selectedTile = null;
+        syncCommandPanel();
+        return;
+      }
       selected.clear();
       selectedResourceId = null;
       selectedTile = null;
@@ -222,6 +254,13 @@ const input = createInput(canvas, camera, () => view, {
     }
 
     if (node) {
+      if (!additive && selectedResourceId === node.id) {
+        selectedBuildingId = null;
+        selectedResourceId = null;
+        selectedTile = null;
+        syncCommandPanel();
+        return;
+      }
       selected.clear();
       selectedBuildingId = null;
       selectedTile = null;
@@ -244,6 +283,18 @@ const input = createInput(canvas, camera, () => view, {
     }
 
     if (!additive) {
+      if (
+        selectedTile &&
+        selectedTile.x === target.tileX &&
+        selectedTile.y === target.tileY
+      ) {
+        selected.clear();
+        selectedBuildingId = null;
+        selectedResourceId = null;
+        selectedTile = null;
+        syncCommandPanel();
+        return;
+      }
       selected.clear();
       selectedBuildingId = null;
       selectedResourceId = null;
@@ -343,6 +394,16 @@ function playerAt(owner) {
   return world.players.find((player) => player.id === owner) || null;
 }
 
+function playerLabel(player, fallbackSeat = null) {
+  if (!player) {
+    return fallbackSeat !== null
+      ? t("seat.bot", { n: fallbackSeat + 1 })
+      : t("editor.none");
+  }
+  if (player.bot) return t("seat.bot", { n: player.id + 1 });
+  return player.name || t("player.default");
+}
+
 function ownerColor(owner) {
   return playerColorValue(playerAt(owner)?.color);
 }
@@ -406,11 +467,13 @@ function selectSameTypeNearby(source) {
 }
 
 function resourceTitle(node) {
-  if (node.type === "fish") return "Рыба";
-  if (node.source === "mine") return `Шахта: ${RESOURCE_NAMES[node.resource || node.type]}`;
-  if (node.source === "farm") return "Ферма: еда";
-  if (node.type === "food") return "Ягоды";
-  return RESOURCE_NAMES[node.type] || node.type;
+  if (node.type === "fish") return t("resource.fish");
+  if (node.source === "mine") {
+    return t("resource.mine", { resource: resourceName(node.resource || node.type) });
+  }
+  if (node.source === "farm") return t("resource.farm");
+  if (node.type === "food") return t("resource.berries");
+  return resourceName(node.type);
 }
 
 function resourceAmount(node) {
@@ -420,11 +483,31 @@ function resourceAmount(node) {
 function resourceSummary(node) {
   const parts = [resourceTitle(node), resourceAmount(node)];
   if (node.tier === "rich") {
-    parts.push(node.depleted ? "поверхность истощена, добыча замедлена" : "богатое месторождение 2×2");
+    parts.push(
+      node.depleted
+        ? t("resource.summary.deleted")
+        : t("resource.summary.rich")
+    );
   }
-  if (node.tier === "fish") parts.push("добыча с берега");
-  if (node.source === "mine") parts.push("бесконечная добыча");
+  if (node.tier === "fish") parts.push(t("resource.summary.fish"));
+  if (node.source === "mine") parts.push(t("resource.summary.mine"));
   return parts.join(" · ");
+}
+
+const TERRAIN_KEYS = {
+  [TERRAIN.GRASS]: "terrain.grass",
+  [TERRAIN.GRASS_DARK]: "terrain.grass_dark",
+  [TERRAIN.DIRT]: "terrain.dirt",
+  [TERRAIN.WATER]: "terrain.water",
+  [TERRAIN.FOREST]: "terrain.forest",
+  [TERRAIN.ROCK]: "terrain.rock",
+  [TERRAIN.GOLD]: "terrain.gold",
+  [TERRAIN.IRON]: "terrain.iron",
+  [TERRAIN.BERRY]: "terrain.berry"
+};
+
+function terrainName(tile) {
+  return TERRAIN_KEYS[tile] ? t(TERRAIN_KEYS[tile]) : t("editor.none");
 }
 
 function setRallyAt(tx, ty) {
@@ -553,7 +636,10 @@ function nearestFreeVillagers(tx, ty, limit = 3) {
 }
 
 function buildersFor(tx, ty) {
-  const selectedIds = selectedVillagerIds();
+  const selectedIds = selectedVillagerIds().filter((id) => {
+    const unit = world.units.find((item) => item.id === id);
+    return unit && unit.task?.type !== "build";
+  });
   return selectedIds.length > 0 ? selectedIds : nearestFreeVillagers(tx, ty, 3);
 }
 
@@ -719,6 +805,60 @@ function setMenuStatus(text) {
   menuStatus.textContent = text || "";
 }
 
+function applyIcons(root = document) {
+  for (const element of root.querySelectorAll("[data-icon]")) {
+    const size = Number(element.dataset.iconSize) || 14;
+    element.innerHTML = icon(element.dataset.icon, size);
+  }
+}
+
+function updateNetText(status) {
+  if (isCompactHud()) {
+    netText.textContent = t(
+      status === "online"
+        ? "net.onlineShort"
+        : status === "pending"
+          ? "net.connectingShort"
+          : "net.offlineShort"
+    );
+    return;
+  }
+  if (status === "online" && serverBuild && serverBuild !== "—") {
+    netText.textContent = `${t("net.online")} • ${serverBuild}`;
+    return;
+  }
+  netText.textContent = t(
+    status === "online"
+      ? "net.online"
+      : status === "pending"
+        ? "net.connecting"
+        : "net.offline"
+  );
+}
+
+function refreshLanguageUI() {
+  applyStaticTranslations();
+  applyIcons();
+  applyDocumentLanguage();
+  languageSelect.value = getLanguage();
+  languageSelectMenu.value = getLanguage();
+  updateBuildLine();
+  lastResourceBar = "";
+  lastTileInfo = "";
+  const netStatus = netDot.classList.contains("online")
+    ? "online"
+    : netDot.classList.contains("offline")
+      ? "offline"
+      : "pending";
+  updateNetText(netStatus);
+  if (currentLobby) renderLobby(currentLobby);
+  if (gameOverShown) {
+    gameOverShown = false;
+    updateGameOver();
+  }
+  syncCommandPanel();
+}
+
 let toastTimer = null;
 
 function showToast(text, duration = 3200) {
@@ -759,7 +899,7 @@ function startLocalMode() {
   });
   renderer.world = world;
   renderer.rebake();
-  minimap.setTerrain(renderer.terrain);
+  minimap.setTerrain(renderer.terrain, renderer);
 
   mode = "local";
   localSeat = 0;
@@ -769,6 +909,7 @@ function startLocalMode() {
   onlineMatch = null;
   currentLobby = null;
   onlineMapName = "";
+  onlineMapId = null;
   selected.clear();
   selectedBuildingId = null;
   selectedResourceId = null;
@@ -793,7 +934,8 @@ function enterOnlineMatch(message) {
   isSpectator = Boolean(message.spectator);
   localSeat = Number.isInteger(message.seat) ? message.seat : -1;
   localTeam = Number.isInteger(message.team) ? message.team : -1;
-  onlineMapName = message.map?.name || "Онлайн";
+  onlineMapName = message.map?.name || t("net.onlineShort");
+  onlineMapId = message.map?.id || null;
 
   onlineMatch = new OnlineMatch(map);
   onlineMatch.reset(localSeat);
@@ -801,7 +943,7 @@ function enterOnlineMatch(message) {
   world = onlineMatch.world;
   renderer.world = world;
   renderer.rebake();
-  minimap.setTerrain(renderer.terrain);
+  minimap.setTerrain(renderer.terrain, renderer);
 
   mode = "online";
   gameStarted = true;
@@ -837,15 +979,13 @@ function handleRoomJoined(message) {
   });
   lobbyCode.textContent = String(message.roomCode || "").toUpperCase();
   showLobbyPanel();
-  lobbyStatus.textContent = isSpectator
-    ? "Вы наблюдатель. Ждём начала матча…"
-    : "Подключено. Ожидаем данные комнаты…";
+  lobbyStatus.textContent = isSpectator ? t("lobby.watching") : t("lobby.connected");
 }
 
 function colorOptions(selected) {
   return PLAYER_COLORS.map(
     (color) =>
-      `<option value="${color.id}" ${color.id === selected ? "selected" : ""}>${color.name}</option>`
+      `<option value="${color.id}" ${color.id === selected ? "selected" : ""}>${colorName(color.id)}</option>`
   ).join("");
 }
 
@@ -853,8 +993,76 @@ function teamOptions(selected) {
   return Array.from(
     { length: 6 },
     (_, index) =>
-      `<option value="${index + 1}" ${index + 1 === selected ? "selected" : ""}>Команда ${index + 1}</option>`
+      `<option value="${index + 1}" ${index + 1 === selected ? "selected" : ""}>${t("seat.team", {
+        n: index + 1
+      })}</option>`
   ).join("");
+}
+
+const mapPreviewCache = new Map();
+
+function previewMap(mapId) {
+  if (!mapPreviewCache.has(mapId)) {
+    mapPreviewCache.set(mapId, createPresetMap(mapId));
+  }
+  return mapPreviewCache.get(mapId);
+}
+
+function drawLobbyMapPreview(state) {
+  const map = previewMap(state.mapId);
+  const canvas = lobbyMapPreview;
+  const ctx = canvas.getContext("2d");
+  const padding = 6;
+  const cell = Math.min(
+    (canvas.width - padding * 2) / map.width,
+    (canvas.height - padding * 2) / map.height
+  );
+  const originX = (canvas.width - cell * map.width) / 2;
+  const originY = (canvas.height - cell * map.height) / 2;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#0b0f0a";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  for (let y = 0; y < map.height; y++) {
+    for (let x = 0; x < map.width; x++) {
+      ctx.fillStyle =
+        TERRAIN_INFO[map.tiles[y * map.width + x]]?.color || "#6f9b4a";
+      ctx.fillRect(originX + x * cell, originY + y * cell, Math.ceil(cell), Math.ceil(cell));
+    }
+  }
+
+  for (const seat of state.seats || []) {
+    const spawn = map.spawns[seat.slot];
+    if (!spawn) continue;
+    if (seat.kind === "closed") continue;
+    const px = originX + (spawn.x + 0.5) * cell;
+    const py = originY + (spawn.y + 0.5) * cell;
+    const radius = Math.max(5, Math.min(10, cell * 2.2));
+    const color = playerColorValue(seat.color);
+
+    ctx.beginPath();
+    ctx.arc(px, py, radius, 0, Math.PI * 2);
+    if (seat.kind === "open") {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = seat.kind === "open" ? "#e9dfc6" : "#0c0f0a";
+    ctx.font = `bold ${Math.round(radius * 1.1)}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(seat.slot + 1), px, py + 0.5);
+  }
+  ctx.textAlign = "start";
+  ctx.textBaseline = "alphabetic";
 }
 
 function renderLobby(state) {
@@ -873,14 +1081,14 @@ function renderLobby(state) {
     .filter((seat) => seat.slot !== 0 && seat.kind !== "human")
     .map((seat) => seat.slot);
 
-  lobbyMapName.textContent = state.map?.name || "—";
-  if (!lobbyMapSelect.dataset.filled) {
-    lobbyMapSelect.innerHTML = MAP_PRESETS.map(
-      (preset) =>
-        `<option value="${preset.id}">${preset.name} (${preset.maxPlayers} мест)</option>`
-    ).join("");
-    lobbyMapSelect.dataset.filled = "1";
-  }
+  lobbyMapName.textContent = mapName(state.mapId);
+  lobbyMapSelect.innerHTML = MAP_PRESETS.map(
+    (preset) =>
+      `<option value="${preset.id}">${t("map.option", {
+        name: mapName(preset.id),
+        count: preset.maxPlayers
+      })}</option>`
+  ).join("");
   lobbyMapSelect.value = state.mapId;
   lobbyMapSelect.disabled = !isHost;
   lobbyMapSelect.classList.toggle("hidden", !isHost);
@@ -890,41 +1098,41 @@ function renderLobby(state) {
       const human = seat.kind === "human";
       const bot = seat.kind === "bot";
       const occupied = human || bot;
-      let name = "Свободно";
-      let status = "ждём игрока";
+      let name = t("seat.open");
+      let status = t("seat.waiting");
 
       if (human) {
         name = seat.name;
         status = seat.connected
           ? seat.ready
-            ? "готов"
-            : "не готов"
-          : "отключён";
+            ? t("seat.ready")
+            : t("seat.notReady")
+          : t("seat.disconnected");
       } else if (bot) {
-        name = seat.name || "Бот";
-        status = "готов";
+        name = t("seat.bot", { n: seat.slot + 1 });
+        status = t("seat.ready");
       } else if (seat.kind === "closed") {
-        name = "Закрыто";
-        status = "место отключено";
+        name = t("seat.closed");
+        status = t("seat.closedNote");
       }
 
       let kindControl = "";
       if (isHost && seat.slot > 0 && !human) {
         kindControl = `
-          <select data-seat-kind="${seat.slot}" title="Тип места">
-            <option value="open" ${seat.kind === "open" ? "selected" : ""}>Открыто</option>
-            <option value="bot" ${seat.kind === "bot" ? "selected" : ""}>Бот</option>
-            <option value="closed" ${seat.kind === "closed" ? "selected" : ""}>Закрыто</option>
+          <select data-seat-kind="${seat.slot}" title="${t("seat.kindTitle")}">
+            <option value="open" ${seat.kind === "open" ? "selected" : ""}>${t("seat.kind.open")}</option>
+            <option value="bot" ${seat.kind === "bot" ? "selected" : ""}>${t("seat.kind.bot")}</option>
+            <option value="closed" ${seat.kind === "closed" ? "selected" : ""}>${t("seat.kind.closed")}</option>
           </select>`;
       }
 
       let moveControl = "";
       if (isHost && human && seat.slot > 0 && freeSlots.length > 0) {
         moveControl = `
-          <select data-move-seat="${seat.slot}" title="Переместить игрока">
-            <option value="">Место…</option>
+          <select data-move-seat="${seat.slot}" title="${t("seat.moveTitle")}">
+            <option value="">${t("seat.move")}</option>
             ${freeSlots
-              .map((slot) => `<option value="${slot}">Место ${slot + 1}</option>`)
+              .map((slot) => `<option value="${slot}">${t("seat.label", { n: slot + 1 })}</option>`)
               .join("")}
           </select>`;
       }
@@ -932,14 +1140,14 @@ function renderLobby(state) {
       let teamControl = "";
       if (occupied) {
         teamControl = isHost
-          ? `<select data-seat-team="${seat.slot}" title="Команда">${teamOptions(seat.team)}</select>`
-          : `<span class="seat-meta">Команда ${seat.team}</span>`;
+          ? `<select data-seat-team="${seat.slot}" title="${t("seat.teamTitle")}">${teamOptions(seat.team)}</select>`
+          : `<span class="seat-meta">${t("seat.team", { n: seat.team })}</span>`;
       }
 
       let colorControl = "";
       if (occupied) {
         if (isHost || seat.slot === localSeat) {
-          colorControl = `<select data-seat-color="${seat.slot}" title="Цвет">${colorOptions(seat.color)}</select>`;
+          colorControl = `<select data-seat-color="${seat.slot}" title="${t("seat.colorTitle")}">${colorOptions(seat.color)}</select>`;
         } else {
           colorControl = `<span class="color-swatch" style="background:${playerColorValue(seat.color)}"></span>`;
         }
@@ -948,14 +1156,15 @@ function renderLobby(state) {
       let botControl = "";
       if (bot && isHost) {
         botControl = `
-          <select data-bot-difficulty="${seat.slot}" title="Сложность бота">
-            <option value="easy" ${seat.difficulty === "easy" ? "selected" : ""}>Лёгкий</option>
-            <option value="medium" ${seat.difficulty === "medium" ? "selected" : ""}>Средний</option>
-            <option value="hard" ${seat.difficulty === "hard" ? "selected" : ""}>Тяжёлый</option>
+          <select data-bot-difficulty="${seat.slot}" title="${t("seat.difficulty")}">
+            <option value="easy" ${seat.difficulty === "easy" ? "selected" : ""}>${t("difficulty.easy")}</option>
+            <option value="medium" ${seat.difficulty === "medium" ? "selected" : ""}>${t("difficulty.medium")}</option>
+            <option value="hard" ${seat.difficulty === "hard" ? "selected" : ""}>${t("difficulty.hard")}</option>
           </select>`;
       } else if (bot) {
-        const labels = { easy: "лёгкий", medium: "средний", hard: "тяжёлый" };
-        botControl = `<span class="seat-meta">Бот: ${labels[seat.difficulty] || "средний"}</span>`;
+        botControl = `<span class="seat-meta">${t("seat.bot", { n: seat.slot + 1 })}: ${difficultyName(
+          seat.difficulty
+        ).toLowerCase()}</span>`;
       }
 
       let allyControl = "";
@@ -963,19 +1172,32 @@ function renderLobby(state) {
         if (seat.slot === localSeat) {
           allyControl = `<label class="seat-ally"><input type="checkbox" data-allow-ally="1" ${
             seat.allowAllyControl ? "checked" : ""
-          }> Союзники управляют войсками</label>`;
+          }> ${t("seat.allyOn")}</label>`;
         } else {
           allyControl = `<span class="seat-meta">${
-            seat.allowAllyControl ? "союзное управление вкл." : "союзное управление выкл."
+            seat.allowAllyControl ? t("seat.allyOnShort") : t("seat.allyOff")
           }</span>`;
         }
       }
 
+      const title = `${t("seat.label", { n: seat.slot + 1 })}${
+        seat.slot === 0 ? ` · ${t("seat.host")}` : ""
+      }${seat.slot === localSeat ? ` · ${t("seat.you")}` : ""}`;
+
+      const seatIcon =
+        seat.kind === "human"
+          ? seat.slot === 0
+            ? "crown"
+            : "shield"
+          : seat.kind === "bot"
+            ? "bot"
+            : seat.kind === "closed"
+              ? "x"
+              : "plus";
+
       return `<li class="${seat.ready ? "is-ready" : ""}">
         <div class="seat-main">
-          <b>Место ${seat.slot + 1}${seat.slot === 0 ? " · хозяин" : ""}${
-            seat.slot === localSeat ? " · вы" : ""
-          }</b>
+          <b>${icon(seatIcon)} ${title}</b>
           <span>${escapeHtml(name)} · ${status}</span>
         </div>
         <div class="seat-controls">
@@ -991,9 +1213,13 @@ function renderLobby(state) {
     .join("");
 
   const spectators = (state.spectators || []).map((item) =>
-    item.connected ? item.name : `${item.name} (откл.)`
+    item.connected
+      ? item.name
+      : t("lobby.spectatorOffline", { name: item.name })
   );
-  lobbySpectators.textContent = spectators.length > 0 ? spectators.join(", ") : "—";
+  lobbySpectators.textContent =
+    spectators.length > 0 ? spectators.join(", ") : t("spectators.none");
+  drawLobbyMapPreview(state);
 
   const canStart =
     !hasOpen &&
@@ -1001,23 +1227,24 @@ function renderLobby(state) {
     teams.size >= 2 &&
     humans.every((seat) => seat.connected && seat.ready);
 
-  readyBtn.textContent = me?.ready ? "Не готов" : "Готов";
+  readyBtnText.textContent = me?.ready ? t("notReady") : t("ready");
+  readyBtnText.dataset.i18n = me?.ready ? "notReady" : "ready";
   readyBtn.classList.toggle("hidden", isSpectator);
   startGameBtn.classList.toggle("hidden", !isHost || isSpectator);
   startGameBtn.disabled = !canStart;
 
   if (isSpectator) {
-    lobbyStatus.textContent = "Вы наблюдатель. Приказы недоступны.";
+    lobbyStatus.textContent = t("lobby.spectator");
   } else if (hasOpen) {
-    lobbyStatus.textContent = "Займите или закройте свободные места.";
+    lobbyStatus.textContent = t("lobby.openSeats");
   } else if (active.length < 2) {
-    lobbyStatus.textContent = "Нужно хотя бы два игрока или бота.";
+    lobbyStatus.textContent = t("lobby.needPlayers");
   } else if (teams.size < 2) {
-    lobbyStatus.textContent = "Нужны минимум две команды.";
+    lobbyStatus.textContent = t("lobby.needTeams");
   } else if (!humans.every((seat) => seat.connected && seat.ready)) {
-    lobbyStatus.textContent = "Ожидаем готовности всех игроков.";
+    lobbyStatus.textContent = t("lobby.waitingReady");
   } else {
-    lobbyStatus.textContent = "Можно начинать игру.";
+    lobbyStatus.textContent = t("lobby.canStart");
   }
 }
 
@@ -1046,17 +1273,17 @@ function handleRoomClosed(message) {
   gameOverShown = false;
   gameOverOverlay.classList.add("hidden");
   showModes();
-  setMenuStatus(message.reason || "Комната закрыта");
+  setMenuStatus(serverText(message) || t("toast.roomClosed"));
 }
 
 createRoomBtn.addEventListener("click", () => {
-  const name = playerNameInput.value.trim() || "Игрок";
+  const name = playerNameInput.value.trim() || t("player.default");
   localStorage.setItem(PLAYER_NAME_KEY, name);
   if (!sendMessage({ type: "createRoom", name })) {
-    setMenuStatus("Нет связи с сервером");
+    setMenuStatus(t("toast.noConnection"));
     return;
   }
-  setMenuStatus("Создаём комнату…");
+  setMenuStatus(t("toast.creatingRoom"));
 });
 
 roomCodeInput.addEventListener("input", () => {
@@ -1064,45 +1291,45 @@ roomCodeInput.addEventListener("input", () => {
 });
 
 joinRoomBtn.addEventListener("click", () => {
-  const name = playerNameInput.value.trim() || "Игрок";
+  const name = playerNameInput.value.trim() || t("player.default");
   const code = roomCodeInput.value.trim().toUpperCase();
   if (!code) {
-    setMenuStatus("Введите код комнаты");
+    setMenuStatus(t("toast.enterCode"));
     return;
   }
   localStorage.setItem(PLAYER_NAME_KEY, name);
   if (!sendMessage({ type: "joinRoom", roomCode: code, name })) {
-    setMenuStatus("Нет связи с сервером");
+    setMenuStatus(t("toast.noConnection"));
     return;
   }
-  setMenuStatus("Подключаемся к комнате…");
+  setMenuStatus(t("toast.joiningRoom"));
 });
 
 joinSpectatorBtn.addEventListener("click", () => {
-  const name = playerNameInput.value.trim() || "Наблюдатель";
+  const name = playerNameInput.value.trim() || t("panel.spectatorTitle");
   const code = roomCodeInput.value.trim().toUpperCase();
   if (!code) {
-    setMenuStatus("Введите код комнаты");
+    setMenuStatus(t("toast.enterCode"));
     return;
   }
   localStorage.setItem(PLAYER_NAME_KEY, name);
   if (!sendMessage({ type: "joinRoom", roomCode: code, name, asSpectator: true })) {
-    setMenuStatus("Нет связи с сервером");
+    setMenuStatus(t("toast.noConnection"));
     return;
   }
-  setMenuStatus("Подключаемся как наблюдатель…");
+  setMenuStatus(t("toast.joiningSpectator"));
 });
 
 readyBtn.addEventListener("click", () => {
   const me = currentLobby?.seats?.find((seat) => seat.slot === localSeat);
   if (!sendMessage({ type: "setReady", ready: !me?.ready })) {
-    setMenuStatus("Нет связи с сервером");
+    setMenuStatus(t("toast.noConnection"));
   }
 });
 
 startGameBtn.addEventListener("click", () => {
   if (!sendMessage({ type: "startGame" })) {
-    setMenuStatus("Нет связи с сервером");
+    setMenuStatus(t("toast.noConnection"));
   }
 });
 
@@ -1161,22 +1388,48 @@ lobbyPlayers.addEventListener("change", (event) => {
 
 leaveLobbyBtn.addEventListener("click", leaveOnline);
 
+const languageOptions = LANGUAGES.map(
+  (language) => `<option value="${language.id}">${language.name}</option>`
+).join("");
+const languageShortOptions = LANGUAGES.map(
+  (language) => `<option value="${language.id}">${language.short}</option>`
+).join("");
+languageSelect.innerHTML = languageShortOptions;
+languageSelectMenu.innerHTML = languageOptions;
+languageSelect.value = getLanguage();
+languageSelectMenu.value = getLanguage();
+languageSelect.title = t("language.label");
+languageSelectMenu.title = t("language.label");
+languageSelect.addEventListener("change", () => {
+  setLanguage(languageSelect.value);
+});
+languageSelectMenu.addEventListener("change", () => {
+  setLanguage(languageSelectMenu.value);
+});
+onLanguageChange(() => {
+  languageSelect.title = t("language.label");
+  languageSelectMenu.title = t("language.label");
+  refreshLanguageUI();
+});
+refreshLanguageUI();
+
 showModes();
 
 function formatCost(cost) {
   return Object.entries(cost || {})
-    .map(([key, value]) => `${value} ${SHORT_RESOURCE[key] || key}`)
+    .map(([key, value]) => `${value} ${shortResource(key)}`)
     .join(", ");
 }
 
-function button(action, data, label, cost, disabled) {
+function button(action, data, label, cost, disabled, iconName = null) {
   const attributes = [`data-action="${action}"`];
   if (data.kind) attributes.push(`data-kind="${data.kind}"`);
   if (data.unit) attributes.push(`data-unit="${data.unit}"`);
   if (data.tech) attributes.push(`data-tech="${data.tech}"`);
   if (disabled) attributes.push("disabled");
   const costLabel = cost ? ` <small>${formatCost(cost)}</small>` : "";
-  return `<button class="cmd" ${attributes.join(" ")}>${label}${costLabel}</button>`;
+  const iconMarkup = iconName ? icon(iconName) : "";
+  return `<button class="cmd" ${attributes.join(" ")}>${iconMarkup}${label}${costLabel}</button>`;
 }
 
 function getLocalPlayer() {
@@ -1211,8 +1464,8 @@ function renderCommandPanel() {
 
   if (isSpectator) {
     html = `
-      <div class="panel-title">Наблюдатель</div>
-      <div class="panel-note">Вы смотрите матч. Приказы и экономика недоступны.</div>
+      <div class="panel-title">${t("panel.spectatorTitle")}</div>
+      <div class="panel-note">${t("panel.spectatorNote")}</div>
     `;
     commandPanel.innerHTML = html;
     commandPanel.classList.remove("hidden");
@@ -1224,15 +1477,15 @@ function renderCommandPanel() {
     const def = BUILDING_DEFS[placement.kind];
     const placementNote =
       placement.kind === "mine"
-        ? "Ставится только на богатое месторождение 2×2."
+        ? t("panel.placementMine")
         : placement.kind === "farm"
-          ? "Ферма требует изученного земледелия."
+          ? t("panel.placementFarm")
           : "";
     html = `
-      <div class="panel-title">${def.name}</div>
+      <div class="panel-title">${icon(placement.kind === "farm" ? "food" : "hammer")} ${buildingName(placement.kind)}</div>
       ${placementNote ? `<div class="panel-note">${placementNote}</div>` : ""}
-      <div class="panel-note">ЛКМ — поставить · ПКМ или Esc — отмена</div>
-      <div class="panel-buttons"><button class="cmd cmd-cancel" data-action="cancel">Отмена</button></div>
+      <div class="panel-note">${t("panel.placementHint")}</div>
+      <div class="panel-buttons"><button class="cmd cmd-cancel" data-action="cancel">${icon("x")} ${t("panel.cancel")}</button></div>
     `;
   } else if (selectedResourceId) {
     const node = world.resourceNodes.find((item) => item.id === selectedResourceId);
@@ -1243,28 +1496,31 @@ function renderCommandPanel() {
     }
 
     html += `<div class="panel-title">${resourceTitle(node)}</div>`;
-    html += `<div class="panel-note" data-resource-amount>Запас: ${resourceAmount(node)}</div>`;
+    html += `<div class="panel-note" data-resource-amount>${t("panel.amount", {
+      amount: resourceAmount(node)
+    })}</div>`;
 
     if (node.tier === "rich") {
       html += `<div class="panel-note">${
-        node.depleted
-          ? "Поверхность истощена: добыча замедлена. Постройте шахту."
-          : "Богатое месторождение 2×2."
+        node.depleted ? t("panel.richDepleted") : t("panel.rich")
       }</div>`;
     } else if (node.tier === "fish") {
-      html += `<div class="panel-note">Бесконечное рыбное место, ловят с берега.</div>`;
+      html += `<div class="panel-note">${t("panel.fish")}</div>`;
     } else if (node.source === "mine") {
-      html += `<div class="panel-note">Шахта: бесконечная добыча с нормальной скоростью.</div>`;
+      html += `<div class="panel-note">${t("panel.mine")}</div>`;
     } else if (node.tier === "farm") {
-      html += `<div class="panel-note">Запас фермы, добыча с поля.</div>`;
+      html += `<div class="panel-note">${t("panel.farm")}</div>`;
     } else if (node.type === "food") {
-      html += `<div class="panel-note">Ягодник: конечный запас.</div>`;
+      html += `<div class="panel-note">${t("panel.berries")}</div>`;
     } else {
-      html += `<div class="panel-note">Обычная ресурсная клетка.</div>`;
+      html += `<div class="panel-note">${t("panel.normal")}</div>`;
     }
   } else if (selectedTile) {
-    html += `<div class="panel-title">Пустая клетка ${selectedTile.x}:${selectedTile.y}</div>`;
-    html += `<div class="panel-note">Выберите здание. Ближайшие свободные крестьяне придут сами.</div>`;
+    html += `<div class="panel-title">${t("panel.buildTitle", {
+      x: selectedTile.x,
+      y: selectedTile.y
+    })}</div>`;
+    html += `<div class="panel-note">${t("panel.buildHint")}</div>`;
     html += `<div class="panel-buttons">`;
 
     for (const kind of BUILD_ORDER) {
@@ -1273,9 +1529,12 @@ function renderCommandPanel() {
       html += button(
         "build",
         { kind },
-        `${def.name}${locked ? " 🔒" : ""}`,
-        def.cost,
         locked
+          ? t("panel.locked", { name: buildingName(kind) })
+          : buildingName(kind),
+        def.cost,
+        locked,
+        kind === "farm" ? "food" : kind === "mine" ? "iron" : "hammer"
       );
     }
 
@@ -1286,7 +1545,9 @@ function renderCommandPanel() {
     const percent = Math.floor((building.progress / BUILD_PROGRESS_MAX) * 100);
     const player = getLocalPlayer();
 
-    html += `<div class="panel-title">${def.name} <span class="panel-hp" data-hp>${Math.max(
+    html += `<div class="panel-title">${icon(
+      building.kind === "town" ? "castle" : building.kind === "barracks" ? "sword" : "hammer"
+    )} ${buildingName(building.kind)} <span class="panel-hp" data-hp>${Math.max(
       0,
       Math.ceil(building.hp)
     )}/${building.maxHp}</span></div>`;
@@ -1297,46 +1558,60 @@ function renderCommandPanel() {
     const ownerPlayer = playerAt(building.owner);
 
     if (enemy) {
-      html += `<div class="panel-note">Чужое здание</div>`;
+      html += `<div class="panel-note">${t("panel.foreign")}</div>`;
     } else if (ally) {
-      html += `<div class="panel-note">Союзное здание · ${escapeHtml(
-        ownerPlayer?.name || `Игрок ${building.owner + 1}`
-      )}</div>`;
-      html += `<div class="panel-note">Передача ресурсов союзнику:</div>`;
+      html += `<div class="panel-note">${t("panel.allyBuilding", {
+        name: playerLabel(ownerPlayer, building.owner)
+      })}</div>`;
+      html += `<div class="panel-note">${t("panel.transferHint")}</div>`;
       html += `<div class="transfer-grid">`;
       for (const key of RESOURCE_KEYS) {
-        html += `<label>${RESOURCE_NAMES[key]}<input type="number" min="0" step="1" value="0" data-transfer-resource="${key}" max="${
+        html += `<label>${resourceName(key)}<input type="number" min="0" step="1" value="0" data-transfer-resource="${key}" max="${
           getResources(world, localSeat)?.[key] || 0
         }"></label>`;
       }
       html += `</div>`;
-      html += `<div class="panel-buttons"><button class="cmd" data-action="transfer" data-target="${building.owner}">Отправить ресурсы</button></div>`;
+      html += `<div class="panel-buttons"><button class="cmd" data-action="transfer" data-target="${building.owner}">${icon(
+        "transfer"
+      )} ${t("panel.sendResources")}</button></div>`;
     } else if (!complete) {
-      html += `<div class="panel-note">Строится — точка сбора после завершения</div>`;
+      html += `<div class="panel-note">${t("panel.underConstruction")}</div>`;
     } else {
       html += `<div class="panel-note">${
         building.rally
-          ? `Точка сбора: ${building.rally.x}:${building.rally.y}`
-          : "Клик по карте — точка сбора"
+          ? t("panel.rally", { x: building.rally.x, y: building.rally.y })
+          : t("panel.rallyHint")
       }</div>`;
+      if (building.hp < building.maxHp) {
+        html += `<div class="panel-note">${t("panel.damaged")}</div>`;
+      }
     }
 
     if (enemy || ally) {
       // у чужого и союзного здания нет меню обучения
     } else if (!complete) {
-      html += `<div class="panel-note" data-progress>Строится: ${percent}%</div>`;
+      html += `<div class="panel-note" data-progress>${t("panel.buildingProgress", {
+        percent
+      })}</div>`;
       if (building.queue.length > 0) {
-        html += `<div class="panel-note">Очередь появится после завершения</div>`;
+        html += `<div class="panel-note">${t("panel.queueAfter")}</div>`;
       }
     } else if (def.trains?.length) {
       html += `<div class="panel-buttons">`;
       for (const unitType of def.trains) {
         const unitDef = UNIT_DEFS[unitType];
-        html += button("train", { unit: unitType }, unitDef.name, unitDef.cost, false);
+        html += button(
+          "train",
+          { unit: unitType },
+          unitName(unitType),
+          unitDef.cost,
+          false,
+          unitType === "archer" ? "bow" : unitType === "villager" ? "villager" : "sword"
+        );
       }
       html += `</div>`;
     } else {
-      html += `<div class="panel-note">Здание готово</div>`;
+      html += `<div class="panel-note">${t("panel.buildingReady")}</div>`;
     }
 
     if (complete && own && building.kind === "town") {
@@ -1348,9 +1623,10 @@ function renderCommandPanel() {
           button(
             "research",
             { tech },
-            techDef.name,
+            techName(tech),
             techDef.cost,
-            !canAfford(world, localSeat, techDef.cost)
+            !canAfford(world, localSeat, techDef.cost),
+            "research"
           )
         );
       }
@@ -1360,19 +1636,21 @@ function renderCommandPanel() {
       }
 
       if (player?.research) {
-        const techDef = TECH_DEFS[player.research.tech];
-        html += `<div class="panel-note" data-research>Исследуется: ${techDef.name} — ${Math.ceil(
-          (player.research.remaining * TICK_MS) / 1000
-        )} с</div>`;
+        html += `<div class="panel-note" data-research>${t("panel.researching", {
+          tech: techName(player.research.tech),
+          seconds: Math.ceil((player.research.remaining * TICK_MS) / 1000)
+        })}</div>`;
       }
     }
 
     if (own && building.queue.length > 0) {
       html += `<div class="queue">`;
       building.queue.forEach((item, index) => {
-        html += `<span class="queue-item" data-queue="${index}">${UNIT_DEFS[item.type].name} — ${Math.ceil(
-          (item.remaining * TICK_MS) / 1000
-        )} с</span>`;
+        html += `<span class="queue-item" data-queue="${index}">${unitName(
+          item.type
+        )} — ${t("queue.seconds", {
+          seconds: Math.ceil((item.remaining * TICK_MS) / 1000)
+        })}</span>`;
       });
       html += `</div>`;
     }
@@ -1384,10 +1662,18 @@ function renderCommandPanel() {
     const totalMaxHp = units.reduce((sum, unit) => sum + unit.maxHp, 0);
 
     if (villagers.length > 0) {
-      html += `<div class="panel-title">Крестьяне: ${villagers.length}</div>`;
-      html += `<div class="panel-note" data-hp>Здоровье: ${Math.ceil(totalHp)}/${totalMaxHp}</div>`;
+      html += `<div class="panel-title">${icon("villager")} ${t("panel.villagers", {
+        n: villagers.length
+      })}</div>`;
+      html += `<div class="panel-note" data-hp>${t("panel.health", {
+        hp: Math.ceil(totalHp),
+        maxHp: totalMaxHp
+      })}</div>`;
       if (carrying) {
-        html += `<div class="panel-note">Несёт: ${carrying.carry} ${RESOURCE_NAMES[carrying.carryType]}</div>`;
+        html += `<div class="panel-note">${t("panel.carrying", {
+          amount: carrying.carry,
+          resource: resourceName(carrying.carryType)
+        })}</div>`;
       }
       html += `<div class="panel-buttons">`;
       for (const kind of BUILD_ORDER) {
@@ -1396,20 +1682,26 @@ function renderCommandPanel() {
         html += button(
           "build",
           { kind },
-          `${def.name}${locked ? " 🔒" : ""}`,
-          def.cost,
           locked
+            ? t("panel.locked", { name: buildingName(kind) })
+            : buildingName(kind),
+          def.cost,
+          locked,
+          kind === "farm" ? "food" : kind === "mine" ? "iron" : "hammer"
         );
       }
       html += `</div>`;
     } else {
       const counts = new Map();
       for (const unit of units) {
-        const name = UNIT_DEFS[unit.type]?.name || unit.type;
+        const name = unitName(unit.type);
         counts.set(name, (counts.get(name) || 0) + 1);
       }
-      html += `<div class="panel-title">Выбрано: ${units.length}</div>`;
-      html += `<div class="panel-note" data-hp>Здоровье: ${Math.ceil(totalHp)}/${totalMaxHp}</div>`;
+      html += `<div class="panel-title">${t("panel.selected", { n: units.length })}</div>`;
+      html += `<div class="panel-note" data-hp>${t("panel.health", {
+        hp: Math.ceil(totalHp),
+        maxHp: totalMaxHp
+      })}</div>`;
       html += `<div class="panel-note">${[...counts.entries()]
         .map(([name, count]) => `${name} ×${count}`)
         .join(" · ")}</div>`;
@@ -1437,21 +1729,26 @@ function refreshCommandPanel() {
   } else if (units.length > 0 && hpElement) {
     const totalHp = units.reduce((sum, unit) => sum + Math.max(0, unit.hp), 0);
     const totalMaxHp = units.reduce((sum, unit) => sum + unit.maxHp, 0);
-    hpElement.textContent = `Здоровье: ${Math.ceil(totalHp)}/${totalMaxHp}`;
+    hpElement.textContent = t("panel.health", {
+      hp: Math.ceil(totalHp),
+      maxHp: totalMaxHp
+    });
   }
 
   if (selectedResourceId) {
     const node = world.resourceNodes.find((item) => item.id === selectedResourceId);
     const amountElement = commandPanel.querySelector("[data-resource-amount]");
-    if (node && amountElement) amountElement.textContent = `Запас: ${resourceAmount(node)}`;
+    if (node && amountElement) {
+      amountElement.textContent = t("panel.amount", { amount: resourceAmount(node) });
+    }
   }
 
   if (building && !isBuildingComplete(building)) {
     const progress = commandPanel.querySelector("[data-progress]");
     if (progress) {
-      progress.textContent = `Строится: ${Math.floor(
-        (building.progress / BUILD_PROGRESS_MAX) * 100
-      )}%`;
+      progress.textContent = t("panel.buildingProgress", {
+        percent: Math.floor((building.progress / BUILD_PROGRESS_MAX) * 100)
+      });
     }
   }
 
@@ -1485,9 +1782,10 @@ function refreshCommandPanel() {
   if (player?.research) {
     const researchElement = commandPanel.querySelector("[data-research]");
     if (researchElement) {
-      researchElement.textContent = `Исследуется: ${
-        TECH_DEFS[player.research.tech].name
-      } — ${Math.ceil((player.research.remaining * TICK_MS) / 1000)} с`;
+      researchElement.textContent = t("panel.researching", {
+        tech: techName(player.research.tech),
+        seconds: Math.ceil((player.research.remaining * TICK_MS) / 1000)
+      });
     }
   }
 
@@ -1495,9 +1793,9 @@ function refreshCommandPanel() {
     for (const element of commandPanel.querySelectorAll("[data-queue]")) {
       const item = building.queue[Number(element.dataset.queue)];
       if (!item) continue;
-      element.textContent = `${UNIT_DEFS[item.type].name} — ${Math.ceil(
-        (item.remaining * TICK_MS) / 1000
-      )} с`;
+      element.textContent = `${unitName(item.type)} — ${t("queue.seconds", {
+        seconds: Math.ceil((item.remaining * TICK_MS) / 1000)
+      })}`;
     }
   }
 }
@@ -1548,7 +1846,7 @@ commandPanel.addEventListener("click", (event) => {
     }
     if (!Number.isInteger(toSeat)) return;
     if (!sendOnlineCommand({ action: "transfer", toSeat, amounts })) {
-      showToast("Нет связи с сервером");
+      showToast(t("toast.noConnection"));
     }
     return;
   }
@@ -1595,7 +1893,6 @@ let last = performance.now();
 let frames = 0;
 let fpsTime = 0;
 let fps = 0;
-let serverBuild = "—";
 
 function isCompactHud() {
   return window.innerWidth < 720;
@@ -1603,6 +1900,9 @@ function isCompactHud() {
 
 function updateResourceBar() {
   if (isSpectator) {
+    const signature = "spectator";
+    if (signature === lastResourceBar) return;
+    lastResourceBar = signature;
     for (const key of Object.keys(resourceElements)) {
       resourceElements[key].textContent = "—";
     }
@@ -1611,14 +1911,19 @@ function updateResourceBar() {
 
   const owner = localSeat ?? 0;
   const resources = getResources(world, owner);
+  const values = {};
   for (const key of Object.keys(resourceElements)) {
     if (key === "population") continue;
-    resourceElements[key].textContent = resources ? resources[key] : "0";
+    values[key] = resources ? String(resources[key]) : "0";
   }
-  resourceElements.population.textContent = `${getPopulation(world, owner)}/${getPopulationCap(
-    world,
-    owner
-  )}`;
+  values.population = `${getPopulation(world, owner)}/${getPopulationCap(world, owner)}`;
+  const signature = Object.values(values).join("|");
+  if (signature === lastResourceBar) return;
+  lastResourceBar = signature;
+
+  for (const key of Object.keys(resourceElements)) {
+    resourceElements[key].textContent = values[key];
+  }
 }
 
 function updateHud(dt) {
@@ -1634,8 +1939,9 @@ function updateHud(dt) {
   updateResourceBar();
 
   const hover = input.hover;
-  const tile = hover ? TERRAIN_INFO[map.tiles[hover.y * map.width + hover.x]] : null;
-  const tileName = tile?.name || "—";
+  const tileValue = hover ? map.tiles[hover.y * map.width + hover.x] : null;
+  const tile = tileValue !== null ? TERRAIN_INFO[tileValue] : null;
+  const tileName = tile ? terrainName(tileValue) : t("editor.none");
   const tileSpeed = tile?.speed ?? 100;
 
   if (hover) {
@@ -1643,11 +1949,26 @@ function updateHud(dt) {
     const building = buildingAtTile(world, hover.x, hover.y);
     let extra = "";
     if (node) extra = ` · ${resourceTitle(node)} ${resourceAmount(node)}`;
-    else if (building) extra = ` · ${BUILDING_DEFS[building.kind].name}`;
-    const speedNote = tileSpeed < 100 ? ` · скорость ${tileSpeed}%` : "";
-    tileInfo.textContent = `${hover.x}:${hover.y} • ${tileName}${speedNote}${extra} • выбрано: ${selected.size}`;
+    else if (building) extra = ` · ${buildingName(building.kind)}`;
+    const speedNote = tileSpeed < 100 ? t("tile.speed", { speed: tileSpeed }) : "";
+    const text = t("tile.info", {
+      x: hover.x,
+      y: hover.y,
+      terrain: tileName,
+      speed: speedNote,
+      extra,
+      count: selected.size
+    });
+    if (text !== lastTileInfo) {
+      tileInfo.textContent = text;
+      lastTileInfo = text;
+    }
   } else {
-    tileInfo.textContent = `выбрано: ${selected.size}`;
+    const text = t("tile.selected", { count: selected.size });
+    if (text !== lastTileInfo) {
+      tileInfo.textContent = text;
+      lastTileInfo = text;
+    }
   }
 
   panelTimer += dt;
@@ -1720,32 +2041,33 @@ function updateGameOver() {
 
   const draw = world.result.winner === null;
   const victory = !draw && !isSpectator && world.result.winner === localTeam;
-  const winnerName = draw
-    ? ""
-    : `команды ${world.result.winner}`;
+  const reason = world.result.reason ? t(world.result.reason) : "";
 
   if (mode === "online") clearOnlineSession();
 
   gameOverOverlay.classList.remove("hidden");
   gameOverTitle.textContent = draw
-    ? "Ничья"
+    ? t("gameover.draw")
     : isSpectator
-      ? "Матч завершён"
+      ? t("gameover.spectator")
       : victory
-        ? "Победа!"
-        : "Поражение";
+        ? t("gameover.win")
+        : t("gameover.lose");
   gameOverTitle.className = draw
     ? "game-over-defeat"
     : victory || isSpectator
       ? "game-over-victory"
       : "game-over-defeat";
   gameOverReason.textContent = draw
-    ? world.result.reason || "Все ратуши уничтожены"
+    ? reason || t("result.allTowns")
     : isSpectator
-      ? `Победила ${winnerName}`
+      ? t("gameover.winnerTeam", { team: world.result.winner })
       : victory
-        ? `${world.result.reason || "Победа"}. Победила ${winnerName}.`
-        : world.result.reason || "Ваша ратуша уничтожена";
+        ? t("gameover.yourWin", {
+            reason: reason || t("gameover.win"),
+            team: world.result.winner
+          })
+        : reason || t("gameover.yourTown");
 }
 
 function frame(now) {
@@ -1774,8 +2096,16 @@ function frame(now) {
   updateGameOver();
 
   if (world.terrainVersion !== renderer.terrainVersion) {
-    renderer.rebake();
-    minimap.setTerrain(renderer.terrain);
+    const changes = Array.isArray(world.terrainChanges) ? world.terrainChanges : [];
+    if (world.forceTerrainRebake || changes.length === 0) {
+      renderer.rebake();
+      minimap.setTerrain(renderer.terrain, renderer);
+      world.forceTerrainRebake = false;
+    } else {
+      for (const change of changes) renderer.patchTerrain(change.x, change.y);
+      world.terrainChanges.length = 0;
+      renderer.terrainVersion = world.terrainVersion;
+    }
   }
 
   if (marker && now > marker.until) marker = null;
@@ -1803,12 +2133,7 @@ function frame(now) {
 connectNetwork({
   onStatus(status, text) {
     netDot.className = `dot ${status}`;
-    if (!isCompactHud()) {
-      netText.textContent = text;
-    } else {
-      netText.textContent =
-        status === "online" ? "онлайн" : status === "pending" ? "подключение…" : "нет связи";
-    }
+    updateNetText(status);
 
     if (status === "online" && onlineSession) {
       sendMessage({
@@ -1824,9 +2149,7 @@ connectNetwork({
       case "hello":
         if (message.build) {
           serverBuild = `${message.build}`;
-          netText.textContent = isCompactHud()
-            ? "онлайн"
-            : `сервер онлайн • ${message.build}`;
+          updateNetText("online");
         }
         break;
 
@@ -1848,33 +2171,39 @@ connectNetwork({
         break;
 
       case "notice":
-        showToast(message.message || "");
+        showToast(serverText(message));
         break;
 
       case "opponentDisconnected":
         if (!lobbyPanel.classList.contains("hidden")) {
-          lobbyStatus.textContent = message.message || "Соперник отключился";
+          lobbyStatus.textContent = serverText(message);
         }
-        showToast(message.message || "Соперник отключился");
+        showToast(serverText(message));
         break;
 
       case "roomClosed":
         handleRoomClosed(message);
         break;
 
-      case "error":
-        if (onlineSession && /комнат|rejoin|места/i.test(message.message || "")) {
+      case "error": {
+        const text = serverText(message) || t("toast.error");
+        const fatal =
+          ["roomNotFound", "rejoinFailed", "noSeats", "roomClosed", "matchRunning"].includes(
+            message.code
+          ) || /комнат|rejoin|места/i.test(message.message || "");
+        if (onlineSession && fatal) {
           clearOnlineSession();
           onlineMatch = null;
           currentLobby = null;
           gameStarted = false;
         }
-        setMenuStatus(message.message || "Ошибка");
-        if (gameStarted) showToast(message.message || "Ошибка");
+        setMenuStatus(text);
+        if (gameStarted) showToast(text);
         if (startMenu.classList.contains("hidden") && !gameStarted) {
           showModes();
         }
         break;
+      }
 
       default:
         break;

@@ -11,6 +11,8 @@ export const CARRY_CAPACITY = 10;
 export const GATHER_PER_TICK = 2; // 0.4 ресурса в секунду
 export const BUILD_PROGRESS_MAX = 10000;
 export const BUILD_PER_BUILDER_TICK = 10; // 2% в секунду на строителя
+export const REPAIR_PER_BUILDER_TICK = 3; // ремонт медленнее строительства
+export const AUTO_ASSIST_RADIUS = 10;
 
 export const RESOURCE_KEYS = ["food", "wood", "gold", "stone", "iron"];
 
@@ -334,7 +336,9 @@ export function createEmptyWorld(map) {
     nextBuildingId: 1,
     nextResourceId: 1,
     terrainVersion: 0,
-    tick: 0
+    terrainChanges: [],
+    tick: 0,
+    assistCursor: 0
   };
 }
 
@@ -443,7 +447,9 @@ export function createDemoWorld(map, options = {}) {
     nextBuildingId: 1,
     nextResourceId: 1,
     terrainVersion: 0,
-    tick: 0
+    terrainChanges: [],
+    tick: 0,
+    assistCursor: 0
   };
 
   for (const seat of seats) {
@@ -471,9 +477,10 @@ export function createDemoWorld(map, options = {}) {
         owner: seat.id,
         team: seat.team,
         difficulty: seat.difficulty,
-        decisionTimer: 0,
+        decisionTimer: (seat.id * 9) % 30,
         attackTimer: 0,
         unitToggle: 0,
+        villagerCursor: 0,
         truceUntil: options.aiTruceTicks ?? 0
       });
     }
@@ -694,6 +701,9 @@ function depleteResourceNode(world, node) {
   world.blocked[index] = 0;
   world.map.tiles[index] = node.type === "stone" ? TERRAIN.DIRT : TERRAIN.GRASS;
   world.terrainVersion += 1;
+  if (Array.isArray(world.terrainChanges)) {
+    world.terrainChanges.push({ x: node.tx, y: node.ty });
+  }
 }
 
 export function resourceById(world, id) {
@@ -1113,7 +1123,8 @@ export function issueGather(world, unitIds, resourceId) {
 
 export function issueBuild(world, unitIds, buildingId) {
   const building = buildingById(world, buildingId);
-  if (!building || isBuildingComplete(building)) return false;
+  if (!building) return false;
+  if (isBuildingComplete(building) && building.hp >= building.maxHp) return false;
 
   const villagers = world.units
     .filter((unit) => unitIds.includes(unit.id) && unit.type === "villager")
@@ -1525,17 +1536,22 @@ function tickAI(world) {
         isBuildingComplete(building)
     );
 
-    for (const unit of world.units) {
-      if (
-        unit.owner !== ai.owner ||
-        unit.type !== "villager" ||
-        unit.task ||
-        unit.path.length > 0
-      ) {
-        continue;
+    const idleVillagers = world.units.filter(
+      (unit) =>
+        unit.owner === ai.owner &&
+        unit.type === "villager" &&
+        !unit.task &&
+        unit.path.length === 0
+    );
+    if (idleVillagers.length > 0) {
+      const start = (ai.villagerCursor || 0) % idleVillagers.length;
+      const batch = Math.min(3, idleVillagers.length);
+      for (let index = 0; index < batch; index++) {
+        const unit = idleVillagers[(start + index) % idleVillagers.length];
+        const node = nearestResourceFor(world, unit, ["food", "wood", "gold"]);
+        if (node) issueGather(world, [unit.id], node.id);
       }
-      const node = nearestResourceFor(world, unit, ["food", "wood", "gold"]);
-      if (node) issueGather(world, [unit.id], node.id);
+      ai.villagerCursor = start + batch;
     }
 
     const villagers = world.units.filter(
@@ -1592,9 +1608,9 @@ function checkResult(world) {
   const alive = teams.filter((team) => (townsByTeam.get(team) || 0) > 0);
 
   if (alive.length === 0) {
-    world.result = { winner: null, reason: "Все ратуши уничтожены" };
+    world.result = { winner: null, reason: "result.allTowns" };
   } else if (alive.length === 1) {
-    world.result = { winner: alive[0], reason: "Последняя ратуша уцелела" };
+    world.result = { winner: alive[0], reason: "result.lastTown" };
   }
 }
 
@@ -1729,7 +1745,7 @@ function tickBuildTask(world, unit) {
   if (!task || task.type !== "build") return;
 
   const building = buildingById(world, task.buildingId);
-  if (!building || isBuildingComplete(building)) {
+  if (!building || (isBuildingComplete(building) && building.hp >= building.maxHp)) {
     unit.task = null;
     return;
   }
@@ -1773,7 +1789,9 @@ function tickUnitTasks(world) {
 
 function tickConstruction(world) {
   for (const building of world.buildings) {
-    if (isBuildingComplete(building)) continue;
+    const wasComplete = isBuildingComplete(building);
+    const damaged = building.hp < building.maxHp;
+    if (wasComplete && !damaged) continue;
 
     let builders = 0;
     for (const unit of world.units) {
@@ -1787,22 +1805,73 @@ function tickConstruction(world) {
       }
     }
 
-    if (builders > 0) {
+    if (builders === 0) continue;
+
+    if (!wasComplete) {
       building.progress = Math.min(
         BUILD_PROGRESS_MAX,
         building.progress + builders * BUILD_PER_BUILDER_TICK
       );
+    } else {
+      building.hp = Math.min(
+        building.maxHp,
+        building.hp + builders * REPAIR_PER_BUILDER_TICK
+      );
     }
 
-    if (isBuildingComplete(building)) {
+    const complete = isBuildingComplete(building);
+    const repaired = building.hp >= building.maxHp;
+    if (complete && !wasComplete) {
       if (building.kind === "farm") addFarmFood(world, building);
       if (building.kind === "mine") activateMineDeposit(world, building);
+    }
+
+    if ((complete && !wasComplete) || (complete && repaired)) {
       for (const unit of world.units) {
         if (unit.task?.type === "build" && unit.task.buildingId === building.id) {
           unit.task = null;
         }
       }
     }
+  }
+}
+
+function tickAutoAssist(world) {
+  if (world.tick % 5 !== 0) return;
+
+  const idle = world.units.filter(
+    (unit) =>
+      unit.type === "villager" &&
+      !unit.task &&
+      unit.path.length === 0
+  );
+  if (idle.length === 0) return;
+
+  const start = (world.assistCursor || 0) % idle.length;
+  world.assistCursor = start + 4;
+
+  for (let index = 0; index < Math.min(4, idle.length); index++) {
+    const unit = idle[(start + index) % idle.length];
+    if (unit.task) continue;
+    const tile = unitTile(unit);
+    let best = null;
+    let bestDistance = Infinity;
+
+    for (const building of world.buildings) {
+      if ((building.owner ?? building.team) !== unit.owner) continue;
+      const needsWork =
+        !isBuildingComplete(building) || building.hp < building.maxHp;
+      if (!needsWork) continue;
+      const bx = Math.max(building.tx, Math.min(building.tx + building.w - 1, tile.x));
+      const by = Math.max(building.ty, Math.min(building.ty + building.h - 1, tile.y));
+      const distance = Math.max(Math.abs(bx - tile.x), Math.abs(by - tile.y));
+      if (distance <= AUTO_ASSIST_RADIUS && distance < bestDistance) {
+        best = building;
+        bestDistance = distance;
+      }
+    }
+
+    if (best) issueBuild(world, [unit.id], best.id);
   }
 }
 
@@ -1982,6 +2051,7 @@ export function tickWorld(world) {
   tickCombat(world);
   tickConstruction(world);
   tickProduction(world);
+  tickAutoAssist(world);
   tickResearch(world);
   tickAI(world);
   tickEffects(world);

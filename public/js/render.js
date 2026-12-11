@@ -821,6 +821,9 @@ export class WorldRenderer {
     this.worldWidth = baked.width;
     this.worldHeight = baked.height;
     this.terrainVersion = world.terrainVersion;
+    this.resourceDrawables = null;
+    this.resourceSignature = "";
+    this.drawables = [];
   }
 
   rebake() {
@@ -830,6 +833,58 @@ export class WorldRenderer {
     this.worldWidth = baked.width;
     this.worldHeight = baked.height;
     this.terrainVersion = this.world.terrainVersion;
+    this.resourceDrawables = null;
+    this.resourceSignature = "";
+  }
+
+  patchTerrain(tx, ty) {
+    if (
+      tx < 0 ||
+      ty < 0 ||
+      tx >= this.map.width ||
+      ty >= this.map.height
+    ) {
+      return;
+    }
+
+    const ctx = this.terrain.getContext("2d");
+    const point = tileToProjected(tx, ty);
+    const centerX = point.x + this.offsetX;
+    ctx.clearRect(
+      centerX - TILE_W / 2 - 2,
+      point.y - 2,
+      TILE_W + 4,
+      TILE_H + 6
+    );
+
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const x = tx + dx;
+        const y = ty + dy;
+        if (x < 0 || y < 0 || x >= this.map.width || y >= this.map.height) continue;
+        const p = tileToProjected(x, y);
+        drawTile(
+          ctx,
+          p.x + this.offsetX,
+          p.y,
+          this.map.tiles[y * this.map.width + x],
+          hash2(x, y)
+        );
+      }
+    }
+
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.07)";
+    ctx.lineWidth = 1;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const x = tx + dx;
+        const y = ty + dy;
+        if (x < 0 || y < 0 || x >= this.map.width || y >= this.map.height) continue;
+        const p = tileToProjected(x, y);
+        diamondPath(ctx, p.x + this.offsetX, p.y);
+        ctx.stroke();
+      }
+    }
   }
 
   drawHover(ctx, hover, zoom) {
@@ -863,14 +918,58 @@ export class WorldRenderer {
       view.dpr * offsetScreenY
     );
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(this.terrain, 0, 0);
+
+    // Рисуем только видимую часть большой изометрической карты.
+    const pad = 96;
+    const halfW = view.width / (2 * zoom);
+    const halfH = view.height / (2 * zoom);
+    const centerX = camera.x + this.offsetX;
+    const sourceX = Math.max(0, Math.floor(centerX - halfW - pad));
+    const sourceY = Math.max(0, Math.floor(camera.y - halfH - pad));
+    const sourceRight = Math.min(
+      this.terrain.width,
+      Math.ceil(centerX + halfW + pad)
+    );
+    const sourceBottom = Math.min(
+      this.terrain.height,
+      Math.ceil(camera.y + halfH + pad)
+    );
+    const sourceW = sourceRight - sourceX;
+    const sourceH = sourceBottom - sourceY;
+    if (sourceW > 0 && sourceH > 0) {
+      ctx.drawImage(
+        this.terrain,
+        sourceX,
+        sourceY,
+        sourceW,
+        sourceH,
+        sourceX,
+        sourceY,
+        sourceW,
+        sourceH
+      );
+    }
 
     for (const unit of this.world.units) {
       if (state.selected.has(unit.id)) drawPath(ctx, unit, this.offsetX);
     }
 
-    const drawables = createResourceDrawables(this.world);
+    const firstResource = this.world.resourceNodes[0]?.id || 0;
+    const lastResource =
+      this.world.resourceNodes[this.world.resourceNodes.length - 1]?.id || 0;
+    const resourceSignature = `${this.world.resourceNodes.length}:${this.world.terrainVersion}:${firstResource}:${lastResource}`;
+    if (
+      !this.resourceDrawables ||
+      resourceSignature !== this.resourceSignature
+    ) {
+      this.resourceDrawables = createResourceDrawables(this.world);
+      this.resourceSignature = resourceSignature;
+    }
+
     const occluding = findOccludingBuildings(this.world, this.offsetX);
+    const drawables = this.drawables;
+    drawables.length = 0;
+    for (const resource of this.resourceDrawables) drawables.push(resource);
 
     for (const building of this.world.buildings) {
       drawables.push({

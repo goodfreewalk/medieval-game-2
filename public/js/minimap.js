@@ -2,6 +2,8 @@ import { tileToProjected, projectedToTile } from "./shared/iso.js";
 import { SUB } from "./shared/world.js";
 import { playerColorValue } from "./shared/constants.js";
 
+const THUMB_MAX = 256;
+
 function ownerColor(world, owner) {
   const player = world.players.find((item) => item.id === owner);
   return playerColorValue(player?.color);
@@ -13,25 +15,60 @@ export class Minimap {
     this.ctx = canvas.getContext("2d");
     this.map = map;
     this.terrain = renderer.terrain;
-    this.offsetX = renderer.offsetX;
-    this.worldWidth = renderer.worldWidth;
-    this.worldHeight = renderer.worldHeight;
+    this.thumb = null;
     this.padding = 8;
-    this.scale = Math.min(
-      (canvas.width - this.padding * 2) / this.worldWidth,
-      (canvas.height - this.padding * 2) / this.worldHeight
-    );
-    this.drawWidth = this.worldWidth * this.scale;
-    this.drawHeight = this.worldHeight * this.scale;
-    this.originX = (canvas.width - this.drawWidth) / 2;
-    this.originY = (canvas.height - this.drawHeight) / 2;
     this.camera = null;
     this.getView = null;
     this.dragging = false;
+    this.setTerrain(renderer.terrain, renderer);
   }
 
-  setTerrain(terrain) {
+  refreshMetrics(renderer) {
+    this.offsetX = renderer.offsetX;
+    this.worldWidth = renderer.worldWidth;
+    this.worldHeight = renderer.worldHeight;
+    this.scale = Math.min(
+      (this.canvas.width - this.padding * 2) / this.worldWidth,
+      (this.canvas.height - this.padding * 2) / this.worldHeight
+    );
+    this.drawWidth = this.worldWidth * this.scale;
+    this.drawHeight = this.worldHeight * this.scale;
+    this.originX = (this.canvas.width - this.drawWidth) / 2;
+    this.originY = (this.canvas.height - this.drawHeight) / 2;
+  }
+
+  buildThumbnail() {
+    const scale = Math.min(
+      THUMB_MAX / this.worldWidth,
+      THUMB_MAX / this.worldHeight
+    );
+    const thumb = document.createElement("canvas");
+    thumb.width = Math.max(1, Math.round(this.worldWidth * scale));
+    thumb.height = Math.max(1, Math.round(this.worldHeight * scale));
+    const ctx = thumb.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(
+      this.terrain,
+      0,
+      0,
+      this.worldWidth,
+      this.worldHeight,
+      0,
+      0,
+      thumb.width,
+      thumb.height
+    );
+    this.thumb = thumb;
+  }
+
+  setTerrain(terrain, renderer = null) {
     this.terrain = terrain;
+    if (renderer) {
+      this.refreshMetrics(renderer);
+      this.buildThumbnail();
+    } else if (!this.thumb && this.worldWidth > 0) {
+      this.buildThumbnail();
+    }
   }
 
   bind(camera, getView) {
@@ -101,17 +138,16 @@ export class Minimap {
     ctx.rect(0, 0, width, height);
     ctx.clip();
 
-    ctx.drawImage(
-      this.terrain,
-      0,
-      0,
-      this.worldWidth,
-      this.worldHeight,
-      this.originX,
-      this.originY,
-      this.drawWidth,
-      this.drawHeight
-    );
+    if (!this.thumb) this.buildThumbnail();
+    if (this.thumb) {
+      ctx.drawImage(
+        this.thumb,
+        this.originX,
+        this.originY,
+        this.drawWidth,
+        this.drawHeight
+      );
+    }
 
     for (const unit of world.units) {
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);

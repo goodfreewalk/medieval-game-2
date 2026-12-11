@@ -126,7 +126,7 @@ function makeSeatToken() {
 }
 
 function defaultTeam(slot) {
-  return (slot % 2) + 1;
+  return slot + 1;
 }
 
 function defaultColor(slot) {
@@ -344,16 +344,16 @@ function broadcastSnapshot(room, fullResources = false) {
   }
 }
 
-function closeRoom(room, reason) {
+function closeRoom(room, reason, code = null) {
   if (room.interval) clearInterval(room.interval);
   if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
 
   for (const player of room.players) {
-    send(player.ws, { type: "roomClosed", reason });
+    send(player.ws, { type: "roomClosed", reason, code });
     if (player.ws) player.ws.meta = { roomCode: null };
   }
   for (const spectator of room.spectators) {
-    send(spectator.ws, { type: "roomClosed", reason });
+    send(spectator.ws, { type: "roomClosed", reason, code });
     if (spectator.ws) spectator.ws.meta = { roomCode: null };
   }
 
@@ -366,7 +366,7 @@ function scheduleCleanup(room) {
 
   room.cleanupTimer = setTimeout(() => {
     if (!room.players.some((player) => player.connected)) {
-      closeRoom(room, "Комната закрыта: все игроки отключились");
+      closeRoom(room, "Комната закрыта: все игроки отключились", "allDisconnected");
     }
   }, DISCONNECT_GRACE_MS);
 }
@@ -526,9 +526,10 @@ function applyCommand(room, player, command) {
 
   if (command.action === "build") {
     const building = buildingById(world, command.buildingId);
-    if (!building || building.team !== player.team || isBuildingComplete(building)) return;
+    if (!building || building.team !== player.team) return;
+    if (isBuildingComplete(building) && building.hp >= building.maxHp) return;
     const units = commandableUnits(world, player, command.unitIds).filter(
-      (unit) => unit.type === "villager"
+      (unit) => unit.type === "villager" && unit.task?.type !== "build"
     );
     if (units.length === 0) return;
     issueBuild(world, units.map((unit) => unit.id), building.id);
@@ -579,6 +580,8 @@ function applyCommand(room, player, command) {
       if (recipient && recipient.connected) {
         send(recipient.ws, {
           type: "notice",
+          code: "transferReceived",
+          params: { name: player.name },
           message: `${player.name} передал вам ресурсы`
         });
       }
@@ -597,11 +600,17 @@ function applyCommand(room, player, command) {
     if (!def) return;
 
     let units = commandableUnits(world, player, command.unitIds).filter(
-      (unit) => unit.type === "villager"
+      (unit) => unit.type === "villager" && unit.task?.type !== "build"
     );
     if (units.length === 0) {
       units = world.units
-        .filter((unit) => unit.owner === player.slot && unit.type === "villager")
+        .filter(
+          (unit) =>
+            unit.owner === player.slot &&
+            unit.type === "villager" &&
+            !unit.task &&
+            unit.path.length === 0
+        )
         .sort((first, second) => {
           const firstDistance =
             Math.abs(first.x / SUB - command.tx) + Math.abs(first.y / SUB - command.ty);
@@ -1137,12 +1146,12 @@ function handleLeaveRoom(socket, room, player, spectator) {
 
   if (!player) return;
   if (player.slot === 0) {
-    closeRoom(room, "Хозяин покинул комнату");
+    closeRoom(room, "Хозяин покинул комнату", "hostLeft");
     return;
   }
 
   if (room.world) {
-    closeRoom(room, "Игрок покинул матч");
+    closeRoom(room, "Игрок покинул матч", "playerLeft");
     return;
   }
 
@@ -1180,6 +1189,8 @@ function handleDisconnect(socket) {
       if (other !== player && other.connected) {
         send(other.ws, {
           type: "opponentDisconnected",
+          code: "opponentDisconnected",
+          params: { name: player.name },
           message: `${player.name} отключился. Ждём переподключения…`
         });
       }

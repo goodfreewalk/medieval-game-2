@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Битва замков II</title>
+  <title>Королевская власть — Royal Power</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏰</text></svg>">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -12,36 +12,37 @@
 
   <header class="hud hud-top">
     <div class="brand">
-      <span class="brand-mark">🏰</span>
+      <span class="brand-mark" data-icon="castle"></span>
       <div>
-        <h1>Битва замков II</h1>
+        <h1 data-i18n="app.title">Королевская власть</h1>
         <p id="buildLine">сборка …</p>
       </div>
     </div>
     <div class="status">
       <span id="netDot" class="dot"></span>
       <span id="netText">подключение…</span>
+      <select id="languageSelect" class="lang-select" aria-label="Language"></select>
     </div>
   </header>
 
   <div id="resourceBar" class="hud hud-resources">
-    <span class="res" title="Еда"><i class="res-dot food"></i><b id="resFood">0</b><small>ед.</small></span>
-    <span class="res" title="Дерево"><i class="res-dot wood"></i><b id="resWood">0</b><small>дер.</small></span>
-    <span class="res" title="Золото"><i class="res-dot gold"></i><b id="resGold">0</b><small>зол.</small></span>
-    <span class="res" title="Камень"><i class="res-dot stone"></i><b id="resStone">0</b><small>кам.</small></span>
-    <span class="res" title="Железо"><i class="res-dot iron"></i><b id="resIron">0</b><small>жел.</small></span>
-    <span class="res res-pop" title="Население"><i class="res-dot pop"></i><b id="resPop">0/0</b><small>чел.</small></span>
+    <span class="res" data-i18n-title="res.food"><span class="res-icon food" data-icon="food"></span><b id="resFood">0</b><small data-i18n="res.short.food">ед.</small></span>
+    <span class="res" data-i18n-title="res.wood"><span class="res-icon wood" data-icon="wood"></span><b id="resWood">0</b><small data-i18n="res.short.wood">дер.</small></span>
+    <span class="res" data-i18n-title="res.gold"><span class="res-icon gold" data-icon="gold"></span><b id="resGold">0</b><small data-i18n="res.short.gold">зол.</small></span>
+    <span class="res" data-i18n-title="res.stone"><span class="res-icon stone" data-icon="stone"></span><b id="resStone">0</b><small data-i18n="res.short.stone">кам.</small></span>
+    <span class="res" data-i18n-title="res.iron"><span class="res-icon iron" data-icon="iron"></span><b id="resIron">0</b><small data-i18n="res.short.iron">жел.</small></span>
+    <span class="res res-pop" data-i18n-title="res.population"><span class="res-icon population" data-icon="population"></span><b id="resPop">0/0</b><small data-i18n="res.short.population">чел.</small></span>
   </div>
 
   <div class="hud hud-hint">
-    <span><b>ЛКМ</b> — выбор и рамка</span>
-    <span><b>ПКМ</b> — приказ</span>
-    <span><b>СКМ / WASD</b> — камера</span>
-    <span><b>Колесо</b> — зум</span>
-    <span><b>F3</b> — отладка</span>
+    <span data-i18n="hud.hint.select">ЛКМ — выбор и рамка</span>
+    <span data-i18n="hud.hint.order">ПКМ — приказ</span>
+    <span data-i18n="hud.hint.camera">СКМ / WASD — камера</span>
+    <span data-i18n="hud.hint.zoom">Колесо — зум</span>
+    <span data-i18n="hud.hint.debug">F3 — отладка</span>
   </div>
 
-  <canvas id="minimap" class="hud hud-minimap" width="190" height="190" aria-label="Миникарта"></canvas>
+  <canvas id="minimap" class="hud hud-minimap" width="190" height="190" data-i18n-aria="hud.minimap"></canvas>
   <div id="commandPanel" class="hud hud-commands hidden"></div>
   <div id="toast" class="hud toast hidden"></div>
   <div id="tileInfo" class="hud hud-tile"></div>
@@ -49,38 +50,44 @@
 
   <div id="startMenu" class="start-menu">
     <div class="start-card">
-      <p class="start-eyebrow">Серия «Битва замков»</p>
-      <h2>Битва замков II</h2>
-      <p class="start-sub">Средневековая стратегия в реальном времени</p>
+      <p class="start-eyebrow" data-i18n="app.english">Royal Power</p>
+      <h2 data-i18n="app.title">Королевская власть</h2>
+      <p class="start-sub" data-i18n="app.subtitle">Средневековая стратегия в реальном времени</p>
+      <div class="start-lang">
+        <span data-i18n="language.label">Язык</span>
+        <select id="languageSelectMenu" class="lang-select-menu" aria-label="Language"></select>
+      </div>
 
       <div id="onlinePanel" class="start-section">
-        <input id="playerName" maxlength="24" placeholder="Ваше имя">
+        <input id="playerName" maxlength="24" data-i18n-placeholder="name.placeholder" placeholder="Ваше имя">
         <div class="start-row">
-          <button id="createRoomBtn" class="start-primary">Создать комнату</button>
+          <button id="createRoomBtn" class="start-primary"><span data-icon="plus"></span><span data-i18n="room.create">Создать комнату</span></button>
         </div>
         <div class="start-row">
-          <input id="roomCodeInput" maxlength="4" placeholder="Код комнаты">
-          <button id="joinRoomBtn">Войти</button>
+          <input id="roomCodeInput" maxlength="4" data-i18n-placeholder="room.code" placeholder="Код комнаты">
+          <button id="joinRoomBtn"><span data-icon="door"></span><span data-i18n="room.join">Войти</span></button>
         </div>
         <div class="start-row">
-          <button id="joinSpectatorBtn">Смотреть как наблюдатель</button>
+          <button id="joinSpectatorBtn"><span data-icon="eye"></span><span data-i18n="room.spectate">Смотреть как наблюдатель</span></button>
         </div>
-        <p class="start-hint">До 6 игроков и 4 наблюдателей. Карта, места, команды, цвета и боты настраиваются в лобби.</p>
+        <p class="start-hint" data-i18n="room.hint">До 6 игроков и 4 наблюдателей. Карта, места, команды, цвета и боты настраиваются в лобби.</p>
       </div>
 
       <div id="lobbyPanel" class="start-section hidden">
-        <div class="lobby-code">Комната <b id="lobbyCode">—</b></div>
+        <div class="lobby-code"><span data-icon="castle"></span><span data-i18n="room.label">Комната</span> <b id="lobbyCode">—</b></div>
         <div class="lobby-map">
-          <span>Карта:</span>
+          <span data-icon="map"></span>
+          <span data-i18n="map.label">Карта:</span>
           <b id="lobbyMapName">—</b>
           <select id="lobbyMapSelect" class="hidden"></select>
         </div>
+        <canvas id="lobbyMapPreview" class="lobby-map-preview" width="380" height="230"></canvas>
         <ul id="lobbyPlayers" class="lobby-players"></ul>
-        <p class="lobby-spectators">Наблюдатели: <span id="lobbySpectators">—</span></p>
+        <p class="lobby-spectators"><span data-icon="eye"></span><span data-i18n="spectators.label">Наблюдатели:</span> <span id="lobbySpectators">—</span></p>
         <div class="start-actions">
-          <button id="readyBtn">Готов</button>
-          <button id="startGameBtn" class="start-primary">Начать игру</button>
-          <button id="leaveLobbyBtn">Выйти</button>
+          <button id="readyBtn"><span data-icon="check"></span><span id="readyBtnText" data-i18n="ready">Готов</span></button>
+          <button id="startGameBtn" class="start-primary"><span data-icon="play"></span><span data-i18n="startGame">Начать игру</span></button>
+          <button id="leaveLobbyBtn"><span data-icon="leave"></span><span data-i18n="leave">Выйти</span></button>
         </div>
         <p id="lobbyStatus" class="start-status"></p>
       </div>
@@ -93,7 +100,7 @@
     <div class="game-over-card">
       <h2 id="gameOverTitle"></h2>
       <p id="gameOverReason"></p>
-      <button id="playAgainBtn">Играть снова</button>
+      <button id="playAgainBtn"><span data-icon="play"></span><span data-i18n="playAgain">Играть снова</span></button>
     </div>
   </div>
 
