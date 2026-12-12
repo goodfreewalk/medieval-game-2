@@ -185,6 +185,8 @@ const DICTIONARIES = {
     "panel.buildTitle": "Пустая клетка {x}:{y}",
     "panel.buildHint": "Выберите здание. Ближайшие свободные крестьяне придут сами.",
     "panel.spacingHint": "Оставьте проход: 2 клетки от ратуши, 1 клетка от зданий и руды.",
+    "panel.buildMenu": "Строить",
+    "panel.hideBuildMenu": "Скрыть стройку",
     "panel.amount": "Запас: {amount}",
     "panel.rich": "Богатое месторождение 2×2.",
     "panel.richDepleted": "Поверхность истощена: добыча замедлена. Постройте шахту.",
@@ -213,6 +215,7 @@ const DICTIONARIES = {
     "panel.villagers": "Крестьяне: {n}",
     "panel.selected": "Выбрано: {n}",
     "panel.health": "Здоровье: {hp}/{maxHp}",
+    "panel.combatStats": "Атака: {attack} · Защита: {armor}",
     "panel.carrying": "Несёт: {amount} {resource}",
     "panel.locked": "{name} 🔒",
 
@@ -282,6 +285,7 @@ const DICTIONARIES = {
     "toast.enterCode": "Введите код комнаты",
     "toast.transferFailed": "Не удалось передать ресурсы: проверьте союзника и суммы",
     "toast.transferReceived": "{name} передал вам ресурсы",
+    "toast.transferSent": "Ресурсы отправлены союзнику",
     "toast.opponentDisconnected": "{name} отключился. Ждём переподключения…",
     "toast.roomClosed": "Комната закрыта",
     "toast.error": "Ошибка",
@@ -494,6 +498,8 @@ const DICTIONARIES = {
     "panel.buildTitle": "Empty tile {x}:{y}",
     "panel.buildHint": "Choose a building. Nearby free villagers will come automatically.",
     "panel.spacingHint": "Leave a passage: 2 tiles from the town hall, 1 tile from buildings and ore.",
+    "panel.buildMenu": "Build",
+    "panel.hideBuildMenu": "Hide construction",
     "panel.amount": "Remaining: {amount}",
     "panel.rich": "Rich 2×2 deposit.",
     "panel.richDepleted": "Surface depleted: gathering is slowed. Build a mine.",
@@ -522,6 +528,7 @@ const DICTIONARIES = {
     "panel.villagers": "Villagers: {n}",
     "panel.selected": "Selected: {n}",
     "panel.health": "Health: {hp}/{maxHp}",
+    "panel.combatStats": "Attack: {attack} · Defense: {armor}",
     "panel.carrying": "Carrying: {amount} {resource}",
     "panel.locked": "{name} 🔒",
 
@@ -591,6 +598,7 @@ const DICTIONARIES = {
     "toast.enterCode": "Enter room code",
     "toast.transferFailed": "Transfer failed: check the ally and amounts",
     "toast.transferReceived": "{name} sent you resources",
+    "toast.transferSent": "Resources sent to an ally",
     "toast.opponentDisconnected": "{name} disconnected. Waiting for reconnect…",
     "toast.roomClosed": "Room closed",
     "toast.error": "Error",
@@ -730,6 +738,9 @@ export function serverText(message) {
   }
   if (message.code === "transferReceived") {
     return t("toast.transferReceived", { name: message.params?.name || "" });
+  }
+  if (message.code === "transferSent") {
+    return t("toast.transferSent");
   }
   if (message.code === "opponentDisconnected") {
     return t("toast.opponentDisconnected", { name: message.params?.name || "" });

@@ -1,0 +1,11 @@
+{
+  "name": "Королевская власть — Royal Power",
+  "short_name": "Королевская власть",
+  "description": "Браузерная средневековая стратегия",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#0a0d0b",
+  "theme_color": "#0a0d0b"
+}

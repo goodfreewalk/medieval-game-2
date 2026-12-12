@@ -12,6 +12,7 @@ import {
   managerSendToConstruction,
   applyHelperCommand,
   ensureHelpers,
+  celebrateTransfer,
   getPopulation,
   getPopulationCap,
   UNIT_DEFS
@@ -42,7 +43,7 @@ test("управляющий распределяет свободных кре�
 
 test("управляющий отправляет свободных крестьян на стройку", () => {
   const world = freshWorld();
-  const house = placeBuilding(world, 0, "house", 20, 20);
+  const house = placeBuilding(world, 0, "house", 30, 12);
   assert.ok(house);
   assert.equal(house.progress, 0);
 
@@ -99,7 +100,7 @@ test("точка сбора на стройке отправляет новог�
   const town = world.buildings.find(
     (building) => building.owner === 0 && building.kind === "town"
   );
-  const house = placeBuilding(world, 0, "house", 20, 20);
+  const house = placeBuilding(world, 0, "house", 30, 12);
   assert.ok(house);
   assert.ok(setRally(world, town.id, house.tx, house.ty));
   assert.ok(queueUnit(world, town.id, "villager"));
@@ -109,6 +110,14 @@ test("точка сбора на стройке отправляет новог�
   const spawned = world.units.find((unit) => !before.has(unit.id) && unit.owner === 0);
   assert.ok(spawned);
   assert.equal(spawned.task?.type, "build");
+});
+
+test("передача ресурсов создаёт эффект фейерверка", () => {
+  const world = freshWorld();
+  const before = world.effects.length;
+  celebrateTransfer(world, 0);
+  assert.ok(world.effects.length > before);
+  assert.equal(world.effects[world.effects.length - 1].type, "firework");
 });
 
 test("автопостройка домов учитывает очередь и свободных строителей", () => {

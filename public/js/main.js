@@ -154,6 +154,7 @@ let gameOverShown = false;
 let currentLobby = null;
 let selectedResourceId = null;
 let selectedTile = null;
+let buildMenuOpen = false;
 let lastUnitClick = null;
 const disconnectStates = new Map();
 let hostTimeouts = [];
@@ -577,6 +578,7 @@ function clearSelection() {
   selectedTile = null;
   lastUnitClick = null;
   placement = null;
+  buildMenuOpen = false;
   syncCommandPanel();
 }
 
@@ -1109,6 +1111,7 @@ function setSelectedUnits(units) {
   selectedResourceId = null;
   selectedTile = null;
   placement = null;
+  buildMenuOpen = false;
   syncCommandPanel();
 }
 
@@ -1175,14 +1178,6 @@ function renderHelperMenus() {
 
   if (helperMenuOpen === "warlord") {
     const enemies = world.players.filter((player) => player.team !== ownTeam);
-    const options = `<option value="">${t("helper.none")}</option>${enemies
-      .map(
-        (player) =>
-          `<option value="${player.id}" ${
-            warlord.targetPlayer === player.id ? "selected" : ""
-          }>${escapeHtml(player.name)}</option>`
-      )
-      .join("")}`;
     const modeButton = (mode, label) =>
       `<button class="helper-action ${
         warlord.mode === mode ? "is-active" : ""
@@ -1202,12 +1197,29 @@ function renderHelperMenus() {
       ${modeButton("attack", t("helper.attackMode"))}
       ${modeButton("split", t("helper.split"))}
       ${modeButton("hold", t("helper.hold"))}
-      <div class="helper-row"><span>${t("helper.target")}</span><select data-warlord-target>${options}</select></div>
       <div class="helper-row"><span>${t(
         "helper.accumulate"
       )}</span><input type="number" min="1" max="30" value="${
         warlord.accumulate
       }" data-warlord-accumulate><span>${t("helper.accumulateSuffix")}</span></div>
+      <p class="helper-note">${t("helper.target")}</p>
+      <div class="helper-targets">
+        <button class="helper-target ${
+          warlord.targetPlayer === null ? "is-active" : ""
+        }" data-warlord-target=""><span class="helper-target-dot is-none"></span>${t(
+          "helper.none"
+        )}</button>
+        ${enemies
+          .map(
+            (player) =>
+              `<button class="helper-target ${
+                warlord.targetPlayer === player.id ? "is-active" : ""
+              }" data-warlord-target="${player.id}"><span class="helper-target-dot" style="background:${playerColorValue(
+                player.color
+              )}"></span>${escapeHtml(player.name)}</button>`
+          )
+          .join("")}
+      </div>
       <label class="helper-toggle"><input type="checkbox" data-warlord-toggle="retreat" ${
         warlord.retreat ? "checked" : ""
       }>${t("helper.retreat")}</label>
@@ -1256,8 +1268,24 @@ warlordBtn.addEventListener("click", () => {
 });
 
 function handleHelperMenuClick(event) {
-  const target = event.target.closest("[data-helper-action], [data-helper-mode]");
+  const target = event.target.closest(
+    "[data-helper-action], [data-helper-mode], [data-warlord-target]"
+  );
   if (!target) return;
+
+  if (target.dataset.warlordTarget !== undefined) {
+    const value = target.dataset.warlordTarget;
+    sendHelperCommand("warlord", "settings", {
+      targetPlayer: value === "" ? null : Number(value)
+    });
+    for (const button of warlordMenu.querySelectorAll("[data-warlord-target]")) {
+      button.classList.toggle(
+        "is-active",
+        button.dataset.warlordTarget === value
+      );
+    }
+    return;
+  }
 
   if (target.dataset.helperAction === "manager:selectIdle") {
     setSelectedUnits(freeOwnVillagers());
@@ -1320,11 +1348,7 @@ managerMenu.addEventListener("change", (event) => {
 
 warlordMenu.addEventListener("change", (event) => {
   const target = event.target;
-  if (target.matches("[data-warlord-target]")) {
-    sendHelperCommand("warlord", "settings", {
-      targetPlayer: target.value === "" ? null : Number(target.value)
-    });
-  } else if (target.matches("[data-warlord-accumulate]")) {
+  if (target.matches("[data-warlord-accumulate]")) {
     sendHelperCommand("warlord", "settings", {
       accumulate: Number(target.value)
     });
@@ -2368,6 +2392,10 @@ function renderCommandPanel() {
         hp: Math.ceil(totalHp),
         maxHp: totalMaxHp
       })}</div>`;
+      html += `<div class="panel-note">${t("panel.combatStats", {
+        attack: UNIT_DEFS.villager.attack,
+        armor: UNIT_DEFS.villager.armor
+      })}</div>`;
       if (carrying) {
         html += `<div class="panel-note">${t("panel.carrying", {
           amount: carrying.carry,
@@ -2375,27 +2403,31 @@ function renderCommandPanel() {
         })}</div>`;
       }
       html += `<div class="panel-note">${t("panel.spacingHint")}</div>`;
-      html += `<div class="panel-buttons">`;
-      for (const kind of BUILD_ORDER) {
-        const def = BUILDING_DEFS[kind];
-        const locked = isBuildLocked(kind, builderOwner());
-        html += button(
-          "build",
-          { kind },
-          locked
-            ? t("panel.locked", { name: buildingName(kind) })
-            : buildingName(kind),
-          def.cost,
-          locked,
-          kind === "farm" ? "food" : kind === "mine" ? "iron" : "hammer"
-        );
+      if (buildMenuOpen) {
+        html += `<div class="panel-buttons">`;
+        for (const kind of BUILD_ORDER) {
+          const def = BUILDING_DEFS[kind];
+          const locked = isBuildLocked(kind, builderOwner());
+          html += button(
+            "build",
+            { kind },
+            locked
+              ? t("panel.locked", { name: buildingName(kind) })
+              : buildingName(kind),
+            def.cost,
+            locked,
+            kind === "farm" ? "food" : kind === "mine" ? "iron" : "hammer"
+          );
+        }
+        html += `</div>`;
       }
-      html += `</div>`;
+      html += `<div class="panel-buttons"><button class="cmd" data-action="toggle-build">${icon(
+        "hammer"
+      )}${t(buildMenuOpen ? "panel.hideBuildMenu" : "panel.buildMenu")}</button></div>`;
     } else {
       const counts = new Map();
       for (const unit of units) {
-        const name = unitName(unit.type);
-        counts.set(name, (counts.get(name) || 0) + 1);
+        counts.set(unit.type, (counts.get(unit.type) || 0) + 1);
       }
       html += `<div class="panel-title">${t("panel.selected", { n: units.length })}</div>`;
       html += `<div class="panel-note" data-hp>${t("panel.health", {
@@ -2403,7 +2435,13 @@ function renderCommandPanel() {
         maxHp: totalMaxHp
       })}</div>`;
       html += `<div class="panel-note">${[...counts.entries()]
-        .map(([name, count]) => `${name} ×${count}`)
+        .map(([type, count]) => {
+          const def = UNIT_DEFS[type] || { attack: 0, armor: 0 };
+          return `${unitName(type)} ×${count} · ${t("panel.combatStats", {
+            attack: def.attack,
+            armor: def.armor
+          })}`;
+        })
         .join(" · ")}</div>`;
     }
   } else {
@@ -2557,6 +2595,12 @@ commandPanel.addEventListener("click", (event) => {
 
   if (action === "deselect") {
     clearSelection();
+    return;
+  }
+
+  if (action === "toggle-build") {
+    buildMenuOpen = !buildMenuOpen;
+    syncCommandPanel();
     return;
   }
 

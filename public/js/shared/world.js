@@ -16,6 +16,7 @@ export const AUTO_ASSIST_RADIUS = 10;
 export const MAX_UNITS_PER_TILE = 5;
 export const UNIT_SEPARATION = 10;
 export const FOREST_RANGED_DAMAGE_MULTIPLIER = 0.5;
+export const ENEMY_TOWN_BUILD_RADIUS = 16;
 
 export const RESOURCE_KEYS = ["food", "wood", "gold", "stone", "iron"];
 
@@ -883,8 +884,27 @@ function distanceToBuilding(x, y, building) {
   return Math.max(dx, dy);
 }
 
-function respectsBuildingSpacing(world, kind, tx, ty, def) {
+function respectsEnemyTownSpacing(world, tx, ty, def, owner) {
+  const player = getPlayer(world, owner);
+  const team = player?.team ?? owner;
   for (const building of world.buildings) {
+    if (building.kind !== "town" || building.team === team) continue;
+    const dx = Math.max(
+      building.tx - (tx + def.w - 1),
+      tx - (building.tx + building.w - 1),
+      0
+    );
+    const dy = Math.max(
+      building.ty - (ty + def.h - 1),
+      ty - (building.ty + building.h - 1),
+      0
+    );
+    if (Math.max(dx, dy) < ENEMY_TOWN_BUILD_RADIUS) return false;
+  }
+  return true;
+}
+
+function respectsBuildingSpacing(world, kind, tx, ty, def) {  for (const building of world.buildings) {
     let closest = Infinity;
     for (let y = ty; y < ty + def.h; y++) {
       for (let x = tx; x < tx + def.w; x++) {
@@ -916,6 +936,7 @@ export function canPlaceBuilding(world, kind, tx, ty, owner = 0) {
   if (!def) return false;
   if (def.requiresTech && !hasTech(world, owner, def.requiresTech)) return false;
   if (!respectsBuildingSpacing(world, kind, tx, ty, def)) return false;
+  if (!respectsEnemyTownSpacing(world, tx, ty, def, owner)) return false;
 
   if (kind === "mine") {
     const node = resourceAt(world, tx, ty);
@@ -1541,6 +1562,22 @@ function armyCenter(world, owner) {
   return { x: Math.round(x / units.length), y: Math.round(y / units.length) };
 }
 
+function defensePost(world, town, baseAngle, radius, index) {
+  const centerX = town.tx + town.w / 2;
+  const centerY = town.ty + town.h / 2;
+  const group = index % 3;
+  const withinGroup = Math.floor(index / 3) % 3;
+  const angle =
+    baseAngle +
+    (group - 1) * 0.55 +
+    (withinGroup - 1) * 0.16;
+  const distance = radius + Math.floor(index / 9) * 0.8;
+  return {
+    x: Math.max(1, Math.min(world.map.width - 2, Math.round(centerX + Math.cos(angle) * distance))),
+    y: Math.max(1, Math.min(world.map.height - 2, Math.round(centerY + Math.sin(angle) * distance)))
+  };
+}
+
 function tickWarlord(world, player) {
   const settings = ensureHelpers(player).warlord;
   if (!settings.enabled || settings.mode === "hold") return;
@@ -1587,17 +1624,35 @@ function tickWarlord(world, player) {
   }
 
   const enemyNear = nearestEnemy(world, player.team, base.x, base.y, settings.radius);
-  for (const unit of defenders) {
-    if (unit.task || unit.path.length > 0) continue;
+  const enemyTown = world.buildings
+    .filter((building) => building.kind === "town" && building.team !== player.team)
+    .sort(
+      (first, second) =>
+        Math.abs(first.tx - town.tx) + Math.abs(first.ty - town.ty) -
+        (Math.abs(second.tx - town.tx) + Math.abs(second.ty - town.ty))
+    )[0];
+  const townCenterX = town.tx + town.w / 2;
+  const townCenterY = town.ty + town.h / 2;
+  const baseAngle = enemyTown
+    ? Math.atan2(
+        enemyTown.ty + enemyTown.h / 2 - townCenterY,
+        enemyTown.tx + enemyTown.w / 2 - townCenterX
+      )
+    : -Math.PI / 2;
+  const defenseRadius = Math.max(6, settings.radius - 1);
+
+  defenders.forEach((unit, index) => {
+    if (unit.task || unit.path.length > 0) return;
     if (enemyNear) {
       issueAttack(world, [unit.id], enemyNear.kind, enemyNear.entity.id);
-    } else {
-      const tile = unitTile(unit);
-      if (Math.max(Math.abs(tile.x - base.x), Math.abs(tile.y - base.y)) > 6) {
-        issueMove(world, [unit.id], base.x, base.y);
-      }
+      return;
     }
-  }
+    const post = defensePost(world, town, baseAngle, defenseRadius, index);
+    const tile = unitTile(unit);
+    if (Math.max(Math.abs(tile.x - post.x), Math.abs(tile.y - post.y)) > 1) {
+      issueMove(world, [unit.id], post.x, post.y);
+    }
+  });
 
   if (attackers.length === 0) return;
 
@@ -1811,8 +1866,18 @@ function addEffect(world, type, x1, y1, x2, y2) {
     y1,
     x2,
     y2,
-    ttl: type === "arrow" ? 5 : 3
+    ttl: type === "arrow" ? 5 : type === "firework" ? 9 : 3
   });
+}
+
+export function celebrateTransfer(world, owner) {
+  const town = world.buildings.find(
+    (building) => building.owner === owner && building.kind === "town"
+  );
+  if (!town) return;
+  const x = (town.tx + town.w / 2) * SUB;
+  const y = (town.ty + town.h / 2) * SUB;
+  addEffect(world, "firework", x, y, x, y);
 }
 
 function destroyUnit(world, unit) {

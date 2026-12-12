@@ -32,6 +32,7 @@ import {
   transferResources,
   removePlayerAssets,
   applyHelperCommand,
+  celebrateTransfer,
   SUB,
   worldChecksum
 } from "../public/js/shared/world.js";
@@ -1135,7 +1136,15 @@ function applyCommand(room, player, command) {
   if (command.action === "transfer") {    const target = Number(command.toSeat);
     if (!Number.isInteger(target)) return;
     if (transferResources(world, player.slot, target, command.amounts)) {
+      celebrateTransfer(world, player.slot);
+      celebrateTransfer(world, target);
       const recipient = room.players.find((item) => item.slot === target);
+      send(player.ws, {
+        type: "notice",
+        code: "transferSent",
+        params: { name: recipient?.name || "" },
+        message: "Ресурсы отправлены союзнику"
+      });
       if (recipient && recipient.connected) {
         send(recipient.ws, {
           type: "notice",
@@ -1324,30 +1333,8 @@ function handleJoinSpectator(socket, room, message) {
 }
 
 function pickJoinSlot(room, openSlots) {
-  const preset = getMapPreset(room.mapId);
-  const occupied = [
-    ...room.players.map((player) => player.slot),
-    ...room.bots.keys()
-  ];
-  if (occupied.length === 0) return openSlots[0];
-
-  let best = openSlots[0];
-  let bestScore = -1;
-
-  for (const slot of openSlots) {
-    const spawn = preset.spawns[slot] || { x: 0, y: 0 };
-    let score = Infinity;
-    for (const usedSlot of occupied) {
-      const other = preset.spawns[usedSlot] || { x: 0, y: 0 };
-      score = Math.min(score, Math.hypot(spawn.x - other.x, spawn.y - other.y));
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      best = slot;
-    }
-  }
-
-  return best;
+  // Игроки занимают первое свободное место по порядку: 2, 3, 4...
+  return openSlots[0];
 }
 
 function handleSaveGame(socket, room, player) {

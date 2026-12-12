@@ -807,6 +807,31 @@ function drawEffects(ctx, effects, offsetX) {
     const target = pointAt(effect.x2 / SUB, effect.y2 / SUB, offsetX);
     const alpha = Math.max(0.15, effect.ttl / 5);
 
+    if (effect.type === "firework") {
+      const particles = 10;
+      const progress = Math.max(0, 9 - effect.ttl);
+      const radius = 3 + progress * 3;
+      ctx.strokeStyle = `rgba(255, 224, 138, ${Math.max(0.1, effect.ttl / 9)})`;
+      ctx.fillStyle = `rgba(255, 246, 200, ${Math.max(0.15, effect.ttl / 9)})`;
+      ctx.lineWidth = 1.5;
+      for (let index = 0; index < particles; index++) {
+        const angle = (Math.PI * 2 * index) / particles + progress * 0.08;
+        const x = target.x + Math.cos(angle) * radius;
+        const y = target.y - 12 + Math.sin(angle) * radius * 0.7;
+        ctx.beginPath();
+        ctx.arc(x, y, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(
+          target.x + Math.cos(angle) * (radius + 4),
+          target.y - 12 + Math.sin(angle) * (radius + 4) * 0.7
+        );
+        ctx.stroke();
+      }
+      continue;
+    }
+
     if (effect.type === "arrow") {
       ctx.strokeStyle = `rgba(255, 236, 170, ${alpha})`;
       ctx.lineWidth = 1.5;

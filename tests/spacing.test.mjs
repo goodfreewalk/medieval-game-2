@@ -95,8 +95,20 @@ test("шахта ставится на одну рудную клетку", () =
   assert.equal(canPlaceBuilding(world, "house", 41, 40, 0), false);
 });
 
-test("на стартовой базе остаётся место под новый дом", () => {
-  const world = createDemoWorld(createMap(48, 48, 7));
+test("нельзя строить ближе 16 клеток к чужой ратуше", () => {
+  const world = emptyWorld();
+  world.buildings.push({
+    ...building("town", 40, 40, 3, 3, 99),
+    owner: 1,
+    team: 2
+  });
+
+  assert.equal(canPlaceBuilding(world, "house", 30, 40, 0), false);
+  assert.equal(canPlaceBuilding(world, "house", 25, 40, 0), false);
+  assert.equal(canPlaceBuilding(world, "house", 23, 40, 0), true);
+});
+
+test("на стартовой базе остаётся место под новый дом", () => {  const world = createDemoWorld(createMap(48, 48, 7));
   const town = world.buildings.find(
     (building) => building.kind === "town" && building.team === 0
   );
