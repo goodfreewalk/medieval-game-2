@@ -1017,16 +1017,27 @@ function renderCards() {
   for (const save of savedGames) {
     const token = readSaveTokens()[save.roomCode];
     const canLoad = Boolean(token) && !save.active && !save.loaded;
-    cards.push(`<div class="start-card-card ${canLoad ? "" : "is-disabled"}">
+    const canJoin = Boolean(save.loaded && save.joinable && !token);
+    cards.push(`<div class="start-card-card ${canLoad || canJoin ? "" : "is-disabled"}">
       <b>${t("menu.saveCard")} · ${escapeHtml(save.mapName || save.mapId)} · ${escapeHtml(
         save.roomCode
       )}</b>
       <span>${escapeHtml(save.hostName || "")} · ${new Date(
         save.savedAt
       ).toLocaleString()} · ${t("menu.seats", { n: save.seats })}</span>
-      <button data-load-save="${escapeHtml(save.roomCode)}" ${
-        canLoad ? "" : "disabled"
-      }>${canLoad ? t("menu.loadSave") : t("menu.saveWaitingHost")}</button>
+      <button ${
+        canLoad
+          ? `data-load-save="${escapeHtml(save.roomCode)}"`
+          : canJoin
+            ? `data-join-save="${escapeHtml(save.roomCode)}"`
+            : "disabled"
+      }>${
+        canLoad
+          ? t("menu.loadSave")
+          : canJoin
+            ? t("menu.joinLoaded")
+            : t("menu.saveWaitingHost")
+      }</button>
       ${
         canLoad
           ? `<button class="start-card-delete" data-delete-save="${escapeHtml(
@@ -1697,7 +1708,7 @@ function renderLobby(state) {
       }
 
       let moveControl = "";
-      if (isHost && human && seat.slot !== hostSlot && freeSlots.length > 0) {
+      if (isHost && !state.resumeMode && human && seat.slot !== hostSlot && freeSlots.length > 0) {
         moveControl = `
           <select data-move-seat="${seat.slot}" title="${t("seat.moveTitle")}">
             <option value="">${t("seat.move")}</option>
@@ -1998,6 +2009,17 @@ cardsPanel.addEventListener("click", (event) => {
     if (!token) return;
     if (!window.confirm(t("menu.deleteSaveTitle"))) return;
     sendMessage({ type: "deleteSave", roomCode, seatToken: token });
+    return;
+  }
+
+  const joinButton = event.target.closest("[data-join-save]");
+  if (joinButton) {
+    const name = playerNameInput.value.trim() || t("player.default");
+    const roomCode = joinButton.dataset.joinSave;
+    localStorage.setItem(PLAYER_NAME_KEY, name);
+    if (sendMessage({ type: "joinRoom", roomCode, name })) {
+      setMenuStatus(t("toast.joiningRoom"));
+    }
     return;
   }
 

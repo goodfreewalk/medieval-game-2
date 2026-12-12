@@ -186,6 +186,19 @@ function listSaves() {
         const save = JSON.parse(fs.readFileSync(path.join(SAVES_DIR, file), "utf8"));
         if (!save || save.version !== SAVE_VERSION) continue;
         const active = rooms.get(save.code);
+        let joinable = false;
+        if (active && !active.world) {
+          const hasOpen = Array.from({ length: active.maxSeats }, (_, slot) => slot).some(
+            (slot) => seatKind(active, slot) === "open"
+          );
+          const hasSavedSeat = active.players.some(
+            (player) =>
+              player.slot !== (active.hostSlot ?? 0) &&
+              !player.connected &&
+              !player.removed
+          );
+          joinable = hasOpen || hasSavedSeat;
+        }
         saves.push({
           roomCode: save.code,
           savedAt: save.savedAt,
@@ -195,7 +208,8 @@ function listSaves() {
           hostSlot: save.hostSlot,
           seats: save.seats?.length || 0,
           active: Boolean(active && active.world),
-          loaded: Boolean(active && !active.world)
+          loaded: Boolean(active && !active.world),
+          joinable
         });
       } catch {
         // ignore broken save
@@ -363,6 +377,7 @@ function lobbyMessage(room) {
     type: "lobbyState",
     roomCode: room.code,
     hostSlot: room.hostSlot ?? 0,
+    resumeMode: Boolean(room.resumeMode),
     mapId: room.mapId,
     maxSeats: room.maxSeats,
     seats: lobbySeats(room),
@@ -1771,6 +1786,28 @@ function resolveJoinRequest(room, host, message) {
   });
 }
 
+function claimSavedSeat(socket, room, player, name) {
+  player.name = name;
+  player.seatToken = makeSeatToken();
+  player.ws = socket;
+  player.connected = true;
+  player.ready = false;
+  player.passive = false;
+  player.blocked = false;
+  socket.meta = { roomCode: room.code, slot: player.slot };
+  send(socket, {
+    type: "roomJoined",
+    roomCode: room.code,
+    seat: player.slot,
+    slot: player.slot,
+    team: player.team,
+    color: player.color,
+    seatToken: player.seatToken,
+    build: BUILD
+  });
+  broadcastLobby(room);
+}
+
 function handleJoinRoom(socket, message) {
   if (socket.meta?.roomCode) {
     send(socket, { type: "error", message: "Вы уже в комнате" });
@@ -1813,6 +1850,26 @@ function handleJoinRoom(socket, message) {
     openSlots.push(slot);
   }
 
+  const name = sanitizeName(message.name);
+  if (room.resumeMode) {
+    const savedSeats = room.players
+      .filter(
+        (item) =>
+          item.slot !== (room.hostSlot ?? 0) &&
+          !item.connected &&
+          !item.removed
+      )
+      .sort((first, second) => first.slot - second.slot);
+    const matching = savedSeats.find(
+      (item) => item.name.toLowerCase() === name.toLowerCase()
+    );
+    const target = matching || (openSlots.length === 0 ? savedSeats[0] : null);
+    if (target) {
+      claimSavedSeat(socket, room, target, name);
+      return;
+    }
+  }
+
   if (openSlots.length === 0) {
     send(socket, { type: "error", message: "В комнате нет свободных мест" });
     return;
@@ -1828,7 +1885,7 @@ function handleJoinRoom(socket, message) {
     passive: false,
     blocked: false,
     removed: false,
-    name: sanitizeName(message.name),
+    name,
     seatToken: makeSeatToken(),
     ws: socket,
     ready: false,
