@@ -149,6 +149,17 @@ function deserializeWorld(data) {
   };
   for (const node of world.resourceNodes) {
     world.resourceByTile.set(node.ty * map.width + node.tx, node);
+    // В старых сохранениях руда перекрывала проход; теперь она проходима.
+    // Клетки под обычными зданиями (например, фермой) остаются закрытыми.
+    const covered = world.buildings.some(
+      (building) =>
+        building.kind !== "mine" &&
+        node.tx >= building.tx &&
+        node.tx < building.tx + building.w &&
+        node.ty >= building.ty &&
+        node.ty < building.ty + building.h
+    );
+    if (!covered) world.blocked[node.ty * map.width + node.tx] = 0;
   }
   return world;
 }

@@ -36,7 +36,8 @@ import {
   RESOURCE_KEYS,
   SUB,
   TICK_MS,
-  BUILD_PROGRESS_MAX
+  BUILD_PROGRESS_MAX,
+  FOREST_RANGED_DAMAGE_MULTIPLIER
 } from "./shared/world.js";
 import { Camera } from "./camera.js";
 import { WorldRenderer } from "./render.js";
@@ -1958,6 +1959,42 @@ function renderCommandPanel() {
         html += `<div class="panel-note">${t("panel.queueAfter")}</div>`;
       }
     } else if (def.trains?.length) {
+      if (own && building.queue.length > 0) {
+        const groups = new Map();
+        for (const item of building.queue) {
+          if (!groups.has(item.type)) {
+            groups.set(item.type, { type: item.type, count: 0 });
+          }
+          groups.get(item.type).count += 1;
+        }
+        const currentType = building.queue[0]?.type;
+        html += `<div class="queue">`;
+        for (const group of groups.values()) {
+          const unitDef = UNIT_DEFS[group.type];
+          const current = currentType === group.type ? building.queue[0] : null;
+          const progress = current
+            ? Math.max(0, Math.min(1, 1 - current.remaining / unitDef.trainTime))
+            : 0;
+          html += `<button class="queue-item queue-group" data-cancel-unit="${group.type}" title="${t(
+            "queue.cancel"
+          )}">
+            ${icon(group.type === "archer" ? "bow" : group.type === "villager" ? "villager" : "sword")}
+            <span class="queue-name" data-queue-name="${group.type}">${unitName(group.type)}</span>
+            <span class="queue-state" data-queue-state="${group.type}">${
+              current
+                ? t("queue.seconds", {
+                    seconds: Math.ceil((current.remaining * TICK_MS) / 1000)
+                  })
+                : t("queue.waiting")
+            }</span>
+            <span class="queue-bar"><i data-queue-progress="${group.type}" style="width:${
+              Math.round(progress * 100)
+            }%"></i></span>
+            <span class="queue-count" data-queue-count="${group.type}">×${group.count}</span>
+          </button>`;
+        }
+        html += `</div>`;
+      }
       html += `<div class="panel-buttons">`;
       for (const unitType of def.trains) {
         const unitDef = UNIT_DEFS[unitType];
@@ -2002,43 +2039,6 @@ function renderCommandPanel() {
           seconds: Math.ceil((player.research.remaining * TICK_MS) / 1000)
         })}</div>`;
       }
-    }
-
-    if (own && building.queue.length > 0) {
-      const groups = new Map();
-      for (const item of building.queue) {
-        if (!groups.has(item.type)) {
-          groups.set(item.type, { type: item.type, count: 0 });
-        }
-        groups.get(item.type).count += 1;
-      }
-      const currentType = building.queue[0]?.type;
-      html += `<div class="queue">`;
-      for (const group of groups.values()) {
-        const unitDef = UNIT_DEFS[group.type];
-        const current = currentType === group.type ? building.queue[0] : null;
-        const progress = current
-          ? Math.max(0, Math.min(1, 1 - current.remaining / unitDef.trainTime))
-          : 0;
-        html += `<button class="queue-item queue-group" data-cancel-unit="${group.type}" title="${t(
-          "queue.cancel"
-        )}">
-          ${icon(group.type === "archer" ? "bow" : group.type === "villager" ? "villager" : "sword")}
-          <span class="queue-name" data-queue-name="${group.type}">${unitName(group.type)}</span>
-          <span class="queue-state" data-queue-state="${group.type}">${
-            current
-              ? t("queue.seconds", {
-                  seconds: Math.ceil((current.remaining * TICK_MS) / 1000)
-                })
-              : t("queue.waiting")
-          }</span>
-          <span class="queue-bar"><i data-queue-progress="${group.type}" style="width:${
-            Math.round(progress * 100)
-          }%"></i></span>
-          <span class="queue-count" data-queue-count="${group.type}">×${group.count}</span>
-        </button>`;
-      }
-      html += `</div>`;
     }
   } else if (units.length > 0) {
     const villagers = units.filter((unit) => unit.type === "villager");
@@ -2388,11 +2388,18 @@ function updateHud(dt) {
     if (node) extra = ` · ${resourceTitle(node)} ${resourceAmount(node)}`;
     else if (building) extra = ` · ${buildingName(building.kind)}`;
     const speedNote = tileSpeed < 100 ? t("tile.speed", { speed: tileSpeed }) : "";
+    const coverNote =
+      tileValue === TERRAIN.FOREST
+        ? t("tile.forestCover", {
+            percent: Math.round((1 - FOREST_RANGED_DAMAGE_MULTIPLIER) * 100)
+          })
+        : "";
     const text = t("tile.info", {
       x: hover.x,
       y: hover.y,
       terrain: tileName,
       speed: speedNote,
+      cover: coverNote,
       extra,
       count: selected.size
     });

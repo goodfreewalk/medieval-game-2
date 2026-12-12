@@ -23,9 +23,9 @@ export const TERRAIN_INFO = Object.freeze({
   [TERRAIN.DIRT]: { name: "Земля", color: "#8a7248", walkable: true, speed: 100 },
   [TERRAIN.WATER]: { name: "Вода", color: "#3d6f86", walkable: false, speed: 0 },
   [TERRAIN.FOREST]: { name: "Лес", color: "#4b7440", walkable: true, speed: 50 },
-  [TERRAIN.ROCK]: { name: "Камни", color: "#7d7b72", walkable: true, speed: 90 },
-  [TERRAIN.GOLD]: { name: "Золото", color: "#b99a3f", walkable: true, speed: 100 },
-  [TERRAIN.IRON]: { name: "Железо", color: "#6f7780", walkable: true, speed: 100 },
+  [TERRAIN.ROCK]: { name: "Камни", color: "#7d7b72", walkable: true, speed: 40 },
+  [TERRAIN.GOLD]: { name: "Золото", color: "#b99a3f", walkable: true, speed: 40 },
+  [TERRAIN.IRON]: { name: "Железо", color: "#6f7780", walkable: true, speed: 40 },
   [TERRAIN.BERRY]: { name: "Ягоды", color: "#5f8f4a", walkable: true, speed: 75 }
 });
 

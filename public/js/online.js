@@ -36,6 +36,7 @@ export class OnlineMatch {
     world.blocked.fill(0);
 
     for (const building of world.buildings) {
+      if (building.kind === "mine") continue;
       for (let y = building.ty; y < building.ty + building.h; y++) {
         for (let x = building.tx; x < building.tx + building.w; x++) {
           if (x >= 0 && y >= 0 && x < this.map.width && y < this.map.height) {
@@ -43,12 +44,6 @@ export class OnlineMatch {
           }
         }
       }
-    }
-
-    for (const node of world.resourceNodes) {
-      if (node.type === "wood" || node.type === "food") continue;
-      if (node.tx < 0 || node.ty < 0 || node.tx >= this.map.width || node.ty >= this.map.height) continue;
-      world.blocked[node.ty * this.map.width + node.tx] = 1;
     }
   }
 
@@ -166,7 +161,10 @@ export class OnlineMatch {
     const firstResource = world.resourceNodes[0]?.id || 0;
     const lastResource =
       world.resourceNodes[world.resourceNodes.length - 1]?.id || 0;
-    const blockedSignature = `${this.map.width}x${this.map.height}:${world.terrainVersion}:${world.buildings.length}:${world.resourceNodes.length}:${firstResource}:${lastResource}`;
+    const buildingSignature = world.buildings
+      .map((building) => `${building.id}:${building.kind}`)
+      .join("|");
+    const blockedSignature = `${this.map.width}x${this.map.height}:${world.terrainVersion}:${buildingSignature}:${firstResource}:${lastResource}`;
     if (blockedSignature !== this.blockedSignature) {
       this.rebuildBlocked();
       this.blockedSignature = blockedSignature;

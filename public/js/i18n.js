@@ -222,9 +222,10 @@ const DICTIONARIES = {
     "resource.summary.mine": "бесконечная добыча",
     "resource.summary.mineBoosted": "добыча +50%",
 
-    "tile.info": "{x}:{y} • {terrain}{speed}{extra} • выбрано: {count}",
+    "tile.info": "{x}:{y} • {terrain}{speed}{cover}{extra} • выбрано: {count}",
     "tile.selected": "выбрано: {count}",
     "tile.speed": " · скорость {speed}%",
+    "tile.forestCover": " · лес: −{percent}% урона дальних атак",
     "terrain.grass": "Трава",
     "terrain.grass_dark": "Тёмная трава",
     "terrain.dirt": "Земля",
@@ -502,9 +503,10 @@ const DICTIONARIES = {
     "resource.summary.mine": "infinite gathering",
     "resource.summary.mineBoosted": "gathering +50%",
 
-    "tile.info": "{x}:{y} • {terrain}{speed}{extra} • selected: {count}",
+    "tile.info": "{x}:{y} • {terrain}{speed}{cover}{extra} • selected: {count}",
     "tile.selected": "selected: {count}",
     "tile.speed": " · speed {speed}%",
+    "tile.forestCover": " · forest: −{percent}% ranged damage",
     "terrain.grass": "Grass",
     "terrain.grass_dark": "Dark grass",
     "terrain.dirt": "Dirt",

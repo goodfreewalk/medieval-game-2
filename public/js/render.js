@@ -230,8 +230,85 @@ function drawFlag(ctx, x, y, color, height = 30) {
   );
 }
 
+function drawMine(ctx, object, offsetX) {
+  const { tx, ty } = object;
+  const center = pointAt(tx + 0.5, ty + 0.5, offsetX);
+
+  // Тень и каменный колодец.
+  ctx.fillStyle = "rgba(0, 0, 0, 0.25)";
+  ctx.beginPath();
+  ctx.ellipse(center.x, center.y + 4, 14, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = "#5f4a2f";
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(center.x - 9, center.y - 3);
+  ctx.lineTo(center.x - 9, center.y - 28);
+  ctx.moveTo(center.x + 9, center.y - 3);
+  ctx.lineTo(center.x + 9, center.y - 28);
+  ctx.stroke();
+
+  ctx.strokeStyle = "#7a5a35";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(center.x - 11, center.y - 28);
+  ctx.lineTo(center.x + 11, center.y - 28);
+  ctx.stroke();
+
+  // Ворот подъёмника.
+  ctx.fillStyle = "#8a643b";
+  ctx.beginPath();
+  ctx.arc(center.x, center.y - 28, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#2a1e12";
+  ctx.beginPath();
+  ctx.arc(center.x, center.y - 28, 1.1, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Колодезная стенка и каменный венец.
+  ctx.fillStyle = "#8f8a7c";
+  ctx.beginPath();
+  ctx.ellipse(center.x, center.y - 4, 12, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#a8a192";
+  ctx.beginPath();
+  ctx.ellipse(center.x, center.y - 8, 12, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#17140f";
+  ctx.beginPath();
+  ctx.ellipse(center.x, center.y - 8, 7, 3.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = "rgba(70, 64, 52, 0.7)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.ellipse(center.x, center.y - 8, 9.5, 4.8, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Верёвка и ведро.
+  ctx.strokeStyle = "#c7b48b";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(center.x, center.y - 26);
+  ctx.lineTo(center.x, center.y - 12);
+  ctx.stroke();
+
+  ctx.fillStyle = "#7b5a36";
+  ctx.fillRect(center.x - 3, center.y - 12, 6, 5);
+  ctx.strokeStyle = "#4b351f";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(center.x - 3, center.y - 12, 6, 5);
+}
+
 function drawBuilding(ctx, object, offsetX, color) {
   const { tx, ty, w, h, kind } = object;
+  if (kind === "mine") {
+    drawMine(ctx, object, offsetX);
+    return;
+  }
   const top = pointAt(tx, ty, offsetX);
   const right = pointAt(tx + w, ty, offsetX);
   const bottom = pointAt(tx + w, ty + h, offsetX);
