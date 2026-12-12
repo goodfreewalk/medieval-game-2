@@ -149,6 +149,7 @@ const ONLINE_SESSION_KEY = "bz2OnlineSession";
 const PLAYER_NAME_KEY = "bz2PlayerName";
 const RETURN_CARD_KEY = "bz2ReturnCard";
 const SAVE_TOKENS_KEY = "bz2SaveTokens";
+const SAVE_SEAT_TOKENS_KEY = "bz2SaveSeatTokens";
 
 let gameOverShown = false;
 let currentLobby = null;
@@ -873,6 +874,34 @@ function forgetSaveToken(roomCode) {
   }
 }
 
+function readSaveSeatTokens() {
+  try {
+    return JSON.parse(localStorage.getItem(SAVE_SEAT_TOKENS_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberSaveSeatToken(roomCode, token) {
+  const tokens = readSaveSeatTokens();
+  tokens[roomCode] = token;
+  try {
+    localStorage.setItem(SAVE_SEAT_TOKENS_KEY, JSON.stringify(tokens));
+  } catch {
+    // ignore
+  }
+}
+
+function forgetSaveSeatToken(roomCode) {
+  const tokens = readSaveSeatTokens();
+  delete tokens[roomCode];
+  try {
+    localStorage.setItem(SAVE_SEAT_TOKENS_KEY, JSON.stringify(tokens));
+  } catch {
+    // ignore
+  }
+}
+
 let lastDisconnectPanel = "";
 let lastHostDialogs = "";
 
@@ -1016,8 +1045,12 @@ function renderCards() {
 
   for (const save of savedGames) {
     const token = readSaveTokens()[save.roomCode];
+    const saveSeatToken = readSaveSeatTokens()[save.roomCode];
     const canLoad = Boolean(token) && !save.active && !save.loaded;
-    const canJoin = Boolean(save.loaded && save.joinable && !token);
+    const canJoin = Boolean(
+      save.loaded && !token && (saveSeatToken || (save.openSeats || 0) > 0)
+    );
+    const loadedNoSeat = Boolean(save.loaded && !token && !canJoin);
     cards.push(`<div class="start-card-card ${canLoad || canJoin ? "" : "is-disabled"}">
       <b>${t("menu.saveCard")} · ${escapeHtml(save.mapName || save.mapId)} · ${escapeHtml(
         save.roomCode
@@ -1036,7 +1069,9 @@ function renderCards() {
           ? t("menu.loadSave")
           : canJoin
             ? t("menu.joinLoaded")
-            : t("menu.saveWaitingHost")
+            : loadedNoSeat
+              ? t("menu.savedNoSeat")
+              : t("menu.saveWaitingHost")
       }</button>
       ${
         canLoad
@@ -1705,6 +1740,10 @@ function renderLobby(state) {
             <option value="bot" ${seat.kind === "bot" ? "selected" : ""}>${t("seat.kind.bot")}</option>
             <option value="closed" ${seat.kind === "closed" ? "selected" : ""}>${t("seat.kind.closed")}</option>
           </select>`;
+      } else if (isHost && state.resumeMode && human && !seat.connected) {
+        kindControl = `<button class="slot-action" data-release-seat="${seat.slot}">${t(
+          "seat.release"
+        )}</button>`;
       }
 
       let moveControl = "";
@@ -1900,7 +1939,8 @@ joinRoomBtn.addEventListener("click", () => {
     return;
   }
   localStorage.setItem(PLAYER_NAME_KEY, name);
-  if (!sendMessage({ type: "joinRoom", roomCode: code, name })) {
+  const saveToken = readSaveSeatTokens()[code];
+  if (!sendMessage({ type: "joinRoom", roomCode: code, name, saveToken })) {
     setMenuStatus(t("toast.noConnection"));
     return;
   }
@@ -1937,6 +1977,18 @@ startGameBtn.addEventListener("click", () => {
 
 lobbyMapSelect.addEventListener("change", () => {
   sendMessage({ type: "setMap", mapId: lobbyMapSelect.value });
+});
+
+lobbyPlayers.addEventListener("click", (event) => {
+  const release = event.target.closest("[data-release-seat]");
+  if (!release) return;
+  if (!window.confirm(t("seat.releaseConfirm"))) return;
+  sendMessage({
+    type: "setSeatKind",
+    slot: Number(release.dataset.releaseSeat),
+    kind: "open",
+    difficulty: "medium"
+  });
 });
 
 lobbyPlayers.addEventListener("change", (event) => {
@@ -2016,8 +2068,9 @@ cardsPanel.addEventListener("click", (event) => {
   if (joinButton) {
     const name = playerNameInput.value.trim() || t("player.default");
     const roomCode = joinButton.dataset.joinSave;
+    const saveToken = readSaveSeatTokens()[roomCode];
     localStorage.setItem(PLAYER_NAME_KEY, name);
-    if (sendMessage({ type: "joinRoom", roomCode, name })) {
+    if (sendMessage({ type: "joinRoom", roomCode, name, saveToken })) {
       setMenuStatus(t("toast.joiningRoom"));
     }
     return;
@@ -3034,8 +3087,13 @@ connectNetwork({
 
       case "saveDeleted":
         forgetSaveToken(message.roomCode);
+        forgetSaveSeatToken(message.roomCode);
         showToast(t("menu.saveDeleted"));
         sendMessage({ type: "listSaves" });
+        break;
+
+      case "saveSeatToken":
+        rememberSaveSeatToken(message.roomCode, message.token);
         break;
 
       case "saveAvailable":
