@@ -765,6 +765,7 @@ h1 {
   align-items: stretch;
   gap: 6px;
   padding: 8px 10px;
+  overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.03);
@@ -829,9 +830,18 @@ h1 {
 
 .seat-ally {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
+  max-width: 100%;
   color: var(--muted);
+}
+
+.seat-ally span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.25;
 }
 
 .lobby-map {
@@ -1080,6 +1090,32 @@ h1 {
   background: transparent;
   border-style: dashed;
   border-color: #77715f;
+}
+
+.market-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.market-row {
+  display: grid;
+  grid-template-columns: 64px 1fr 1fr;
+  align-items: center;
+  gap: 6px;
+  color: #cfc6ad;
+  font-size: 10px;
+}
+
+.market-row b {
+  color: var(--gold);
+  font-weight: 500;
+}
+
+.market-row .cmd {
+  padding: 6px 7px;
+  font-size: 10px;
 }
 
 .hud-menu-cluster {

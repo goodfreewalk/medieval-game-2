@@ -128,6 +128,7 @@ export class OnlineMatch {
       resources: { ...player.resources },
       techs: { ...(player.techs || { mining: false, farming: false }) },
       research: player.research ? { ...player.research } : null,
+      marketCooldown: player.marketCooldown || 0,
       helpers: player.helpers
         ? {
             manager: {

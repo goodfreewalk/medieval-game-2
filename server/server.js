@@ -33,6 +33,7 @@ import {
   removePlayerAssets,
   applyHelperCommand,
   celebrateTransfer,
+  tradeAtMarket,
   SUB,
   worldChecksum
 } from "../public/js/shared/world.js";
@@ -478,6 +479,7 @@ function snapshotMessage(room, fullResources = false) {
       resources: { ...player.resources },
       techs: { ...player.techs },
       research: player.research ? { ...player.research } : null,
+      marketCooldown: player.marketCooldown || 0,
       helpers: player.helpers || null
     })),
     units: world.units.map((unit) => ({
@@ -1118,13 +1120,6 @@ function applyCommand(room, player, command) {
   }
 
   if (command.action === "research") {
-    const hasTown = world.buildings.some(
-      (building) =>
-        building.owner === player.slot &&
-        building.kind === "town" &&
-        isBuildingComplete(building)
-    );
-    if (!hasTown) return;
     queueResearch(world, player.slot, command.tech);
     return;
   }
@@ -1147,6 +1142,30 @@ function applyCommand(room, player, command) {
       command.command,
       command.payload || {}
     );
+    return;
+  }
+
+  if (command.action === "trade") {
+    const result = tradeAtMarket(
+      world,
+      player.slot,
+      Number(command.marketId),
+      command.resource,
+      command.direction
+    );
+    if (result) {
+      send(player.ws, {
+        type: "notice",
+        code: "tradeDone",
+        params: {
+          resource: result.resource,
+          amount: result.amount,
+          gold: result.gold,
+          direction: result.direction
+        },
+        message: "Сделка на рынке совершена"
+      });
+    }
     return;
   }
 

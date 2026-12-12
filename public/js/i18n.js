@@ -212,6 +212,12 @@ const DICTIONARIES = {
     "panel.queueAfter": "Очередь появится после завершения",
     "panel.damaged": "Повреждено — свободные крестьяне рядом ремонтируют.",
     "panel.buildingReady": "Здание готово",
+    "panel.warehouse": "Универсальный склад: сюда можно приносить любые ресурсы.",
+    "panel.requires": "нужно: {tech}",
+    "market.sell": "Продать {amount} · +{gold} зол.",
+    "market.buy": "Купить {amount} · −{gold} зол.",
+    "market.cooldown": "Рынок отдыхает: {seconds} с",
+    "market.traded": "Сделка совершена",
     "panel.researching": "Исследуется: {tech} — {seconds} с",
     "queue.seconds": "{seconds} с",
     "queue.waiting": "в очереди",
@@ -225,6 +231,8 @@ const DICTIONARIES = {
 
     "building.town": "Ратуша",
     "building.house": "Дом",
+    "building.warehouse": "Склад",
+    "building.market": "Рынок",
     "building.barracks": "Казарма",
     "building.lumberCamp": "Лесопилка",
     "building.mill": "Мельница",
@@ -239,6 +247,12 @@ const DICTIONARIES = {
     "unit.knight": "Тяжёлый рыцарь",
     "tech.mining": "Горное дело",
     "tech.farming": "Земледелие",
+    "tech.hardenedAxes": "Закалённые топоры",
+    "tech.sawmill": "Пилорама",
+    "tech.lumberGuild": "Лесная артель",
+    "tech.millstones": "Жернова",
+    "tech.cropRotation": "Севооборот",
+    "tech.millDrive": "Мельничный привод",
     "tech.mining.desc": "Открывает шахты на рудных клетках.",
     "tech.farming.desc": "Открывает строительство ферм.",
 
@@ -529,6 +543,12 @@ const DICTIONARIES = {
     "panel.queueAfter": "Queue will appear after completion",
     "panel.damaged": "Damaged — nearby free villagers are repairing.",
     "panel.buildingReady": "Building ready",
+    "panel.warehouse": "Universal warehouse: any resources can be delivered here.",
+    "panel.requires": "requires: {tech}",
+    "market.sell": "Sell {amount} · +{gold} gold",
+    "market.buy": "Buy {amount} · −{gold} gold",
+    "market.cooldown": "Market rests: {seconds}s",
+    "market.traded": "Trade completed",
     "panel.researching": "Researching: {tech} — {seconds}s",
     "queue.seconds": "{seconds}s",
     "queue.waiting": "queued",
@@ -542,6 +562,8 @@ const DICTIONARIES = {
 
     "building.town": "Town hall",
     "building.house": "House",
+    "building.warehouse": "Warehouse",
+    "building.market": "Market",
     "building.barracks": "Barracks",
     "building.lumberCamp": "Lumber camp",
     "building.mill": "Mill",
@@ -556,6 +578,12 @@ const DICTIONARIES = {
     "unit.knight": "Knight",
     "tech.mining": "Mining",
     "tech.farming": "Farming",
+    "tech.hardenedAxes": "Hardened axes",
+    "tech.sawmill": "Sawmill",
+    "tech.lumberGuild": "Lumber guild",
+    "tech.millstones": "Millstones",
+    "tech.cropRotation": "Crop rotation",
+    "tech.millDrive": "Mill drive",
     "tech.mining.desc": "Unlocks mines on ore tiles.",
     "tech.farming.desc": "Unlocks farm construction.",
 
@@ -749,6 +777,9 @@ export function serverText(message) {
   }
   if (message.code === "transferSent") {
     return t("toast.transferSent");
+  }
+  if (message.code === "tradeDone") {
+    return t("market.traded");
   }
   if (message.code === "opponentDisconnected") {
     return t("toast.opponentDisconnected", { name: message.params?.name || "" });

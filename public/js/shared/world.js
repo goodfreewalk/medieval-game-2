@@ -17,6 +17,14 @@ export const MAX_UNITS_PER_TILE = 5;
 export const UNIT_SEPARATION = 10;
 export const FOREST_RANGED_DAMAGE_MULTIPLIER = 0.5;
 export const ENEMY_TOWN_BUILD_RADIUS = 16;
+export const MARKET_LOT = 10;
+export const MARKET_COOLDOWN_TICKS = 40;
+export const MARKET_PRICES = Object.freeze({
+  food: { sell: 2, buy: 4 },
+  wood: { sell: 2, buy: 4 },
+  stone: { sell: 3, buy: 5 },
+  iron: { sell: 5, buy: 9 }
+});
 
 export const RESOURCE_KEYS = ["food", "wood", "gold", "stone", "iron"];
 
@@ -168,6 +176,24 @@ export const BUILDING_DEFS = Object.freeze({
     armor: 0,
     pop: 5
   },
+  warehouse: {
+    name: "Склад",
+    w: 2,
+    h: 2,
+    cost: { wood: 40 },
+    hp: 350,
+    armor: 0,
+    dropOff: RESOURCE_KEYS
+  },
+  market: {
+    name: "Рынок",
+    w: 3,
+    h: 3,
+    cost: { wood: 100, gold: 50 },
+    hp: 600,
+    armor: 0,
+    market: true
+  },
   barracks: {
     name: "Казарма",
     w: 2,
@@ -217,20 +243,83 @@ export const BUILDING_DEFS = Object.freeze({
   }
 });
 
-export const BUILD_ORDER = ["house", "barracks", "lumberCamp", "mill", "mine", "farm"];
+export const BUILD_ORDER = [
+  "house",
+  "warehouse",
+  "market",
+  "barracks",
+  "lumberCamp",
+  "mill",
+  "mine",
+  "farm"
+];
 
 export const TECH_DEFS = Object.freeze({
   mining: {
     name: "Горное дело",
-    description: "Открывает шахты на богатых месторождениях 2×2.",
+    description: "Открывает шахты на рудных клетках.",
     cost: { wood: 100, stone: 50 },
-    time: 400
+    time: 400,
+    building: "town"
   },
   farming: {
     name: "Земледелие",
     description: "Открывает строительство ферм.",
     cost: { food: 100, wood: 100 },
-    time: 400
+    time: 400,
+    building: "town"
+  },
+  hardenedAxes: {
+    name: "Закалённые топоры",
+    description: "+15% к добыче дерева.",
+    cost: { wood: 60, gold: 20 },
+    time: 400,
+    building: "lumberCamp",
+    bonus: { wood: 0.15 }
+  },
+  sawmill: {
+    name: "Пилорама",
+    description: "+20% к добыче дерева.",
+    cost: { wood: 120, gold: 50 },
+    time: 600,
+    building: "lumberCamp",
+    requires: "hardenedAxes",
+    bonus: { wood: 0.2 }
+  },
+  lumberGuild: {
+    name: "Лесная артель",
+    description: "+15% к добыче дерева.",
+    cost: { wood: 150, gold: 80 },
+    time: 800,
+    building: "lumberCamp",
+    requires: "sawmill",
+    bonus: { wood: 0.15 }
+  },
+  millstones: {
+    name: "Жернова",
+    description: "+15% к еде с ферм и ягодников.",
+    cost: { wood: 60, stone: 30 },
+    time: 400,
+    building: "mill",
+    bonus: { food: 0.15 }
+  },
+  cropRotation: {
+    name: "Севооборот",
+    description: "+20% к еде с ферм и ягодников.",
+    cost: { wood: 100, food: 50 },
+    time: 600,
+    building: "mill",
+    requires: "millstones",
+    bonus: { food: 0.2 }
+  },
+  millDrive: {
+    name: "Мельничный привод",
+    description: "+15% к еде с ферм и ягодников.",
+    cost: { wood: 150, gold: 60 },
+    time: 800,
+    building: "mill",
+    requires: "cropRotation",
+    bonus: { food: 0.15 }
   }
 });
 
@@ -486,8 +575,9 @@ export function createDemoWorld(map, options = {}) {
         stone: 100 * playerMultiplier,
         iron: 50 * playerMultiplier
       },
-      techs: { mining: false, farming: false },
+      techs: Object.fromEntries(Object.keys(TECH_DEFS).map((tech) => [tech, false])),
       research: null,
+      marketCooldown: 0,
       helpers: createHelperSettings()
     });
 
@@ -783,14 +873,48 @@ export function queueResearch(world, owner, tech) {
   const player = getPlayer(world, owner);
   const def = TECH_DEFS[tech];
   if (!player || !def || player.techs[tech] || player.research) return false;
+  if (def.requires && !player.techs[def.requires]) return false;
+  if (def.building) {
+    const hasBuilding = world.buildings.some(
+      (building) =>
+        (building.owner ?? building.team) === owner &&
+        building.kind === def.building &&
+        isBuildingComplete(building)
+    );
+    if (!hasBuilding) return false;
+  }
   if (!canAfford(world, owner, def.cost)) return false;
   if (!spend(world, owner, def.cost)) return false;
   player.research = { tech, remaining: def.time };
   return true;
 }
 
-export function transferResources(world, fromOwner, toOwner, amounts) {
-  const from = getPlayer(world, fromOwner);
+export function tradeAtMarket(world, owner, marketId, resource, direction) {
+  const player = getPlayer(world, owner);
+  const market = buildingById(world, marketId);
+  if (!player || !market || market.owner !== owner || market.kind !== "market") return null;
+  if (!isBuildingComplete(market)) return null;
+  if ((player.marketCooldown || 0) > 0) return null;
+
+  const price = MARKET_PRICES[resource];
+  if (!price || (direction !== "buy" && direction !== "sell")) return null;
+
+  if (direction === "sell") {
+    if ((player.resources[resource] || 0) < MARKET_LOT) return null;
+    player.resources[resource] -= MARKET_LOT;
+    player.resources.gold = (player.resources.gold || 0) + price.sell;
+    player.marketCooldown = MARKET_COOLDOWN_TICKS;
+    return { resource, direction, amount: MARKET_LOT, gold: price.sell };
+  }
+
+  if ((player.resources.gold || 0) < price.buy) return null;
+  player.resources.gold -= price.buy;
+  player.resources[resource] = (player.resources[resource] || 0) + MARKET_LOT;
+  player.marketCooldown = MARKET_COOLDOWN_TICKS;
+  return { resource, direction, amount: MARKET_LOT, gold: price.buy };
+}
+
+export function transferResources(world, fromOwner, toOwner, amounts) {  const from = getPlayer(world, fromOwner);
   const to = getPlayer(world, toOwner);
   if (!from || !to || from.id === to.id || from.team !== to.team) return false;
   if (!amounts || typeof amounts !== "object") return false;
@@ -2300,10 +2424,23 @@ function startDropOff(world, unit) {
   if (!pathToDropOff(world, unit, unit.carryType)) unit.task = null;
 }
 
+export function resourceGatherBonus(world, owner, node) {
+  const player = getPlayer(world, owner);
+  if (!player || !node) return 0;
+  let bonus = 0;
+  for (const [tech, def] of Object.entries(TECH_DEFS)) {
+    if (!player.techs?.[tech] || !def.bonus) continue;
+    if (node.type === "wood" && def.bonus.wood) bonus += def.bonus.wood;
+    if (node.type === "food" && node.source !== "fish" && def.bonus.food) {
+      bonus += def.bonus.food;
+    }
+  }
+  return bonus;
+}
+
 function tickGatherTask(world, unit) {
   const task = unit.task;
   if (!task) return;
-
   if (task.phase === "waiting") {
     if (unit.path.length > 0) return;
 
@@ -2346,7 +2483,8 @@ function tickGatherTask(world, unit) {
       return;
     }
 
-    const multiplier = node.speedMultiplier ?? 1;
+    const multiplier =
+      (node.speedMultiplier ?? 1) * (1 + resourceGatherBonus(world, unit.owner, node));
     task.progress =
       (task.progress || 0) + Math.round(GATHER_PER_TICK * 1000 * multiplier);
 
@@ -2786,6 +2924,10 @@ function moveUnits(world) {
 export function tickWorld(world) {
   if (world.result) return;
 
+  for (const player of world.players) {
+    if ((player.marketCooldown || 0) > 0) player.marketCooldown -= 1;
+  }
+
   moveUnits(world);
   tickUnitTasks(world);
   tickCombat(world);
@@ -2829,8 +2971,11 @@ export function worldChecksum(world) {
   }
 
   for (const player of world.players) {
+    const techSignature = Object.keys(TECH_DEFS)
+      .map((tech) => (player.techs?.[tech] ? 1 : 0))
+      .join("");
     parts.push(
-      `p${player.id}:${player.team}:${player.color}:${player.resources.food}:${player.resources.wood}:${player.resources.gold}:${player.resources.stone}:${player.resources.iron}:${player.techs?.mining ? 1 : 0}:${player.techs?.farming ? 1 : 0}:${player.research?.tech || "-"}:${player.research?.remaining || 0}:${player.allowAllyControl ? 1 : 0}`
+      `p${player.id}:${player.team}:${player.color}:${player.resources.food}:${player.resources.wood}:${player.resources.gold}:${player.resources.stone}:${player.resources.iron}:${techSignature}:${player.research?.tech || "-"}:${player.research?.remaining || 0}:${player.allowAllyControl ? 1 : 0}:${player.marketCooldown || 0}`
     );
   }
 

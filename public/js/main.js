@@ -40,7 +40,10 @@ import {
   FOREST_RANGED_DAMAGE_MULTIPLIER,
   applyHelperCommand,
   createHelperSettings,
-  HELPER_RESOURCES
+  HELPER_RESOURCES,
+  MARKET_PRICES,
+  MARKET_LOT,
+  tradeAtMarket
 } from "./shared/world.js";
 import { Camera } from "./camera.js";
 import { WorldRenderer } from "./render.js";
@@ -1798,7 +1801,7 @@ function renderLobby(state) {
         if (seat.slot === localSeat) {
           allyControl = `<label class="seat-ally"><input type="checkbox" data-allow-ally="1" ${
             seat.allowAllyControl ? "checked" : ""
-          }> ${t("seat.allyOn")}</label>`;
+          }><span>${t("seat.allyOn")}</span></label>`;
         } else {
           allyControl = `<span class="seat-meta">${
             seat.allowAllyControl ? t("seat.allyOnShort") : t("seat.allyOff")
@@ -2213,6 +2216,13 @@ function isBuildLocked(kind, owner = localSeat) {
 
 function panelKey() {
   const building = getSelectedBuilding();
+  const market =
+    building?.kind === "market"
+      ? {
+          cooldown: getLocalPlayer()?.marketCooldown || 0,
+          resources: getResources(world, localSeat)
+        }
+      : null;
   return JSON.stringify({
     units: [...selected].sort((first, second) => first - second),
     building: selectedBuildingId,
@@ -2223,8 +2233,46 @@ function panelKey() {
     resource: selectedResourceId,
     tile: selectedTile ? `${selectedTile.x}:${selectedTile.y}` : null,
     techs: getPlayerTechs(world, localSeat),
-    research: getLocalPlayer()?.research?.tech || null
+    research: getLocalPlayer()?.research?.tech || null,
+    market
   });
+}
+
+function researchSectionHtml(buildingKind) {
+  const player = getLocalPlayer();
+  if (!player) return "";
+  const buttons = [];
+
+  for (const [tech, techDef] of Object.entries(TECH_DEFS)) {
+    if (techDef.building !== buildingKind) continue;
+    if (hasTech(world, localSeat, tech)) continue;
+    const locked = Boolean(techDef.requires && !hasTech(world, localSeat, techDef.requires));
+    const label = locked
+      ? `${techName(tech)} — ${t("panel.requires", { tech: techName(techDef.requires) })}`
+      : techName(tech);
+    buttons.push(
+      button(
+        "research",
+        { tech },
+        label,
+        techDef.cost,
+        locked || Boolean(player.research) || !canAfford(world, localSeat, techDef.cost),
+        "research"
+      )
+    );
+  }
+
+  let html = "";
+  if (buttons.length > 0) {
+    html += `<div class="panel-buttons">${buttons.join("")}</div>`;
+  }
+  if (player.research && TECH_DEFS[player.research.tech]?.building === buildingKind) {
+    html += `<div class="panel-note" data-research>${t("panel.researching", {
+      tech: techName(player.research.tech),
+      seconds: Math.ceil((player.research.remaining * TICK_MS) / 1000)
+    })}</div>`;
+  }
+  return html;
 }
 
 function renderCommandPanel() {
@@ -2420,37 +2468,41 @@ function renderCommandPanel() {
         );
       }
       html += `</div>`;
+    } else if (building.kind === "market") {
+      if (own) {
+        const cooldown = player?.marketCooldown || 0;
+        const gold = getResources(world, localSeat)?.gold || 0;
+        html += `<div class="market-grid">`;
+        for (const [resource, price] of Object.entries(MARKET_PRICES)) {
+          const have = getResources(world, localSeat)?.[resource] || 0;
+          html += `<div class="market-row">
+            <b>${resourceName(resource)}</b>
+            <button class="cmd" data-action="trade" data-trade-resource="${resource}" data-trade-direction="sell" ${
+              cooldown > 0 || have < MARKET_LOT ? "disabled" : ""
+            }>${t("market.sell", { amount: MARKET_LOT, gold: price.sell })}</button>
+            <button class="cmd" data-action="trade" data-trade-resource="${resource}" data-trade-direction="buy" ${
+              cooldown > 0 || gold < price.buy ? "disabled" : ""
+            }>${t("market.buy", { amount: MARKET_LOT, gold: price.buy })}</button>
+          </div>`;
+        }
+        html += `</div>`;
+        if (cooldown > 0) {
+          html += `<div class="panel-note">${t("market.cooldown", {
+            seconds: Math.ceil((cooldown * TICK_MS) / 1000)
+          })}</div>`;
+        }
+      }
+    } else if (building.kind === "lumberCamp" || building.kind === "mill") {
+      if (own) html += researchSectionHtml(building.kind);
+      else html += `<div class="panel-note">${t("panel.buildingReady")}</div>`;
     } else {
-      html += `<div class="panel-note">${t("panel.buildingReady")}</div>`;
+      html += `<div class="panel-note">${
+        building.kind === "warehouse" ? t("panel.warehouse") : t("panel.buildingReady")
+      }</div>`;
     }
 
     if (complete && own && building.kind === "town") {
-      const researchButtons = [];
-
-      for (const [tech, techDef] of Object.entries(TECH_DEFS)) {
-        if (hasTech(world, localSeat, tech)) continue;
-        researchButtons.push(
-          button(
-            "research",
-            { tech },
-            techName(tech),
-            techDef.cost,
-            !canAfford(world, localSeat, techDef.cost),
-            "research"
-          )
-        );
-      }
-
-      if (researchButtons.length > 0) {
-        html += `<div class="panel-buttons">${researchButtons.join("")}</div>`;
-      }
-
-      if (player?.research) {
-        html += `<div class="panel-note" data-research>${t("panel.researching", {
-          tech: techName(player.research.tech),
-          seconds: Math.ceil((player.research.remaining * TICK_MS) / 1000)
-        })}</div>`;
-      }
+      html += researchSectionHtml("town");
     }
   } else if (units.length > 0) {
     const villagers = units.filter((unit) => unit.type === "villager");
@@ -2714,6 +2766,25 @@ commandPanel.addEventListener("click", (event) => {
     if (!Number.isInteger(toSeat)) return;
     if (!sendOnlineCommand({ action: "transfer", toSeat, amounts })) {
       showToast(t("toast.noConnection"));
+    }
+    return;
+  }
+
+  if (target.dataset.tradeResource) {
+    const resource = target.dataset.tradeResource;
+    const direction = target.dataset.tradeDirection;
+    if (!selectedBuildingId) return;
+    if (mode === "online") {
+      sendOnlineCommand({
+        action: "trade",
+        marketId: selectedBuildingId,
+        resource,
+        direction
+      });
+    } else {
+      const result = tradeAtMarket(world, localSeat, selectedBuildingId, resource, direction);
+      if (result) showToast(t("market.traded"));
+      syncCommandPanel();
     }
     return;
   }
