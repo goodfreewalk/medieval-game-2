@@ -1444,24 +1444,57 @@ export function managerSendToConstruction(world, owner, maxCount = Infinity, dam
 }
 
 function tryAutoHouse(world, owner) {
-  if (getPopulation(world, owner) < getPopulationCap(world, owner) - 1) return false;
-  if (!canAfford(world, owner, BUILDING_DEFS.house.cost)) return false;
+  const population = getPopulation(world, owner);
+  const cap = getPopulationCap(world, owner);
+  const queued = getQueuedPopulation(world, owner);
+  const underConstruction = world.buildings.filter(
+    (building) =>
+      building.owner === owner &&
+      building.kind === "house" &&
+      !isBuildingComplete(building)
+  ).length;
+
+  // Дома нужны под текущее население, очередь найма и небольшой запас.
+  const needed = Math.max(0, Math.ceil((population + queued + 2 - cap) / 5));
+  const missing = needed - underConstruction;
+  if (missing <= 0) return 0;
+
+  const freeBuilders = freeUnits(world, owner, false).length;
+  if (freeBuilders <= 0) return 0;
+
+  const houseDef = BUILDING_DEFS.house;
+  const wood = getResources(world, owner)?.wood || 0;
+  const affordable = houseDef.cost?.wood
+    ? Math.floor(wood / houseDef.cost.wood)
+    : 1;
+  let remaining = Math.min(missing, freeBuilders, affordable);
+  if (remaining <= 0) return 0;
 
   const town = world.buildings.find(
     (building) => building.owner === owner && building.kind === "town"
   );
-  if (!town) return false;
+  if (!town) return 0;
 
-  for (let radius = 3; radius <= 9; radius++) {
-    for (let y = town.ty - radius; y <= town.ty + town.h + radius; y++) {
-      for (let x = town.tx - radius; x <= town.tx + town.w + radius; x++) {
-        if (canPlaceBuilding(world, "house", x, y, owner)) {
-          return Boolean(placeBuilding(world, owner, "house", x, y));
-        }
+  let placed = 0;
+  for (let radius = 3; radius <= 9 && remaining > 0; radius++) {
+    for (
+      let y = town.ty - radius;
+      y <= town.ty + town.h + radius && remaining > 0;
+      y++
+    ) {
+      for (
+        let x = town.tx - radius;
+        x <= town.tx + town.w + radius && remaining > 0;
+        x++
+      ) {
+        if (!canPlaceBuilding(world, "house", x, y, owner)) continue;
+        if (!placeBuilding(world, owner, "house", x, y)) continue;
+        placed++;
+        remaining--;
       }
     }
   }
-  return false;
+  return placed;
 }
 
 function nearestEnemy(world, team, tx, ty, maxRadius = Infinity) {

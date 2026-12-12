@@ -12,6 +12,8 @@ import {
   managerSendToConstruction,
   applyHelperCommand,
   ensureHelpers,
+  getPopulation,
+  getPopulationCap,
   UNIT_DEFS
 } from "../public/js/shared/world.js";
 
@@ -107,4 +109,48 @@ test("точка сбора на стройке отправляет новог�
   const spawned = world.units.find((unit) => !before.has(unit.id) && unit.owner === 0);
   assert.ok(spawned);
   assert.equal(spawned.task?.type, "build");
+});
+
+test("автопостройка домов учитывает очередь и свободных строителей", () => {
+  const world = freshWorld();
+  const player = world.players[0];
+  player.resources.wood = 9999;
+  assert.ok(applyHelperCommand(world, 0, "manager", "settings", { autoHouse: true }));
+
+  const villagers = world.units
+    .filter((unit) => unit.owner === 0 && unit.type === "villager")
+    .sort((first, second) => first.id - second.id);
+  // Оставляем только двух свободных строителей.
+  for (const unit of villagers.slice(0, villagers.length - 2)) {
+    unit.task = { type: "gather", resourceId: 1, phase: "gathering", progress: 0 };
+  }
+
+  const barracks = world.buildings.find(
+    (building) => building.owner === 0 && building.kind === "barracks"
+  );
+  for (let index = 0; index < 9; index++) {
+    barracks.queue.push({ type: "archer", remaining: 360 });
+  }
+
+  let guard = 0;
+  while (getPopulation(world, 0) < getPopulationCap(world, 0) - 2 && guard < 30) {
+    spawnUnit(world, "militia", 0, 4, 4);
+    guard++;
+  }
+
+  const houses = () =>
+    world.buildings.filter(
+      (building) => building.owner === 0 && building.kind === "house"
+    ).length;
+  const before = houses();
+
+  world.tick = 60;
+  tickWorld(world);
+  const first = houses();
+  assert.ok(first - before <= 2, "нельзя заказывать больше свободных строителей");
+
+  world.tick = 120;
+  tickWorld(world);
+  const second = houses();
+  assert.equal(second, first, "уже заказанные дома должны учитываться");
 });
