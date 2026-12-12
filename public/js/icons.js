@@ -31,7 +31,10 @@ const ICONS = {
   lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   save: '<path d="M5 3h12l3 3v15H4V3h1Z"/><path d="M8 3v6h8V3"/><path d="M8 21v-7h8v7"/>',
-  warning: '<path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5"/><circle cx="12" cy="18" r="1"/>'
+  warning: '<path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5"/><circle cx="12" cy="18" r="1"/>',
+  manager: '<path d="M6 3h12v18H6V3Z"/><path d="M9 7h6M9 11h6M9 15h4"/>',
+  warlord: '<path d="M4 16a8 8 0 0 1 16 0"/><path d="M4 16h16v3H4v-3Z"/><path d="m8 9 4-5 4 5"/>',
+  trash: '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="m6 7 1 14h10l1-14"/><path d="M10 11v6m4-6v6"/>'
 };
 
 export function icon(name, size = 14) {

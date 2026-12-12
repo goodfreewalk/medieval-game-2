@@ -486,7 +486,8 @@ export function createDemoWorld(map, options = {}) {
         iron: 50 * playerMultiplier
       },
       techs: { mining: false, farming: false },
-      research: null
+      research: null,
+      helpers: createHelperSettings()
     });
 
     if (seat.bot) {
@@ -719,6 +720,50 @@ export function unitNearTile(world, tx, ty, team = null, radius = 1) {
 
 export function getPlayer(world, owner) {
   return world.players.find((player) => player.id === owner) || null;
+}
+
+export const HELPER_RESOURCES = ["food", "wood", "gold", "stone", "iron"];
+
+export function createHelperSettings() {
+  return {
+    manager: {
+      autoBalance: false,
+      autoRepair: false,
+      autoHouse: false,
+      reserveBuilders: 1,
+      priorities: { food: 1.4, wood: 1.2, gold: 1, stone: 0.8, iron: 0.8 }
+    },
+    warlord: {
+      enabled: false,
+      mode: "hold",
+      targetPlayer: null,
+      defenseRatio: 0.3,
+      radius: 9,
+      accumulate: 6,
+      retreat: true,
+      replenish: true,
+      defenderIds: []
+    }
+  };
+}
+
+export function ensureHelpers(player) {
+  const defaults = createHelperSettings();
+  if (!player.helpers) player.helpers = defaults;
+
+  player.helpers.manager = {
+    ...defaults.manager,
+    ...(player.helpers.manager || {}),
+    priorities: {
+      ...defaults.manager.priorities,
+      ...(player.helpers.manager?.priorities || {})
+    }
+  };
+  player.helpers.warlord = {
+    ...defaults.warlord,
+    ...(player.helpers.warlord || {})
+  };
+  return player.helpers;
 }
 
 export function getResources(world, owner) {
@@ -1274,6 +1319,382 @@ export function issueBuild(world, unitIds, buildingId) {
   });
 
   return issued > 0;
+}
+
+function isMilitaryUnit(unit) {
+  return Boolean(UNIT_DEFS[unit.type]?.military);
+}
+
+function freeUnits(world, owner, military = null) {
+  return world.units
+    .filter(
+      (unit) =>
+        unit.owner === owner &&
+        !unit.task &&
+        unit.path.length === 0 &&
+        (military === null ||
+          (military ? isMilitaryUnit(unit) : unit.type === "villager"))
+    )
+    .sort((first, second) => first.id - second.id);
+}
+
+function nearestResourceNode(world, owner, type) {
+  const villagers = world.units.filter(
+    (unit) => unit.owner === owner && unit.type === "villager"
+  );
+  const origin = villagers[0] ? unitTile(villagers[0]) : { x: 0, y: 0 };
+  let best = null;
+  let bestDistance = Infinity;
+
+  for (const node of world.resourceNodes) {
+    if (!node.infinite && node.amount <= 0) continue;
+    if ((node.resource || node.type) !== type) continue;
+    const distance = Math.max(Math.abs(node.tx - origin.x), Math.abs(node.ty - origin.y));
+    if (distance < bestDistance) {
+      best = node;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function plannedResourceType(world, owner, priorities, planned) {
+  const resources = getResources(world, owner) || {};
+  const targets = { food: 350, wood: 300, gold: 200, stone: 150, iron: 120 };
+  let best = null;
+  let bestScore = -Infinity;
+
+  for (const type of HELPER_RESOURCES) {
+    const amount = resources[type] || 0;
+    const target = targets[type] || 200;
+    const shortage = Math.max(0, target - amount) / target;
+    const workers =
+      world.units.filter(
+        (unit) =>
+          unit.owner === owner &&
+          unit.task?.type === "gather" &&
+          (unit.task.carryType || unit.task.resourceType) === type
+      ).length + (planned[type] || 0);
+    const score = (priorities[type] ?? 1) * (0.2 + shortage) - workers * 0.18;
+    if (score > bestScore) {
+      bestScore = score;
+      best = type;
+    }
+  }
+  return best;
+}
+
+export function managerDistributeFree(world, owner, maxCount = Infinity) {
+  const player = getPlayer(world, owner);
+  if (!player) return 0;
+  const settings = ensureHelpers(player).manager;
+  const free = freeUnits(world, owner, false).slice(0, Math.max(0, maxCount));
+  const planned = {};
+  let issued = 0;
+
+  for (const unit of free) {
+    const type = plannedResourceType(world, owner, settings.priorities, planned);
+    if (!type) break;
+    const node = nearestResourceNode(world, owner, type);
+    if (!node) continue;
+    if (issueGather(world, [unit.id], node.id)) {
+      planned[type] = (planned[type] || 0) + 1;
+      issued++;
+    }
+  }
+  return issued;
+}
+
+function constructionTargets(world, owner, damagedOnly = false) {
+  return world.buildings
+    .filter((building) => {
+      if (building.owner !== owner) return false;
+      if (damagedOnly) return isBuildingComplete(building) && building.hp < building.maxHp;
+      return !isBuildingComplete(building) || building.hp < building.maxHp;
+    })
+    .sort((first, second) => {
+      const firstNeed = isBuildingComplete(first)
+        ? 1 - first.hp / first.maxHp
+        : 1 - first.progress / BUILD_PROGRESS_MAX;
+      const secondNeed = isBuildingComplete(second)
+        ? 1 - second.hp / second.maxHp
+        : 1 - second.progress / BUILD_PROGRESS_MAX;
+      return secondNeed - firstNeed;
+    });
+}
+
+export function managerSendToConstruction(world, owner, maxCount = Infinity, damagedOnly = false) {
+  const free = freeUnits(world, owner, false).slice(0, Math.max(0, maxCount));
+  const targets = constructionTargets(world, owner, damagedOnly);
+  if (free.length === 0 || targets.length === 0) return 0;
+
+  let issued = 0;
+  for (const unit of free) {
+    const tile = unitTile(unit);
+    const target = targets
+      .slice()
+      .sort(
+        (first, second) =>
+          Math.max(Math.abs(first.tx - tile.x), Math.abs(first.ty - tile.y)) -
+          Math.max(Math.abs(second.tx - tile.x), Math.abs(second.ty - tile.y))
+      )[0];
+    if (target && issueBuild(world, [unit.id], target.id)) issued++;
+  }
+  return issued;
+}
+
+function tryAutoHouse(world, owner) {
+  if (getPopulation(world, owner) < getPopulationCap(world, owner) - 1) return false;
+  if (!canAfford(world, owner, BUILDING_DEFS.house.cost)) return false;
+
+  const town = world.buildings.find(
+    (building) => building.owner === owner && building.kind === "town"
+  );
+  if (!town) return false;
+
+  for (let radius = 3; radius <= 9; radius++) {
+    for (let y = town.ty - radius; y <= town.ty + town.h + radius; y++) {
+      for (let x = town.tx - radius; x <= town.tx + town.w + radius; x++) {
+        if (canPlaceBuilding(world, "house", x, y, owner)) {
+          return Boolean(placeBuilding(world, owner, "house", x, y));
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function nearestEnemy(world, team, tx, ty, maxRadius = Infinity) {
+  let best = null;
+  let bestDistance = Infinity;
+
+  for (const unit of world.units) {
+    if (unit.team === team) continue;
+    const tile = unitTile(unit);
+    const distance = Math.max(Math.abs(tile.x - tx), Math.abs(tile.y - ty));
+    if (distance > maxRadius) continue;
+    if (distance < bestDistance) {
+      best = { kind: "unit", entity: unit, distance };
+      bestDistance = distance;
+    }
+  }
+
+  for (const building of world.buildings) {
+    if (building.team === team) continue;
+    const distance = Math.max(
+      Math.abs(building.tx - tx),
+      Math.abs(building.ty - ty)
+    );
+    if (distance > maxRadius) continue;
+    if (distance + 1 < bestDistance) {
+      best = { kind: "building", entity: building, distance };
+      bestDistance = distance + 1;
+    }
+  }
+
+  return best;
+}
+
+function armyCenter(world, owner) {
+  const units = world.units.filter((unit) => unit.owner === owner);
+  if (units.length === 0) return null;
+  let x = 0;
+  let y = 0;
+  for (const unit of units) {
+    const tile = unitTile(unit);
+    x += tile.x;
+    y += tile.y;
+  }
+  return { x: Math.round(x / units.length), y: Math.round(y / units.length) };
+}
+
+function tickWarlord(world, player) {
+  const settings = ensureHelpers(player).warlord;
+  if (!settings.enabled || settings.mode === "hold") return;
+
+  const town = world.buildings.find(
+    (building) => building.owner === player.id && building.kind === "town"
+  );
+  if (!town) return;
+  const base = {
+    x: town.tx + town.w,
+    y: town.ty + Math.floor(town.h / 2)
+  };
+
+  const army = world.units
+    .filter((unit) => unit.owner === player.id && isMilitaryUnit(unit))
+    .sort((first, second) => first.id - second.id);
+  if (army.length === 0) return;
+
+  let defenders = army;
+  let attackers = [];
+  if (settings.mode === "attack") {
+    defenders = [];
+    attackers = army;
+    settings.defenderIds = [];
+  } else if (settings.mode === "split") {
+    const count =
+      army.length >= 3
+        ? Math.max(1, Math.min(army.length - 1, Math.floor(army.length * settings.defenseRatio)))
+        : 0;
+    const armyIds = new Set(army.map((unit) => unit.id));
+    const defenderIds = (settings.defenderIds || []).filter((id) => armyIds.has(id));
+    if (settings.replenish || defenderIds.length === 0) {
+      for (const unit of army) {
+        if (defenderIds.length >= count) break;
+        if (!defenderIds.includes(unit.id)) defenderIds.push(unit.id);
+      }
+    }
+    settings.defenderIds = defenderIds;
+    const defenderSet = new Set(defenderIds);
+    defenders = army.filter((unit) => defenderSet.has(unit.id));
+    attackers = army.filter((unit) => !defenderSet.has(unit.id));
+  } else {
+    settings.defenderIds = [];
+  }
+
+  const enemyNear = nearestEnemy(world, player.team, base.x, base.y, settings.radius);
+  for (const unit of defenders) {
+    if (unit.task || unit.path.length > 0) continue;
+    if (enemyNear) {
+      issueAttack(world, [unit.id], enemyNear.kind, enemyNear.entity.id);
+    } else {
+      const tile = unitTile(unit);
+      if (Math.max(Math.abs(tile.x - base.x), Math.abs(tile.y - base.y)) > 6) {
+        issueMove(world, [unit.id], base.x, base.y);
+      }
+    }
+  }
+
+  if (attackers.length === 0) return;
+
+  const averageHp =
+    attackers.reduce((sum, unit) => sum + unit.hp / unit.maxHp, 0) / attackers.length;
+  if (settings.retreat && averageHp < 0.3) {
+    for (const unit of attackers) {
+      if (!unit.task && unit.path.length === 0) issueMove(world, [unit.id], base.x, base.y);
+    }
+    return;
+  }
+
+  const center = armyCenter(world, player.id) || base;
+  if (attackers.length < settings.accumulate) {
+    for (const unit of attackers) {
+      if (unit.task || unit.path.length > 0) continue;
+      const tile = unitTile(unit);
+      if (Math.max(Math.abs(tile.x - center.x), Math.abs(tile.y - center.y)) > 4) {
+        issueMove(world, [unit.id], center.x, center.y);
+      }
+    }
+    return;
+  }
+
+  let target = null;
+  if (settings.targetPlayer !== null) {
+    const targetPlayer = world.players.find(
+      (item) => item.id === settings.targetPlayer && item.team !== player.team
+    );
+    if (targetPlayer) {
+      target = world.buildings
+        .filter((building) => building.team === targetPlayer.team)
+        .sort(
+          (first, second) =>
+            Math.abs(first.tx - center.x) + Math.abs(first.ty - center.y) -
+            (Math.abs(second.tx - center.x) + Math.abs(second.ty - center.y))
+        )[0];
+      if (target) target = { kind: "building", entity: target };
+      else {
+        const enemy = world.units.find(
+          (unit) => unit.team === targetPlayer.team
+        );
+        if (enemy) target = { kind: "unit", entity: enemy };
+      }
+    }
+  }
+  if (!target) target = nearestEnemy(world, player.team, center.x, center.y);
+
+  for (const unit of attackers) {
+    if (unit.task || unit.path.length > 0) continue;
+    if (target) issueAttack(world, [unit.id], target.kind, target.entity.id);
+  }
+}
+
+export function applyHelperCommand(world, owner, helper, action, payload = {}) {
+  const player = getPlayer(world, owner);
+  if (!player) return false;
+  const settings = ensureHelpers(player);
+
+  if (helper === "manager") {
+    if (action === "distribute") return managerDistributeFree(world, owner) > 0;
+    if (action === "construction") {
+      return managerSendToConstruction(world, owner) > 0;
+    }
+    if (action === "settings") {
+      const manager = payload || {};
+      for (const key of ["autoBalance", "autoRepair", "autoHouse"]) {
+        if (typeof manager[key] === "boolean") settings.manager[key] = manager[key];
+      }
+      if (Number.isInteger(manager.reserveBuilders)) {
+        settings.manager.reserveBuilders = Math.max(0, Math.min(6, manager.reserveBuilders));
+      }
+      if (manager.priorities && typeof manager.priorities === "object") {
+        for (const type of HELPER_RESOURCES) {
+          const value = Number(manager.priorities[type]);
+          if (Number.isFinite(value)) {
+            settings.manager.priorities[type] = Math.max(0, Math.min(2, value));
+          }
+        }
+      }
+      return true;
+    }
+  }
+
+  if (helper === "warlord" && action === "settings") {
+    const warlord = payload || {};
+    if (typeof warlord.enabled === "boolean") settings.warlord.enabled = warlord.enabled;
+    if (["hold", "defend", "attack", "split"].includes(warlord.mode)) {
+      settings.warlord.mode = warlord.mode;
+      settings.warlord.enabled = warlord.mode !== "hold";
+      settings.warlord.defenderIds = [];
+    }
+    if (warlord.targetPlayer === null || Number.isInteger(warlord.targetPlayer)) {
+      settings.warlord.targetPlayer = warlord.targetPlayer;
+    }
+    if (typeof warlord.retreat === "boolean") settings.warlord.retreat = warlord.retreat;
+    if (typeof warlord.replenish === "boolean") settings.warlord.replenish = warlord.replenish;
+    if (Number.isInteger(warlord.accumulate)) {
+      settings.warlord.accumulate = Math.max(1, Math.min(30, warlord.accumulate));
+    }
+    return true;
+  }
+
+  return false;
+}
+
+export function tickHelpers(world) {
+  if (world.tick % 10 !== 0) return;
+
+  for (const player of world.players) {
+    if (player.bot || world.passiveOwners?.has?.(player.id)) continue;
+    const settings = ensureHelpers(player);
+    const manager = settings.manager;
+
+    if (world.tick % 30 === 0) {
+      if (manager.autoRepair) {
+        managerSendToConstruction(world, player.id, Infinity, true);
+      }
+      if (manager.autoBalance) {
+        const free = freeUnits(world, player.id, false).length;
+        const reserve = Math.max(0, manager.reserveBuilders || 0);
+        managerDistributeFree(world, player.id, Math.max(0, free - reserve));
+      }
+    }
+    if (manager.autoHouse && world.tick % 60 === 0) {
+      tryAutoHouse(world, player.id);
+    }
+
+    if (settings.warlord.enabled) tickWarlord(world, player);
+  }
 }
 
 function nearestEnemyUnit(world, unit, radius) {
@@ -2111,7 +2532,15 @@ function tickProduction(world) {
 
     if (building.rally) {
       const node = resourceAt(world, building.rally.x, building.rally.y);
-      if (unit.type === "villager" && node) {
+      const rallyBuilding = buildingAtTile(world, building.rally.x, building.rally.y);
+      if (
+        unit.type === "villager" &&
+        rallyBuilding &&
+        rallyBuilding.team === unit.team &&
+        (!isBuildingComplete(rallyBuilding) || rallyBuilding.hp < rallyBuilding.maxHp)
+      ) {
+        issueBuild(world, [unit.id], rallyBuilding.id);
+      } else if (unit.type === "villager" && node) {
         issueGather(world, [unit.id], node.id);
       } else {
         issueMove(world, [unit.id], building.rally.x, building.rally.y);
@@ -2267,6 +2696,7 @@ export function tickWorld(world) {
   tickAutoAssist(world);
   tickResearch(world);
   tickAI(world);
+  tickHelpers(world);
   tickEffects(world);
   separateUnits(world);
   checkResult(world);

@@ -127,7 +127,16 @@ export class OnlineMatch {
       allowAllyControl: Boolean(player.allowAllyControl),
       resources: { ...player.resources },
       techs: { ...(player.techs || { mining: false, farming: false }) },
-      research: player.research ? { ...player.research } : null
+      research: player.research ? { ...player.research } : null,
+      helpers: player.helpers
+        ? {
+            manager: {
+              ...player.helpers.manager,
+              priorities: { ...player.helpers.manager.priorities }
+            },
+            warlord: { ...player.helpers.warlord }
+          }
+        : null
     }));
 
     world.deposits = (message.deposits || []).map((deposit) => ({ ...deposit }));

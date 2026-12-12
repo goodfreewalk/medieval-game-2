@@ -31,6 +31,7 @@ import {
   canCommandUnit,
   transferResources,
   removePlayerAssets,
+  applyHelperCommand,
   SUB,
   worldChecksum
 } from "../public/js/shared/world.js";
@@ -458,7 +459,8 @@ function snapshotMessage(room, fullResources = false) {
       allowAllyControl: player.allowAllyControl,
       resources: { ...player.resources },
       techs: { ...player.techs },
-      research: player.research ? { ...player.research } : null
+      research: player.research ? { ...player.research } : null,
+      helpers: player.helpers || null
     })),
     units: world.units.map((unit) => ({
       id: unit.id,
@@ -1118,8 +1120,19 @@ function applyCommand(room, player, command) {
     return;
   }
 
-  if (command.action === "transfer") {
-    const target = Number(command.toSeat);
+  if (command.action === "helper") {
+    if (!["manager", "warlord"].includes(command.helper)) return;
+    applyHelperCommand(
+      world,
+      player.slot,
+      command.helper,
+      command.command,
+      command.payload || {}
+    );
+    return;
+  }
+
+  if (command.action === "transfer") {    const target = Number(command.toSeat);
     if (!Number.isInteger(target)) return;
     if (transferResources(world, player.slot, target, command.amounts)) {
       const recipient = room.players.find((item) => item.slot === target);
@@ -1406,6 +1419,37 @@ function handleSaveGame(socket, room, player) {
 
 function handleListSaves(socket) {
   send(socket, { type: "savesList", saves: listSaves() });
+}
+
+function handleDeleteSave(socket, message) {
+  const code = String(message.roomCode || "").trim().toUpperCase();
+  const save = readSave(code);
+  if (!save) {
+    send(socket, { type: "error", message: "Сохранение не найдено" });
+    return;
+  }
+  if (save.hostToken !== message.seatToken) {
+    send(socket, {
+      type: "error",
+      code: "saveForbidden",
+      message: "Удалить сохранение может только хозяин"
+    });
+    return;
+  }
+  if (rooms.has(code)) {
+    send(socket, {
+      type: "error",
+      code: "saveActive",
+      message: "Нельзя удалить сохранение открытой игры"
+    });
+    return;
+  }
+  try {
+    fs.unlinkSync(savePath(code));
+    send(socket, { type: "saveDeleted", roomCode: code });
+  } catch (error) {
+    send(socket, { type: "error", message: `Не удалось удалить сохранение: ${error.message}` });
+  }
 }
 
 function handleLoadSave(socket, message) {
@@ -2432,6 +2476,11 @@ wss.on("connection", (socket) => {
 
     if (message.type === "listSaves") {
       handleListSaves(socket);
+      return;
+    }
+
+    if (message.type === "deleteSave") {
+      handleDeleteSave(socket, message);
       return;
     }
 

@@ -37,7 +37,10 @@ import {
   SUB,
   TICK_MS,
   BUILD_PROGRESS_MAX,
-  FOREST_RANGED_DAMAGE_MULTIPLIER
+  FOREST_RANGED_DAMAGE_MULTIPLIER,
+  applyHelperCommand,
+  createHelperSettings,
+  HELPER_RESOURCES
 } from "./shared/world.js";
 import { Camera } from "./camera.js";
 import { WorldRenderer } from "./render.js";
@@ -127,6 +130,10 @@ const menuToggle = document.getElementById("menuToggle");
 const gameMenu = document.getElementById("gameMenu");
 const saveGameBtn = document.getElementById("saveGameBtn");
 const exitGameBtn = document.getElementById("exitGameBtn");
+const managerBtn = document.getElementById("managerBtn");
+const warlordBtn = document.getElementById("warlordBtn");
+const managerMenu = document.getElementById("managerMenu");
+const warlordMenu = document.getElementById("warlordMenu");
 const languageSelectGame = document.getElementById("languageSelectGame");
 const disconnectPanel = document.getElementById("disconnectPanel");
 const hostDialogs = document.getElementById("hostDialogs");
@@ -155,6 +162,8 @@ let joinRequests = [];
 let savedGames = [];
 let pendingReturn = null;
 let offlineMenuTimer = null;
+let helperMenuOpen = null;
+let lastHelperHtml = "";
 
 onlineSession = loadOnlineSession();
 playerNameInput.value = localStorage.getItem(PLAYER_NAME_KEY) || "";
@@ -852,6 +861,16 @@ function rememberSaveToken(roomCode, token) {
   }
 }
 
+function forgetSaveToken(roomCode) {
+  const tokens = readSaveTokens();
+  delete tokens[roomCode];
+  try {
+    localStorage.setItem(SAVE_TOKENS_KEY, JSON.stringify(tokens));
+  } catch {
+    // ignore
+  }
+}
+
 let lastDisconnectPanel = "";
 let lastHostDialogs = "";
 
@@ -1006,6 +1025,15 @@ function renderCards() {
       <button data-load-save="${escapeHtml(save.roomCode)}" ${
         canLoad ? "" : "disabled"
       }>${canLoad ? t("menu.loadSave") : t("menu.saveWaitingHost")}</button>
+      ${
+        canLoad
+          ? `<button class="start-card-delete" data-delete-save="${escapeHtml(
+              save.roomCode
+            )}" title="${t("menu.removeSave")}" aria-label="${t(
+              "menu.removeSave"
+            )}">${icon("trash", 14)}</button>`
+          : ""
+      }
     </div>`);
   }
 
@@ -1037,6 +1065,275 @@ function resetMap(seed = 20261208, width = 64, height = 64, spawns = null) {
   map.fishSites = fresh.fishSites;
   map.ponds = fresh.ponds;
 }
+
+function helperState() {
+  const player = getLocalPlayer();
+  const defaults = createHelperSettings();
+  if (!player?.helpers) return defaults;
+  return {
+    manager: {
+      ...defaults.manager,
+      ...(player.helpers.manager || {}),
+      priorities: {
+        ...defaults.manager.priorities,
+        ...(player.helpers.manager?.priorities || {})
+      }
+    },
+    warlord: { ...defaults.warlord, ...(player.helpers.warlord || {}) }
+  };
+}
+
+function helperActive(settings) {
+  return Boolean(
+    settings.manager.autoBalance ||
+      settings.manager.autoRepair ||
+      settings.manager.autoHouse ||
+      settings.warlord.enabled
+  );
+}
+
+function freeOwnVillagers() {
+  return world.units.filter(
+    (unit) =>
+      unit.owner === localSeat &&
+      unit.type === "villager" &&
+      !unit.task &&
+      unit.path.length === 0
+  );
+}
+
+function setSelectedUnits(units) {
+  selected.clear();
+  for (const unit of units) selected.add(unit.id);
+  selectedBuildingId = null;
+  selectedResourceId = null;
+  selectedTile = null;
+  placement = null;
+  syncCommandPanel();
+}
+
+function sendHelperCommand(helper, action, payload = {}) {
+  if (mode === "online") {
+    return sendOnlineCommand({
+      action: "helper",
+      helper,
+      command: action,
+      payload
+    });
+  }
+  return applyHelperCommand(world, localSeat, helper, action, payload);
+}
+
+function renderHelperMenus() {
+  const settings = helperState();
+  const manager = settings.manager;
+  const warlord = settings.warlord;
+  const free = freeOwnVillagers().length;
+  const ownTeam = localTeam;
+
+  if (helperMenuOpen === "manager") {
+    const priorities = HELPER_RESOURCES.map(
+      (type) =>
+        `<label class="helper-toggle"><input type="checkbox" data-manager-priority="${type}" ${
+          (manager.priorities[type] ?? 1) >= 1 ? "checked" : ""
+        }>${resourceName(type)}</label>`
+    ).join("");
+    managerMenu.innerHTML = `<div class="helper-title">${icon("manager")}${t(
+      "helper.manager"
+    )} <span class="helper-note">${t(
+      manager.autoBalance || manager.autoRepair || manager.autoHouse
+        ? "helper.active"
+        : "helper.inactive"
+    )}</span></div>
+      <p class="helper-note">${t("helper.freeVillagers", { n: free })}</p>
+      <button class="helper-action" data-helper-action="manager:selectIdle">${icon(
+        "villager"
+      )}${t("helper.selectIdle")}</button>
+      <button class="helper-action" data-helper-action="manager:distribute">${icon(
+        "food"
+      )}${t("helper.distribute")}</button>
+      <button class="helper-action" data-helper-action="manager:construction">${icon(
+        "hammer"
+      )}${t("helper.construction")}</button>
+      <label class="helper-toggle"><input type="checkbox" data-manager-toggle="autoBalance" ${
+        manager.autoBalance ? "checked" : ""
+      }>${t("helper.autoBalance")}</label>
+      <label class="helper-toggle"><input type="checkbox" data-manager-toggle="autoRepair" ${
+        manager.autoRepair ? "checked" : ""
+      }>${t("helper.autoRepair")}</label>
+      <label class="helper-toggle"><input type="checkbox" data-manager-toggle="autoHouse" ${
+        manager.autoHouse ? "checked" : ""
+      }>${t("helper.autoHouse")}</label>
+      <div class="helper-row"><span>${t(
+        "helper.reserve"
+      )}</span><input type="number" min="0" max="6" value="${
+        manager.reserveBuilders
+      }" data-manager-reserve></div>
+      <p class="helper-note">${t("helper.priorities")}</p>
+      <div class="helper-priorities">${priorities}</div>`;
+  }
+
+  if (helperMenuOpen === "warlord") {
+    const enemies = world.players.filter((player) => player.team !== ownTeam);
+    const options = `<option value="">${t("helper.none")}</option>${enemies
+      .map(
+        (player) =>
+          `<option value="${player.id}" ${
+            warlord.targetPlayer === player.id ? "selected" : ""
+          }>${escapeHtml(player.name)}</option>`
+      )
+      .join("")}`;
+    const modeButton = (mode, label) =>
+      `<button class="helper-action ${
+        warlord.mode === mode ? "is-active" : ""
+      }" data-helper-mode="${mode}">${icon(
+        mode === "attack" ? "sword" : mode === "split" ? "shield" : "crown"
+      )}${label}</button>`;
+    warlordMenu.innerHTML = `<div class="helper-title">${icon("warlord")}${t(
+      "helper.warlord"
+    )} <span class="helper-note">${t(
+      warlord.enabled ? "helper.active" : "helper.inactive"
+    )}</span></div>
+      <p class="helper-note">${t("helper.modeHold")}</p>
+      <button class="helper-action" data-helper-action="warlord:selectAll">${icon(
+        "sword"
+      )}${t("helper.selectTroops")}</button>
+      ${modeButton("defend", t("helper.defend"))}
+      ${modeButton("attack", t("helper.attackMode"))}
+      ${modeButton("split", t("helper.split"))}
+      ${modeButton("hold", t("helper.hold"))}
+      <div class="helper-row"><span>${t("helper.target")}</span><select data-warlord-target>${options}</select></div>
+      <div class="helper-row"><span>${t(
+        "helper.accumulate"
+      )}</span><input type="number" min="1" max="30" value="${
+        warlord.accumulate
+      }" data-warlord-accumulate><span>${t("helper.accumulateSuffix")}</span></div>
+      <label class="helper-toggle"><input type="checkbox" data-warlord-toggle="retreat" ${
+        warlord.retreat ? "checked" : ""
+      }>${t("helper.retreat")}</label>
+      <label class="helper-toggle"><input type="checkbox" data-warlord-toggle="replenish" ${
+        warlord.replenish ? "checked" : ""
+      }>${t("helper.replenish")}</label>`;
+  }
+
+  const managerHtml = helperMenuOpen === "manager" ? managerMenu.innerHTML : "";
+  const warlordHtml = helperMenuOpen === "warlord" ? warlordMenu.innerHTML : "";
+  const html = `${managerHtml}|${warlordHtml}`;
+  managerMenu.classList.toggle("hidden", helperMenuOpen !== "manager");
+  warlordMenu.classList.toggle("hidden", helperMenuOpen !== "warlord");
+  lastHelperHtml = html;
+}
+
+function updateHelperStatus(dt) {
+  const visible = gameStarted && mode !== "menu" && !isSpectator;
+  managerBtn.classList.toggle("hidden", !visible);
+  warlordBtn.classList.toggle("hidden", !visible);
+  if (!visible) {
+    helperMenuOpen = null;
+    managerMenu.classList.add("hidden");
+    warlordMenu.classList.add("hidden");
+    return;
+  }
+
+  const settings = helperState();
+  managerBtn.classList.toggle(
+    "is-active",
+    Boolean(settings.manager.autoBalance || settings.manager.autoRepair || settings.manager.autoHouse)
+  );
+  warlordBtn.classList.toggle("is-active", Boolean(settings.warlord.enabled));
+}
+
+managerBtn.addEventListener("click", () => {
+  helperMenuOpen = helperMenuOpen === "manager" ? null : "manager";
+  lastHelperHtml = "";
+  renderHelperMenus();
+});
+
+warlordBtn.addEventListener("click", () => {
+  helperMenuOpen = helperMenuOpen === "warlord" ? null : "warlord";
+  lastHelperHtml = "";
+  renderHelperMenus();
+});
+
+function handleHelperMenuClick(event) {
+  const target = event.target.closest("[data-helper-action], [data-helper-mode]");
+  if (!target) return;
+
+  if (target.dataset.helperAction === "manager:selectIdle") {
+    setSelectedUnits(freeOwnVillagers());
+    return;
+  }
+  if (target.dataset.helperAction === "warlord:selectAll") {
+    setSelectedUnits(
+      world.units.filter(
+        (unit) =>
+          unit.owner === localSeat &&
+          UNIT_DEFS[unit.type]?.military
+      )
+    );
+    return;
+  }
+
+  const action = target.dataset.helperAction;
+  if (action === "manager:distribute") {
+    sendHelperCommand("manager", "distribute");
+    return;
+  }
+  if (action === "manager:construction") {
+    sendHelperCommand("manager", "construction");
+    return;
+  }
+  if (target.dataset.helperMode) {
+    sendHelperCommand("warlord", "settings", {
+      mode: target.dataset.helperMode
+    });
+    for (const button of warlordMenu.querySelectorAll("[data-helper-mode]")) {
+      button.classList.toggle(
+        "is-active",
+        button.dataset.helperMode === target.dataset.helperMode
+      );
+    }
+  }
+}
+
+managerMenu.addEventListener("click", handleHelperMenuClick);
+warlordMenu.addEventListener("click", handleHelperMenuClick);
+
+managerMenu.addEventListener("change", (event) => {
+  const target = event.target;
+  if (target.matches("[data-manager-toggle]")) {
+    sendHelperCommand("manager", "settings", {
+      [target.dataset.managerToggle]: target.checked
+    });
+  } else if (target.matches("[data-manager-reserve]")) {
+    sendHelperCommand("manager", "settings", {
+      reserveBuilders: Number(target.value)
+    });
+  } else if (target.matches("[data-manager-priority]")) {
+    sendHelperCommand("manager", "settings", {
+      priorities: {
+        [target.dataset.managerPriority]: target.checked ? 1.4 : 0.6
+      }
+    });
+  }
+});
+
+warlordMenu.addEventListener("change", (event) => {
+  const target = event.target;
+  if (target.matches("[data-warlord-target]")) {
+    sendHelperCommand("warlord", "settings", {
+      targetPlayer: target.value === "" ? null : Number(target.value)
+    });
+  } else if (target.matches("[data-warlord-accumulate]")) {
+    sendHelperCommand("warlord", "settings", {
+      accumulate: Number(target.value)
+    });
+  } else if (target.matches("[data-warlord-toggle]")) {
+    sendHelperCommand("warlord", "settings", {
+      [target.dataset.warlordToggle]: target.checked
+    });
+  }
+});
 
 function setMenuStatus(text) {
   menuStatus.textContent = text || "";
@@ -1107,6 +1404,9 @@ function showModes() {
   gameMenu.classList.add("hidden");
   disconnectPanel.classList.add("hidden");
   hostDialogs.classList.add("hidden");
+  helperMenuOpen = null;
+  managerMenu.classList.add("hidden");
+  warlordMenu.classList.add("hidden");
   setMenuStatus("");
   renderCards();
 }
@@ -1667,6 +1967,16 @@ cardsPanel.addEventListener("click", (event) => {
     return;
   }
 
+  const deleteButton = event.target.closest("[data-delete-save]");
+  if (deleteButton) {
+    const roomCode = deleteButton.dataset.deleteSave;
+    const token = readSaveTokens()[roomCode];
+    if (!token) return;
+    if (!window.confirm(t("menu.deleteSaveTitle"))) return;
+    sendMessage({ type: "deleteSave", roomCode, seatToken: token });
+    return;
+  }
+
   const loadButton = event.target.closest("[data-load-save]");
   if (!loadButton || loadButton.disabled) return;
   const roomCode = loadButton.dataset.loadSave;
@@ -1678,6 +1988,9 @@ cardsPanel.addEventListener("click", (event) => {
 
 menuToggle.addEventListener("click", () => {
   gameMenu.classList.toggle("hidden");
+  helperMenuOpen = null;
+  managerMenu.classList.add("hidden");
+  warlordMenu.classList.add("hidden");
   const canSave =
     mode === "online" &&
     gameStarted &&
@@ -2372,6 +2685,7 @@ function updateHud(dt) {
   }
 
   updateResourceBar();
+  updateHelperStatus(dt);
   renderDisconnectPanel();
   renderHostDialogs();
 
@@ -2652,6 +2966,12 @@ connectNetwork({
         sendMessage({ type: "listSaves" });
         break;
 
+      case "saveDeleted":
+        forgetSaveToken(message.roomCode);
+        showToast(t("menu.saveDeleted"));
+        sendMessage({ type: "listSaves" });
+        break;
+
       case "saveAvailable":
         sendMessage({ type: "listSaves" });
         break;
@@ -2860,7 +3180,10 @@ connectNetwork({
         break;
 
       case "error": {
-        const text = serverText(message) || t("toast.error");
+        const text =
+          message.code === "saveActive"
+            ? t("menu.saveDeleteActive")
+            : serverText(message) || t("toast.error");
         const fatal =
           [
             "roomNotFound",
