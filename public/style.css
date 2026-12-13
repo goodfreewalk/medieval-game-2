@@ -1092,6 +1092,13 @@ h1 {
   border-color: #77715f;
 }
 
+.helper-target-mark {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  color: var(--gold);
+}
+
 .market-grid {
   display: flex;
   flex-direction: column;

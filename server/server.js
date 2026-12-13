@@ -480,6 +480,7 @@ function snapshotMessage(room, fullResources = false) {
       techs: { ...player.techs },
       research: player.research ? { ...player.research } : null,
       marketCooldown: player.marketCooldown || 0,
+      age: player.age || 0,
       helpers: player.helpers || null
     })),
     units: world.units.map((unit) => ({

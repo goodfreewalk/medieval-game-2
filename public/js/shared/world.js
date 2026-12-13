@@ -151,6 +151,7 @@ export const UNIT_DEFS = Object.freeze({
     aggro: 8,
     cost: { food: 60, gold: 75, iron: 40 },
     trainTime: 480,
+    requiresTech: "knighthood",
     pop: 1
   }
 });
@@ -203,6 +204,29 @@ export const BUILDING_DEFS = Object.freeze({
     armor: 0,
     trains: ["militia", "archer"]
   },
+  stable: {
+    name: "Конюшня",
+    w: 2,
+    h: 2,
+    cost: { wood: 100, stone: 50 },
+    hp: 900,
+    armor: 0,
+    requiresAge: 1,
+    trains: ["lightCavalry", "horseArcher", "knight"]
+  },
+  tower: {
+    name: "Башня",
+    w: 1,
+    h: 1,
+    cost: { wood: 80, stone: 40 },
+    hp: 450,
+    armor: 1,
+    requiresAge: 1,
+    tower: true,
+    attack: 5,
+    range: 5,
+    attackCooldown: 50
+  },
   lumberCamp: {
     name: "Лесопилка",
     w: 2,
@@ -248,6 +272,8 @@ export const BUILD_ORDER = [
   "warehouse",
   "market",
   "barracks",
+  "stable",
+  "tower",
   "lumberCamp",
   "mill",
   "mine",
@@ -268,6 +294,22 @@ export const TECH_DEFS = Object.freeze({
     cost: { food: 100, wood: 100 },
     time: 400,
     building: "town"
+  },
+  castleAge: {
+    name: "Эпоха замков",
+    description: "Открывает конюшню и башни.",
+    cost: { food: 300, wood: 250, gold: 150 },
+    time: 1200,
+    building: "town",
+    age: 1
+  },
+  knighthood: {
+    name: "Рыцарство",
+    description: "Открывает тяжёлого рыцаря в конюшне.",
+    cost: { food: 200, gold: 100, iron: 100 },
+    time: 1000,
+    building: "stable",
+    requires: "castleAge"
   },
   hardenedAxes: {
     name: "Закалённые топоры",
@@ -578,6 +620,7 @@ export function createDemoWorld(map, options = {}) {
       techs: Object.fromEntries(Object.keys(TECH_DEFS).map((tech) => [tech, false])),
       research: null,
       marketCooldown: 0,
+      age: 0,
       helpers: createHelperSettings()
     });
 
@@ -869,11 +912,34 @@ export function hasTech(world, owner, tech) {
   return Boolean(getPlayer(world, owner)?.techs?.[tech]);
 }
 
+export function techRequirementsMet(world, owner, tech) {
+  const player = getPlayer(world, owner);
+  const def = TECH_DEFS[tech];
+  if (!player || !def) return false;
+  if (def.requires && !player.techs[def.requires]) return false;
+
+  if (tech === "castleAge") {
+    const count = (kind) =>
+      world.buildings.filter(
+        (building) =>
+          building.owner === owner &&
+          building.kind === kind &&
+          isBuildingComplete(building)
+      ).length;
+    if (count("barracks") < 1) return false;
+    if (count("house") < 2) return false;
+    if (count("lumberCamp") < 1) return false;
+    if (count("mill") < 1) return false;
+    if (getPopulation(world, owner) < 20) return false;
+  }
+  return true;
+}
+
 export function queueResearch(world, owner, tech) {
   const player = getPlayer(world, owner);
   const def = TECH_DEFS[tech];
   if (!player || !def || player.techs[tech] || player.research) return false;
-  if (def.requires && !player.techs[def.requires]) return false;
+  if (!techRequirementsMet(world, owner, tech)) return false;
   if (def.building) {
     const hasBuilding = world.buildings.some(
       (building) =>
@@ -957,14 +1023,28 @@ function tickResearch(world) {
     if (!player.research) continue;
     player.research.remaining -= 1;
     if (player.research.remaining <= 0) {
-      player.techs[player.research.tech] = true;
+      const tech = player.research.tech;
+      player.techs[tech] = true;
+      if (TECH_DEFS[tech]?.age) player.age = TECH_DEFS[tech].age;
       player.research = null;
     }
   }
 }
 
-export function canAfford(world, owner, cost) {
-  const resources = getResources(world, owner);
+export function getBuildingCost(world, owner, kind) {
+  const base = BUILDING_DEFS[kind]?.cost || {};
+  if (kind !== "tower") return { ...base };
+  const count = world.buildings.filter(
+    (building) => building.owner === owner && building.kind === "tower"
+  ).length;
+  return {
+    ...base,
+    wood: (base.wood || 0) + count * 20,
+    stone: (base.stone || 0) + count * 10
+  };
+}
+
+export function canAfford(world, owner, cost) {  const resources = getResources(world, owner);
   if (!resources) return false;
   for (const [key, value] of Object.entries(cost || {})) {
     if ((resources[key] || 0) < value) return false;
@@ -1008,8 +1088,77 @@ function distanceToBuilding(x, y, building) {
   return Math.max(dx, dy);
 }
 
-function respectsEnemyTownSpacing(world, tx, ty, def, owner) {
-  const player = getPlayer(world, owner);
+function respectsTowerSpacing(world, tx, ty, def) {
+  if (def !== BUILDING_DEFS.tower) return true;
+  for (const building of world.buildings) {
+    if (building.kind !== "tower") continue;
+    const dx = Math.max(
+      building.tx - (tx + def.w - 1),
+      tx - (building.tx + building.w - 1),
+      0
+    );
+    const dy = Math.max(
+      building.ty - (ty + def.h - 1),
+      ty - (building.ty + building.h - 1),
+      0
+    );
+    if (Math.max(dx, dy) < 8) return false;
+  }
+  return true;
+}
+
+function planUnitRelocation(world, owner, tx, ty, def) {
+  const inside = (x, y) => x >= tx && x < tx + def.w && y >= ty && y < ty + def.h;
+  const units = world.units
+    .filter((unit) => inside(unitTile(unit).x, unitTile(unit).y))
+    .sort((first, second) => first.id - second.id);
+  if (units.length === 0) return [];
+
+  for (const unit of units) {
+    if (unit.owner !== owner) return null;
+  }
+
+  const reserved = new Set();
+  const plan = [];
+  for (const unit of units) {
+    let spot = null;
+    for (let radius = 1; radius <= 6 && !spot; radius++) {
+      for (let y = ty - radius; y <= ty + def.h - 1 + radius && !spot; y++) {
+        for (let x = tx - radius; x <= tx + def.w - 1 + radius; x++) {
+          if (inside(x, y)) continue;
+          if (Math.max(Math.abs(x - (tx + (def.w - 1) / 2)), Math.abs(y - (ty + (def.h - 1) / 2))) > radius + 1) {
+            continue;
+          }
+          if (!isTileWalkable(world, x, y)) continue;
+          if (buildingAtTile(world, x, y)) continue;
+          if (reserved.has(`${x}:${y}`)) continue;
+          if (unitCountAtTile(world, x, y) >= MAX_UNITS_PER_TILE) continue;
+          spot = { x, y };
+          break;
+        }
+      }
+      if (spot) break;
+    }
+    if (!spot) return null;
+    reserved.add(`${spot.x}:${spot.y}`);
+    plan.push({ unit, x: spot.x, y: spot.y });
+  }
+  return plan;
+}
+
+function applyUnitRelocation(plan) {
+  for (const entry of plan) {
+    const unit = entry.unit;
+    unit.x = entry.x * SUB + SUB / 2;
+    unit.y = entry.y * SUB + SUB / 2;
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+    unit.task = null;
+  }
+}
+
+function respectsEnemyTownSpacing(world, tx, ty, def, owner) {  const player = getPlayer(world, owner);
   const team = player?.team ?? owner;
   for (const building of world.buildings) {
     if (building.kind !== "town" || building.team === team) continue;
@@ -1058,9 +1207,12 @@ function respectsOreSpacing(world, tx, ty, def) {
 export function canPlaceBuilding(world, kind, tx, ty, owner = 0) {
   const def = BUILDING_DEFS[kind];
   if (!def) return false;
+  const player = getPlayer(world, owner);
+  if (def.requiresAge && (player?.age || 0) < def.requiresAge) return false;
   if (def.requiresTech && !hasTech(world, owner, def.requiresTech)) return false;
   if (!respectsBuildingSpacing(world, kind, tx, ty, def)) return false;
   if (!respectsEnemyTownSpacing(world, tx, ty, def, owner)) return false;
+  if (!respectsTowerSpacing(world, tx, ty, def)) return false;
 
   if (kind === "mine") {
     const node = resourceAt(world, tx, ty);
@@ -1068,7 +1220,7 @@ export function canPlaceBuilding(world, kind, tx, ty, owner = 0) {
     if (node.type !== "gold" && node.type !== "iron" && node.type !== "stone") return false;
     if (node.source === "mine") return false;
     if (buildingAtTile(world, tx, ty)) return false;
-    return true;
+    return Boolean(planUnitRelocation(world, owner, tx, ty, def));
   }
 
   if (!respectsOreSpacing(world, tx, ty, def)) return false;
@@ -1077,17 +1229,19 @@ export function canPlaceBuilding(world, kind, tx, ty, owner = 0) {
     for (let x = tx; x < tx + def.w; x++) {
       if (!isTileWalkable(world, x, y)) return false;
       if (resourceAt(world, x, y)) return false;
-      if (unitAtTile(world, x, y)) return false;
     }
   }
 
-  return true;
+  return Boolean(planUnitRelocation(world, owner, tx, ty, def));
 }
 
 export function placeBuilding(world, owner, kind, tx, ty) {
   const def = BUILDING_DEFS[kind];
   if (!def || !canPlaceBuilding(world, kind, tx, ty, owner)) return null;
-  if (!spend(world, owner, def.cost)) return null;
+  const relocation = planUnitRelocation(world, owner, tx, ty, def);
+  if (!relocation) return null;
+  if (!spend(world, owner, getBuildingCost(world, owner, kind))) return null;
+  applyUnitRelocation(relocation);
 
   const building = createBuilding(world, kind, tx, ty, owner, 0, false);
 
@@ -2168,8 +2322,71 @@ export function issueAttack(world, unitIds, targetKind, targetId) {
   return issued > 0;
 }
 
-function tickCombat(world) {
+function towerTarget(world, tower, range) {
+  const towerTile = unitTile({ x: (tower.tx + tower.w / 2) * SUB, y: (tower.ty + tower.h / 2) * SUB });
+  let bestUnit = null;
+  let bestDistance = Infinity;
+
   for (const unit of world.units) {
+    if (unit.team === tower.team) continue;
+    const tile = unitTile(unit);
+    const distance = Math.max(
+      Math.abs(tile.x - towerTile.x),
+      Math.abs(tile.y - towerTile.y)
+    );
+    if (distance <= range && distance < bestDistance) {
+      bestUnit = { kind: "unit", entity: unit, distance };
+      bestDistance = distance;
+    }
+  }
+  if (bestUnit) return bestUnit;
+
+  for (const building of world.buildings) {
+    if (building === tower || building.team === tower.team) continue;
+    const dx = Math.max(
+      building.tx - (tower.tx + tower.w - 1),
+      tower.tx - (building.tx + building.w - 1),
+      0
+    );
+    const dy = Math.max(
+      building.ty - (tower.ty + tower.h - 1),
+      tower.ty - (building.ty + building.h - 1),
+      0
+    );
+    const distance = Math.max(dx, dy);
+    if (distance <= range && distance < bestDistance) {
+      bestUnit = { kind: "building", entity: building, distance };
+      bestDistance = distance;
+    }
+  }
+  return bestUnit;
+}
+
+function tickTowers(world) {
+  for (const tower of world.buildings) {
+    if (tower.kind !== "tower" || !isBuildingComplete(tower)) continue;
+    const def = BUILDING_DEFS.tower;
+    if ((tower.towerCooldown || 0) > 0) {
+      tower.towerCooldown -= 1;
+      continue;
+    }
+
+    const target = towerTarget(world, tower, def.range || 5);
+    if (!target) continue;
+
+    const attacker = {
+      type: "archer",
+      team: tower.team,
+      x: (tower.tx + tower.w / 2) * SUB,
+      y: (tower.ty + tower.h / 2) * SUB,
+      cooldown: 0
+    };
+    damageTarget(world, attacker, target.entity, target.kind);
+    tower.towerCooldown = def.attackCooldown || 50;
+  }
+}
+
+function tickCombat(world) {  for (const unit of world.units) {
     if (unit.cooldown > 0) unit.cooldown--;
   }
 
@@ -2709,6 +2926,9 @@ export function queueUnit(world, buildingId, unitType) {
   const def = BUILDING_DEFS[building.kind];
   const unitDef = UNIT_DEFS[unitType];
   if (!def?.trains?.includes(unitType) || !unitDef) return false;
+  if (unitDef.requiresTech && !hasTech(world, building.owner, unitDef.requiresTech)) {
+    return false;
+  }
   const queuedOfType = building.queue.filter((item) => item.type === unitType).length;
   if (queuedOfType >= 9) return false;
   if (!canAfford(world, building.owner, unitDef.cost)) return false;
@@ -2931,6 +3151,7 @@ export function tickWorld(world) {
   moveUnits(world);
   tickUnitTasks(world);
   tickCombat(world);
+  tickTowers(world);
   tickConstruction(world);
   tickProduction(world);
   tickAutoAssist(world);
@@ -2975,7 +3196,7 @@ export function worldChecksum(world) {
       .map((tech) => (player.techs?.[tech] ? 1 : 0))
       .join("");
     parts.push(
-      `p${player.id}:${player.team}:${player.color}:${player.resources.food}:${player.resources.wood}:${player.resources.gold}:${player.resources.stone}:${player.resources.iron}:${techSignature}:${player.research?.tech || "-"}:${player.research?.remaining || 0}:${player.allowAllyControl ? 1 : 0}:${player.marketCooldown || 0}`
+      `p${player.id}:${player.team}:${player.color}:${player.resources.food}:${player.resources.wood}:${player.resources.gold}:${player.resources.stone}:${player.resources.iron}:${techSignature}:${player.research?.tech || "-"}:${player.research?.remaining || 0}:${player.allowAllyControl ? 1 : 0}:${player.marketCooldown || 0}:${player.age || 0}`
     );
   }
 

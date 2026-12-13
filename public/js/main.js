@@ -43,7 +43,9 @@ import {
   HELPER_RESOURCES,
   MARKET_PRICES,
   MARKET_LOT,
-  tradeAtMarket
+  tradeAtMarket,
+  getBuildingCost,
+  techRequirementsMet
 } from "./shared/world.js";
 import { Camera } from "./camera.js";
 import { WorldRenderer } from "./render.js";
@@ -51,6 +53,7 @@ import { createInput } from "./input.js";
 import { connectNetwork, sendMessage } from "./network.js";
 import { OnlineMatch } from "./online.js";
 import { worldToScreen, screenToWorld } from "./view.js";
+import { tileToProjected } from "./shared/iso.js";
 import { Minimap } from "./minimap.js";
 import {
   LANGUAGES,
@@ -217,8 +220,12 @@ const input = createInput(canvas, camera, () => view, {
     }
 
     const target = screenToWorld(point.x, point.y, camera, view, SUB);
-    const node = resourceAt(world, target.tileX, target.tileY);
-    const targetBuilding = buildingAtTile(world, target.tileX, target.tileY);
+    const silhouetteBuilding = pickBuildingAtScreen(point);
+    const node = silhouetteBuilding
+      ? null
+      : resourceAt(world, target.tileX, target.tileY);
+    const targetBuilding =
+      silhouetteBuilding || buildingAtTile(world, target.tileX, target.tileY);
     const unit = pickUnit(point);
 
     if (unit) {
@@ -417,6 +424,98 @@ function pickUnit(point) {
   return best;
 }
 
+function convexHull(points) {
+  const sorted = points
+    .slice()
+    .sort((first, second) => first.x - second.x || first.y - second.y);
+  const cross = (origin, first, second) =>
+    (first.x - origin.x) * (second.y - origin.y) -
+    (first.y - origin.y) * (second.x - origin.x);
+  const lower = [];
+  const upper = [];
+  for (const point of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) {
+      lower.pop();
+    }
+    lower.push(point);
+  }
+  for (let index = sorted.length - 1; index >= 0; index--) {
+    const point = sorted[index];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) {
+      upper.pop();
+    }
+    upper.push(point);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function pointInPolygon(point, polygon) {
+  let inside = false;
+  for (let index = 0, previous = polygon.length - 1; index < polygon.length; previous = index++) {
+    const first = polygon[index];
+    const second = polygon[previous];
+    if (
+      first.y > point.y !== second.y > point.y &&
+      point.x <
+        ((second.x - first.x) * (point.y - first.y)) / (second.y - first.y) +
+          first.x
+    ) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function pickBuildingAtScreen(point) {
+  const projected = {
+    x: (point.x - view.width / 2) / camera.zoom + camera.x,
+    y: (point.y - view.height / 2) / camera.zoom + camera.y
+  };
+  let best = null;
+  let bestDepth = -Infinity;
+
+  for (const building of world.buildings) {
+    const top = tileToProjected(building.tx, building.ty);
+    const right = tileToProjected(building.tx + building.w, building.ty);
+    const bottom = tileToProjected(building.tx + building.w, building.ty + building.h);
+    const left = tileToProjected(building.tx, building.ty + building.h);
+    const height =
+      building.kind === "town"
+        ? 54
+        : building.kind === "tower"
+          ? 68
+          : building.kind === "mine"
+            ? 30
+            : 34;
+    const roof =
+      building.kind === "town"
+        ? 34
+        : building.kind === "tower"
+          ? 26
+          : building.kind === "mine"
+            ? 10
+            : 22;
+    const base = [top, right, bottom, left];
+    const lifted = base.map((corner) => ({ x: corner.x, y: corner.y - height }));
+    const center = {
+      x: (top.x + bottom.x) / 2,
+      y: (top.y + bottom.y) / 2
+    };
+    const apex = { x: center.x, y: center.y - height - roof };
+    const hull = convexHull([...base, ...lifted, apex]);
+    if (!pointInPolygon(projected, hull)) continue;
+
+    const depth = building.tx + building.ty + building.w + building.h;
+    if (depth >= bestDepth) {
+      best = building;
+      bestDepth = depth;
+    }
+  }
+  return best;
+}
+
 function playerAt(owner) {
   return world.players.find((player) => player.id === owner) || null;
 }
@@ -603,8 +702,12 @@ function commandAt(point) {
 
   if (selected.size === 0) return;
 
-  const node = resourceAt(world, target.tileX, target.tileY);
-  const building = buildingAtTile(world, target.tileX, target.tileY);
+  const silhouetteBuilding = pickBuildingAtScreen(point);
+  const node = silhouetteBuilding
+    ? null
+    : resourceAt(world, target.tileX, target.tileY);
+  const building =
+    silhouetteBuilding || buildingAtTile(world, target.tileX, target.tileY);
   const enemyUnit = enemyUnitNearTile(target.tileX, target.tileY, 1);
   const enemyBuilding = building && building.team !== localTeam ? building : null;
   const villagers = selectedVillagerIds();
@@ -1089,7 +1192,10 @@ function renderCards() {
   }
 
   cardsPanel.innerHTML = cards.join("");
-  cardsPanel.classList.toggle("hidden", cards.length === 0);
+  cardsPanel.classList.toggle(
+    "hidden",
+    cards.length === 0 || !lobbyPanel.classList.contains("hidden")
+  );
 }
 
 
@@ -1226,7 +1332,13 @@ function renderHelperMenus() {
   }
 
   if (helperMenuOpen === "warlord") {
-    const enemies = world.players.filter((player) => player.team !== ownTeam);
+    const enemies = world.players.filter(
+      (player) =>
+        player.team !== ownTeam &&
+        world.buildings.some(
+          (building) => building.kind === "town" && building.owner === player.id
+        )
+    );
     const modeButton = (mode, label) =>
       `<button class="helper-action ${
         warlord.mode === mode ? "is-active" : ""
@@ -1253,11 +1365,6 @@ function renderHelperMenus() {
       }" data-warlord-accumulate><span>${t("helper.accumulateSuffix")}</span></div>
       <p class="helper-note">${t("helper.target")}</p>
       <div class="helper-targets">
-        <button class="helper-target ${
-          warlord.targetPlayer === null ? "is-active" : ""
-        }" data-warlord-target=""><span class="helper-target-dot is-none"></span>${t(
-          "helper.none"
-        )}</button>
         ${enemies
           .map(
             (player) =>
@@ -1265,7 +1372,11 @@ function renderHelperMenus() {
                 warlord.targetPlayer === player.id ? "is-active" : ""
               }" data-warlord-target="${player.id}"><span class="helper-target-dot" style="background:${playerColorValue(
                 player.color
-              )}"></span>${escapeHtml(player.name)}</button>`
+              )}"></span>${escapeHtml(player.name)}${
+                warlord.targetPlayer === player.id
+                  ? `<span class="helper-target-mark">${icon("crosshair", 14)}</span>`
+                  : ""
+              }</button>`
           )
           .join("")}
       </div>
@@ -1324,15 +1435,15 @@ function handleHelperMenuClick(event) {
 
   if (target.dataset.warlordTarget !== undefined) {
     const value = target.dataset.warlordTarget;
+    const current = helperState().warlord.targetPlayer;
+    const chosen = value === "" ? null : Number(value);
+    const next = chosen === current ? null : chosen;
+    const player = getLocalPlayer();
+    if (player?.helpers?.warlord) player.helpers.warlord.targetPlayer = next;
     sendHelperCommand("warlord", "settings", {
-      targetPlayer: value === "" ? null : Number(value)
+      targetPlayer: next
     });
-    for (const button of warlordMenu.querySelectorAll("[data-warlord-target]")) {
-      button.classList.toggle(
-        "is-active",
-        button.dataset.warlordTarget === value
-      );
-    }
+    renderHelperMenus();
     return;
   }
 
@@ -1488,6 +1599,7 @@ function showLobbyPanel() {
   startMenu.classList.remove("hidden");
   onlinePanel.classList.add("hidden");
   lobbyPanel.classList.remove("hidden");
+  cardsPanel.classList.add("hidden");
   setMenuStatus("");
 }
 
@@ -2211,6 +2323,8 @@ function getLocalPlayer() {
 
 function isBuildLocked(kind, owner = localSeat) {
   const def = BUILDING_DEFS[kind];
+  const player = playerAt(owner);
+  if (def?.requiresAge && (player?.age || 0) < def.requiresAge) return true;
   return Boolean(def?.requiresTech && !hasTech(world, owner, def.requiresTech));
 }
 
@@ -2246,10 +2360,15 @@ function researchSectionHtml(buildingKind) {
   for (const [tech, techDef] of Object.entries(TECH_DEFS)) {
     if (techDef.building !== buildingKind) continue;
     if (hasTech(world, localSeat, tech)) continue;
-    const locked = Boolean(techDef.requires && !hasTech(world, localSeat, techDef.requires));
-    const label = locked
-      ? `${techName(tech)} — ${t("panel.requires", { tech: techName(techDef.requires) })}`
-      : techName(tech);
+    const locked = !techRequirementsMet(world, localSeat, tech);
+    let label = techName(tech);
+    if (locked) {
+      if (techDef.requires) {
+        label = `${label} — ${t("panel.requires", { tech: techName(techDef.requires) })}`;
+      } else if (tech === "castleAge") {
+        label = `${label} — ${t("panel.ageRequirements")}`;
+      }
+    }
     buttons.push(
       button(
         "research",
@@ -2354,7 +2473,7 @@ function renderCommandPanel() {
         locked
           ? t("panel.locked", { name: buildingName(kind) })
           : buildingName(kind),
-        def.cost,
+                getBuildingCost(world, builderOwner(), kind),
         locked,
         kind === "farm" ? "food" : kind === "mine" ? "iron" : "hammer"
       );
@@ -2458,16 +2577,27 @@ function renderCommandPanel() {
       html += `<div class="panel-buttons">`;
       for (const unitType of def.trains) {
         const unitDef = UNIT_DEFS[unitType];
+        const locked = Boolean(
+          unitDef.requiresTech && !hasTech(world, localSeat, unitDef.requiresTech)
+        );
+        const label = locked
+          ? `${unitName(unitType)} — ${t("panel.requires", {
+              tech: techName(unitDef.requiresTech)
+            })}`
+          : unitName(unitType);
         html += button(
           "train",
           { unit: unitType },
-          unitName(unitType),
+          label,
           unitDef.cost,
-          false,
+          locked,
           unitType === "archer" ? "bow" : unitType === "villager" ? "villager" : "sword"
         );
       }
       html += `</div>`;
+      if (building.kind === "stable" && own) {
+        html += researchSectionHtml("stable");
+      }
     } else if (building.kind === "market") {
       if (own) {
         const cooldown = player?.marketCooldown || 0;
@@ -2502,6 +2632,9 @@ function renderCommandPanel() {
     }
 
     if (complete && own && building.kind === "town") {
+      html += `<div class="panel-note">${t("panel.age", {
+        age: t((player?.age || 0) >= 1 ? "age.castle" : "age.early")
+      })}</div>`;
       html += researchSectionHtml("town");
     }
   } else if (units.length > 0) {
@@ -2541,7 +2674,7 @@ function renderCommandPanel() {
             locked
               ? t("panel.locked", { name: buildingName(kind) })
               : buildingName(kind),
-            def.cost,
+                    getBuildingCost(world, builderOwner(), kind),
             locked,
             kind === "farm" ? "food" : kind === "mine" ? "iron" : "hammer"
           );
@@ -2740,7 +2873,7 @@ commandPanel.addEventListener("click", (event) => {
     const kind = target.dataset.kind;
     const owner = builderOwner();
     if (isBuildLocked(kind, owner)) return;
-    if (!canAfford(world, owner, BUILDING_DEFS[kind].cost)) return;
+    if (!canAfford(world, owner, getBuildingCost(world, owner, kind))) return;
 
     if (
       selectedTile &&
