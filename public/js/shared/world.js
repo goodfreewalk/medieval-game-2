@@ -1032,16 +1032,7 @@ function tickResearch(world) {
 }
 
 export function getBuildingCost(world, owner, kind) {
-  const base = BUILDING_DEFS[kind]?.cost || {};
-  if (kind !== "tower") return { ...base };
-  const count = world.buildings.filter(
-    (building) => building.owner === owner && building.kind === "tower"
-  ).length;
-  return {
-    ...base,
-    wood: (base.wood || 0) + count * 20,
-    stone: (base.stone || 0) + count * 10
-  };
+  return { ...(BUILDING_DEFS[kind]?.cost || {}) };
 }
 
 export function canAfford(world, owner, cost) {  const resources = getResources(world, owner);
@@ -2232,8 +2223,28 @@ function destroyBuilding(world, building) {
   );
 }
 
-export function removePlayerAssets(world, owner) {
-  const units = world.units.filter((unit) => unit.owner === owner);
+export function removeOwnUnit(world, owner, unitId) {
+  const unit = world.units.find((item) => item.id === unitId && item.owner === owner);
+  if (!unit) return false;
+  destroyUnit(world, unit);
+  return true;
+}
+
+export function removeOwnBuilding(world, owner, buildingId) {
+  const building = buildingById(world, buildingId);
+  if (!building || building.owner !== owner) return false;
+  const cost = getBuildingCost(world, owner, building.kind);
+  const resources = getResources(world, owner);
+  if (resources) {
+    for (const [key, value] of Object.entries(cost)) {
+      resources[key] = (resources[key] || 0) + Math.floor(value * 0.5);
+    }
+  }
+  destroyBuilding(world, building);
+  return true;
+}
+
+export function removePlayerAssets(world, owner) {  const units = world.units.filter((unit) => unit.owner === owner);
   for (const unit of units) destroyUnit(world, unit);
 
   const buildings = world.buildings.filter((building) => building.owner === owner);

@@ -45,7 +45,9 @@ import {
   MARKET_LOT,
   tradeAtMarket,
   getBuildingCost,
-  techRequirementsMet
+  techRequirementsMet,
+  removeOwnUnit,
+  removeOwnBuilding
 } from "./shared/world.js";
 import { Camera } from "./camera.js";
 import { WorldRenderer } from "./render.js";
@@ -156,6 +158,7 @@ const PLAYER_NAME_KEY = "bz2PlayerName";
 const RETURN_CARD_KEY = "bz2ReturnCard";
 const SAVE_TOKENS_KEY = "bz2SaveTokens";
 const SAVE_SEAT_TOKENS_KEY = "bz2SaveSeatTokens";
+const HIDDEN_SAVES_KEY = "bz2HiddenSaves";
 
 let gameOverShown = false;
 let currentLobby = null;
@@ -691,6 +694,12 @@ function panelBackButton() {
   )}" aria-label="${t("panel.deselect")}">${icon("back")}</button>`;
 }
 
+function deleteSelectionButton() {
+  return `<div class="panel-buttons panel-danger"><button class="cmd panel-delete" data-action="delete-selection">${icon(
+    "trash"
+  )} ${t("panel.delete")}</button></div>`;
+}
+
 function commandAt(point) {
   if (isSpectator) return;
   const target = screenToWorld(point.x, point.y, camera, view, SUB);
@@ -1008,6 +1017,24 @@ function forgetSaveSeatToken(roomCode) {
   }
 }
 
+function readHiddenSaves() {
+  try {
+    return JSON.parse(localStorage.getItem(HIDDEN_SAVES_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+function hideSaveCard(roomCode) {
+  const hidden = readHiddenSaves();
+  hidden[roomCode] = true;
+  try {
+    localStorage.setItem(HIDDEN_SAVES_KEY, JSON.stringify(hidden));
+  } catch {
+    // ignore
+  }
+}
+
 let lastDisconnectPanel = "";
 let lastHostDialogs = "";
 
@@ -1150,6 +1177,7 @@ function renderCards() {
   }
 
   for (const save of savedGames) {
+    if (readHiddenSaves()[save.roomCode]) continue;
     const token = readSaveTokens()[save.roomCode];
     const saveSeatToken = readSaveSeatTokens()[save.roomCode];
     const canLoad = Boolean(token) && !save.active && !save.loaded;
@@ -1180,13 +1208,17 @@ function renderCards() {
               : t("menu.saveWaitingHost")
       }</button>
       ${
-        canLoad
+        token
           ? `<button class="start-card-delete" data-delete-save="${escapeHtml(
               save.roomCode
             )}" title="${t("menu.removeSave")}" aria-label="${t(
               "menu.removeSave"
             )}">${icon("trash", 14)}</button>`
-          : ""
+          : `<button class="start-card-delete" data-hide-save="${escapeHtml(
+              save.roomCode
+            )}" title="${t("menu.hideSave")}" aria-label="${t(
+              "menu.hideSave"
+            )}">${icon("trash", 14)}</button>`
       }
     </div>`);
   }
@@ -2169,6 +2201,13 @@ cardsPanel.addEventListener("click", (event) => {
     return;
   }
 
+  const hideButton = event.target.closest("[data-hide-save]");
+  if (hideButton) {
+    hideSaveCard(hideButton.dataset.hideSave);
+    renderCards();
+    return;
+  }
+
   const deleteButton = event.target.closest("[data-delete-save]");
   if (deleteButton) {
     const roomCode = deleteButton.dataset.deleteSave;
@@ -2710,6 +2749,18 @@ function renderCommandPanel() {
     return;
   }
 
+  const selectedBuilding = getSelectedBuilding();
+  const ownSelectedUnits = getSelectedUnits().filter(
+    (unit) => unit.owner === localSeat
+  );
+  if (
+    !isSpectator &&
+    ((selectedBuilding && selectedBuilding.owner === localSeat) ||
+      ownSelectedUnits.length > 0)
+  ) {
+    html += deleteSelectionButton();
+  }
+
   html = `${panelBackButton()}${html}`;
   commandPanel.innerHTML = html;
   commandPanel.classList.remove("hidden");
@@ -2861,6 +2912,39 @@ commandPanel.addEventListener("click", (event) => {
   if (action === "toggle-build") {
     buildMenuOpen = !buildMenuOpen;
     syncCommandPanel();
+    return;
+  }
+
+  if (action === "delete-selection") {
+    const building = getSelectedBuilding();
+    if (building && building.owner === localSeat) {
+      if (!window.confirm(t("panel.deleteBuildingConfirm", { name: buildingName(building.kind) }))) {
+        return;
+      }
+      if (mode === "online") {
+        sendOnlineCommand({
+          action: "demolish",
+          targetKind: "building",
+          buildingId: building.id
+        });
+      } else if (removeOwnBuilding(world, localSeat, building.id)) {
+        selectedBuildingId = null;
+        syncCommandPanel();
+      }
+      return;
+    }
+
+    const units = getSelectedUnits().filter((unit) => unit.owner === localSeat);
+    if (units.length === 0) return;
+    if (!window.confirm(t("panel.deleteUnitsConfirm", { n: units.length }))) return;
+    const ids = units.map((unit) => unit.id);
+    if (mode === "online") {
+      sendOnlineCommand({ action: "demolish", targetKind: "unit", unitIds: ids });
+    } else {
+      for (const id of ids) removeOwnUnit(world, localSeat, id);
+      for (const id of ids) selected.delete(id);
+      syncCommandPanel();
+    }
     return;
   }
 

@@ -437,6 +437,20 @@ h1 {
   color: var(--gold);
 }
 
+.panel-danger {
+  margin-top: 6px;
+}
+
+.panel-delete {
+  border-color: rgba(224, 120, 95, 0.45) !important;
+  color: #e0a08c !important;
+}
+
+.panel-delete:hover {
+  border-color: rgba(224, 120, 95, 0.8) !important;
+  color: #f0b29a !important;
+}
+
 .hud-commands .panel-title {
   padding-right: 34px;
 }

@@ -18,6 +18,8 @@ import {
   spawnUnit,
   tickWorld,
   unitTile,
+  removeOwnBuilding,
+  removeOwnUnit,
   MARKET_LOT,
   MARKET_COOLDOWN_TICKS
 } from "../public/js/shared/world.js";
@@ -67,7 +69,7 @@ test("эпоха замков открывает конюшню и башню", 
   assert.equal(canPlaceBuilding(world, "stable", 25, 5, 0), true);
 });
 
-test("каждая следующая башня дороже", () => {
+test("стоимость башни постоянная", () => {
   const world = freshWorld();
   const player = world.players[0];
   player.age = 1;
@@ -75,7 +77,7 @@ test("каждая следующая башня дороже", () => {
   const first = getBuildingCost(world, 0, "tower");
   assert.deepEqual(first, { wood: 80, stone: 40 });
   assert.ok(placeBuilding(world, 0, "tower", 15, 20));
-  assert.deepEqual(getBuildingCost(world, 0, "tower"), { wood: 100, stone: 50 });
+  assert.deepEqual(getBuildingCost(world, 0, "tower"), { wood: 80, stone: 40 });
 });
 
 test("башня обстреливает вражеского юнита", () => {
@@ -147,6 +149,24 @@ test("стройка вытесняет своих юнитов с клетки"
   const tile = unitTile(worker);
   assert.notEqual(`${tile.x}:${tile.y}`, "15:20");
   assert.equal(worker.task, null);
+});
+
+test("удаление здания возвращает половину стоимости", () => {
+  const world = freshWorld();
+  const player = world.players[0];
+  for (const key of Object.keys(player.resources)) player.resources[key] = 9999;
+  const house = placeBuilding(world, 0, "house", 30, 12);
+  assert.ok(house);
+  const before = player.resources.wood;
+  assert.equal(removeOwnBuilding(world, 0, house.id), true);
+  assert.equal(player.resources.wood, before + 15);
+});
+
+test("нельзя удалить чужого юнита", () => {
+  const world = freshWorld();
+  const enemy = spawnUnit(world, "militia", 1, 20, 20);
+  assert.equal(removeOwnUnit(world, 0, enemy.id), false);
+  assert.ok(world.units.includes(enemy));
 });
 
 test("рынок продаёт и покупает ресурсы с задержкой", () => {  const world = freshWorld();

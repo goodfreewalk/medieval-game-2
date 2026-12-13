@@ -34,6 +34,8 @@ import {
   applyHelperCommand,
   celebrateTransfer,
   tradeAtMarket,
+  removeOwnUnit,
+  removeOwnBuilding,
   SUB,
   worldChecksum
 } from "../public/js/shared/world.js";
@@ -57,6 +59,7 @@ const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const BOT_DIFFICULTIES = ["easy", "medium", "hard"];
 const SAVE_VERSION = 1;
 const MAX_SAVES = 50;
+const SAVE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 const rooms = new Map();
 // Старые коды комнат после потери хозяина ведут в переименованную комнату.
@@ -179,6 +182,7 @@ function readSave(code) {
 }
 
 function listSaves() {
+  cleanOldSaves();
   try {
     const files = fs.readdirSync(SAVES_DIR).filter((file) => file.endsWith(".json"));
     const saves = [];
@@ -237,6 +241,15 @@ function cleanOldSaves() {
       .sort((first, second) => second.time - first.time);
     for (const entry of files.slice(MAX_SAVES)) {
       fs.unlinkSync(path.join(SAVES_DIR, entry.file));
+    }
+    const cutoff = Date.now() - SAVE_TTL_MS;
+    for (const entry of files) {
+      if (entry.time >= cutoff) continue;
+      const code = entry.file.replace(/\.json$/i, "");
+      if (rooms.has(code)) continue;
+      const filePath = path.join(SAVES_DIR, entry.file);
+      if (!fs.existsSync(filePath)) continue;
+      fs.unlinkSync(filePath);
     }
   } catch {
     // ignore
@@ -1170,6 +1183,17 @@ function applyCommand(room, player, command) {
     return;
   }
 
+  if (command.action === "demolish") {
+    if (command.targetKind === "building") {
+      removeOwnBuilding(world, player.slot, Number(command.buildingId));
+    } else if (Array.isArray(command.unitIds)) {
+      for (const id of command.unitIds) {
+        removeOwnUnit(world, player.slot, Number(id));
+      }
+    }
+    return;
+  }
+
   if (command.action === "transfer") {    const target = Number(command.toSeat);
     if (!Number.isInteger(target)) return;
     if (transferResources(world, player.slot, target, command.amounts)) {
@@ -1469,14 +1493,6 @@ function handleDeleteSave(socket, message) {
     });
     return;
   }
-  if (rooms.has(code)) {
-    send(socket, {
-      type: "error",
-      code: "saveActive",
-      message: "Нельзя удалить сохранение открытой игры"
-    });
-    return;
-  }
   try {
     fs.unlinkSync(savePath(code));
     send(socket, { type: "saveDeleted", roomCode: code });
@@ -1594,6 +1610,12 @@ function handleLoadSave(socket, message) {
   }
 
   rooms.set(code, room);
+  try {
+    const now = new Date();
+    fs.utimesSync(savePath(code), now, now);
+  } catch {
+    // ignore
+  }
   socket.meta = { roomCode: code, slot: room.hostSlot };
   send(socket, {
     type: "saveLoaded",
