@@ -408,17 +408,17 @@ function getSelectedBuilding() {
 function pickUnit(point) {
   let best = null;
   let bestDistance = Infinity;
-  const radius = Math.max(12, 15 * camera.zoom);
-  const radiusSquared = radius * radius;
 
   for (const unit of world.units) {
     if (!canCommandUnit(world, localSeat, unit)) continue;
     const screen = worldToScreen(unit.x, unit.y, camera, view, SUB);
+    const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
+    const radius = Math.max(12, (mounted ? 19 : 15) * camera.zoom);
     const dx = screen.x - point.x;
-    const dy = screen.y - 9 * camera.zoom - point.y;
+    const dy = screen.y - (mounted ? 18 : 9) * camera.zoom - point.y;
     const distance = dx * dx + dy * dy;
 
-    if (distance <= radiusSquared && distance < bestDistance) {
+    if (distance <= radius * radius && distance < bestDistance) {
       best = unit;
       bestDistance = distance;
     }
@@ -2399,22 +2399,21 @@ function researchSectionHtml(buildingKind) {
   for (const [tech, techDef] of Object.entries(TECH_DEFS)) {
     if (techDef.building !== buildingKind) continue;
     if (hasTech(world, localSeat, tech)) continue;
-    const locked = !techRequirementsMet(world, localSeat, tech);
-    let label = techName(tech);
-    if (locked) {
-      if (techDef.requires) {
-        label = `${label} — ${t("panel.requires", { tech: techName(techDef.requires) })}`;
-      } else if (tech === "castleAge") {
-        label = `${label} — ${t("panel.ageRequirements")}`;
-      }
-    }
+    const requirementsMet = techRequirementsMet(world, localSeat, tech);
+    const locked =
+      !requirementsMet && tech !== "castleAge";
+    const label = !requirementsMet
+      ? t("panel.locked", { name: techName(tech) })
+      : techName(tech);
     buttons.push(
       button(
         "research",
         { tech },
         label,
         techDef.cost,
-        locked || Boolean(player.research) || !canAfford(world, localSeat, techDef.cost),
+        locked ||
+          Boolean(player.research) ||
+          (requirementsMet && !canAfford(world, localSeat, techDef.cost)),
         "research"
       )
     );
@@ -3008,6 +3007,20 @@ commandPanel.addEventListener("click", (event) => {
 
   if (action === "research") {
     const tech = target.dataset.tech;
+    if (!techRequirementsMet(world, localSeat, tech)) {
+      showToast(
+        tech === "castleAge"
+          ? t("panel.ageRequirements")
+          : t("panel.requires", {
+              tech: techName(TECH_DEFS[tech]?.requires)
+            })
+      );
+      return;
+    }
+    if (!canAfford(world, localSeat, TECH_DEFS[tech]?.cost || {})) {
+      showToast(t("panel.notEnough"));
+      return;
+    }
     if (mode === "online") {
       sendOnlineCommand({ action: "research", tech });
       return;

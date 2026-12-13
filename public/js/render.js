@@ -673,49 +673,86 @@ function drawUnit(ctx, object, offsetX, selected, color) {
   const unit = object.unit;
   const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
   const def = UNIT_DEFS[unit.type] || {};
+  const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
+  const scale = mounted ? 1.15 : 1;
 
   if (selected) {
     ctx.strokeStyle = "rgba(255, 224, 138, 0.95)";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.ellipse(point.x, point.y, 9, 4.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(point.x, point.y, 9 * scale, 4.5 * scale, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  ctx.fillStyle = "rgba(0, 0, 0, 0.25)";
-  ctx.beginPath();
-  ctx.ellipse(point.x, point.y + 2, 7, 3, 0, 0, Math.PI * 2);
-  ctx.fill();
+  if (mounted) {
+    // Конный юнит: лошадь, ноги и всадник — заметно крупнее пешего.
+    ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y + 2, 10 * scale, 4 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
 
-  // Оружие
-  ctx.strokeStyle = "#6b5438";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(point.x + 5, point.y - 2);
-  ctx.lineTo(point.x + 8, point.y - 26);
-  ctx.stroke();
+    ctx.strokeStyle = "#4d3826";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(point.x - 4, point.y - 2);
+    ctx.lineTo(point.x - 6, point.y + 2);
+    ctx.moveTo(point.x + 4, point.y - 2);
+    ctx.lineTo(point.x + 6, point.y + 2);
+    ctx.stroke();
+
+    ctx.fillStyle = "#6f4b2d";
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y - 8, 9 * scale, 5 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#5a3a22";
+    ctx.beginPath();
+    ctx.ellipse(point.x + 6 * scale, point.y - 12, 4 * scale, 2.5 * scale, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = "#6b5438";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(point.x + 6 * scale, point.y - 3);
+    ctx.lineTo(point.x + 11 * scale, point.y - 28);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.25)";
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y + 2, 7, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Оружие
+    ctx.strokeStyle = "#6b5438";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(point.x + 5, point.y - 2);
+    ctx.lineTo(point.x + 8, point.y - 26);
+    ctx.stroke();
+  }
 
   // Тело
   ctx.fillStyle = def.military ? color : "#8a6b46";
   ctx.beginPath();
-  ctx.arc(point.x, point.y - 10, 6.5, 0, Math.PI * 2);
+  ctx.arc(point.x, point.y - (mounted ? 18 : 10), (mounted ? 7 : 6.5) * scale, 0, Math.PI * 2);
   ctx.fill();
 
   // Голова
   ctx.fillStyle = "#d9b48c";
   ctx.beginPath();
-  ctx.arc(point.x, point.y - 19, 4.2, 0, Math.PI * 2);
+  ctx.arc(point.x, point.y - (mounted ? 28 : 19), 4.2 * scale, 0, Math.PI * 2);
   ctx.fill();
 
+  const headY = point.y - (mounted ? 29 : 20);
   if (def.military) {
     ctx.fillStyle = "#8d9499";
     ctx.beginPath();
-    ctx.arc(point.x, point.y - 20, 4.4, Math.PI, Math.PI * 2);
+    ctx.arc(point.x, headY, 4.4 * scale, Math.PI, Math.PI * 2);
     ctx.fill();
   } else {
     ctx.fillStyle = "#5b442d";
     ctx.beginPath();
-    ctx.arc(point.x, point.y - 21, 4, Math.PI, Math.PI * 2);
+    ctx.arc(point.x, headY - (mounted ? 1 : 1), 4 * scale, Math.PI, Math.PI * 2);
     ctx.fill();
   }
 }
