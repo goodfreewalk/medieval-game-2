@@ -209,7 +209,7 @@ function listSaves() {
           hostName: save.hostName,
           hostSlot: save.hostSlot,
           seats: save.seats?.length || 0,
-          active: Boolean(active && active.world),
+          active: Boolean(active && active.world && !active.world.result),
           loaded: Boolean(active && !active.world),
           joinable,
           openSeats
@@ -1500,8 +1500,14 @@ function handleLoadSave(socket, message) {
     return;
   }
   if (rooms.has(code)) {
-    send(socket, { type: "error", message: "Комната с этим кодом уже открыта" });
-    return;
+    const existing = rooms.get(code);
+    if (existing.world?.result) {
+      // Завершённую игру можно переиграть из сохранения.
+      closeRoom(existing, "Сохранение загружается заново", "saveReload");
+    } else {
+      send(socket, { type: "error", message: "Комната с этим кодом уже открыта" });
+      return;
+    }
   }
 
   const preset = getMapPreset(save.mapId);
