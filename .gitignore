@@ -3,6 +3,7 @@ saves/
 .dev-saves/
 # Кандидаты графики для локального предпросмотра (не исходники игры).
 public/assets/variants/
+.gen-cache/
 *.log
 .DS_Store
 Thumbs.db

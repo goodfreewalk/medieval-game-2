@@ -334,6 +334,11 @@ body.viewer-open { overflow: hidden; }
   overflow: hidden;
   touch-action: none;
   user-select: none;
+  background:
+    linear-gradient(45deg, #1c1812 25%, transparent 25%, transparent 75%, #1c1812 75%),
+    linear-gradient(45deg, #1c1812 25%, #16120d 25%, #16120d 75%, #1c1812 75%);
+  background-size: 24px 24px;
+  background-position: 0 0, 12px 12px;
 }
 
 .viewer-img {
