@@ -1,6 +1,8 @@
 node_modules/
 saves/
 .dev-saves/
+# Кандидаты графики для локального предпросмотра (не исходники игры).
+public/assets/variants/
 *.log
 .DS_Store
 Thumbs.db

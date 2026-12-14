@@ -267,6 +267,11 @@ function makeVariant(style, group, asset, variant) {
 
   figure.append(canvas, caption);
 
+  // Двойной клик (на ПК) открывает кадр целиком, как ссылка «↗».
+  canvas.addEventListener('dblclick', () => {
+    openLightbox(imageUrl(variant), `${asset.name} ${variant.id}`);
+  });
+
   figure.addEventListener('click', () => {
     setPick(style, group.type, asset.id, variant.id);
     for (const other of figure.parentElement.querySelectorAll('.variant')) {
