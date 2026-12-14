@@ -102,6 +102,8 @@ function resetPicks() {
       }
     }
   }
+  // Сбрасываем и предварительные выборы из picks.json, иначе они вернутся.
+  state.defaults = {};
   refreshGridPicks();
   renderPicks();
   updateViewerMark();
