@@ -1,6 +1,7 @@
 // Общий слой работы с ComfyUI для gen-sprite/gen-tile.
 // Только HTTP: проверка готовности, отправка графа, ожидание истории, скачивание PNG.
 import fs from 'node:fs';
+import path from 'node:path';
 
 export const COMFY = 'http://127.0.0.1:8188';
 const LLAMA = 'http://127.0.0.1:8080/health';
@@ -82,11 +83,15 @@ export const MODELS = {
   flux4b: {
     label: 'FLUX.2 klein 4B GGUF',
     size: 1024, steps: 4, cfg: 1.0, sampler: 'euler', scheduler: 'simple',
+    unet: 'flux-2-klein-4b-Q4_K_M.gguf',
+    clip: 'qwen_3_4b_fp4_flux2.safetensors',
     graph: (prompt, negative, o) => flux(prompt, negative, o, 'flux-2-klein-4b-Q4_K_M.gguf', 'qwen_3_4b_fp4_flux2.safetensors'),
   },
   flux9b: {
     label: 'FLUX.2 klein 9B GGUF',
     size: 1024, steps: 4, cfg: 1.0, sampler: 'euler', scheduler: 'simple',
+    unet: 'flux-2-klein-9b-Q4_K_M.gguf',
+    clip: 'qwen_3_8b_fp8mixed.safetensors',
     graph: (prompt, negative, o) => flux(prompt, negative, o, 'flux-2-klein-9b-Q4_K_M.gguf', 'qwen_3_8b_fp8mixed.safetensors'),
   },
 };
@@ -154,6 +159,48 @@ export async function download(file, dest) {
   fs.mkdirSync(dest.replace(/[\\/][^\\/]*$/, ''), { recursive: true });
   fs.writeFileSync(dest, buf);
   return { dest, bytes: buf.length };
+}
+
+// Загрузка картинки-референса во входную папку ComfyUI.
+export async function uploadImage(file) {
+  const form = new FormData();
+  form.append(
+    'image',
+    new Blob([fs.readFileSync(file)], { type: 'image/png' }),
+    path.basename(file)
+  );
+  form.append('overwrite', 'true');
+  const response = await fetch(`${COMFY}/upload/image`, { method: 'POST', body: form });
+  if (!response.ok) {
+    throw new Error(`upload ${file} -> ${response.status}: ${(await response.text()).slice(0, 300)}`);
+  }
+  return (await response.json()).name;
+}
+
+// Редактирование по референсу (FLUX.2 klein): сохраняет персонажа,
+// меняет только позу из промпта. Схема повторяет blueprint
+// "Image Edit (Flux.2 Klein 4B)" из ComfyUI.
+export function fluxEditGraph(prompt, negative, o) {
+  return {
+    1: { class_type: 'UnetLoaderGGUF', inputs: { unet_name: o.unet } },
+    2: { class_type: 'CLIPLoader', inputs: { clip_name: o.clip, type: 'flux2', device: 'default' } },
+    3: { class_type: 'VAELoader', inputs: { vae_name: 'flux2-vae.safetensors' } },
+    4: { class_type: 'LoadImage', inputs: { image: o.ref } },
+    5: { class_type: 'ImageScaleToTotalPixels', inputs: { image: ['4', 0], upscale_method: 'nearest-exact', megapixels: 1.0, resolution_steps: 1 } },
+    6: { class_type: 'VAEEncode', inputs: { pixels: ['5', 0], vae: ['3', 0] } },
+    7: { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['2', 0] } },
+    8: { class_type: 'CLIPTextEncode', inputs: { text: negative, clip: ['2', 0] } },
+    9: { class_type: 'ReferenceLatent', inputs: { conditioning: ['7', 0], latent: ['6', 0] } },
+    10: { class_type: 'ReferenceLatent', inputs: { conditioning: ['8', 0], latent: ['6', 0] } },
+    11: { class_type: 'RandomNoise', inputs: { noise_seed: o.seed } },
+    12: { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
+    13: { class_type: 'Flux2Scheduler', inputs: { steps: o.steps, width: o.width, height: o.height } },
+    14: { class_type: 'CFGGuider', inputs: { model: ['1', 0], positive: ['9', 0], negative: ['10', 0], cfg: o.cfg } },
+    15: { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['11', 0], guider: ['14', 0], sampler: ['12', 0], sigmas: ['13', 0], latent_image: ['16', 0] } },
+    16: { class_type: 'EmptyFlux2LatentImage', inputs: { width: o.width, height: o.height, batch_size: 1 } },
+    17: { class_type: 'VAEDecode', inputs: { samples: ['15', 0], vae: ['3', 0] } },
+    18: { class_type: 'SaveImage', inputs: { filename_prefix: o.prefix, images: ['17', 0] } }
+  };
 }
 
 export function parseArgs(spec) {
