@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1a1611">
+  <title>Варианты графики — Королевская власть</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="titles">
+      <h1>Варианты графики</h1>
+      <p class="sub">Age of Empires 1 · выбор кадров для игры</p>
+    </div>
+    <nav id="styleNav" class="style-nav" aria-label="Стили"></nav>
+  </header>
+
+  <p id="status" class="status" role="status"></p>
+
+  <main id="content" class="content"></main>
+
+  <section id="picks" class="picks" hidden>
+    <div class="picks-head">
+      <strong id="picksTitle">Выбрано: 0</strong>
+      <div class="picks-actions">
+        <button type="button" id="copyPicks" class="btn">Скопировать</button>
+        <button type="button" id="resetPicks" class="btn ghost">Сбросить</button>
+      </div>
+    </div>
+    <pre id="picksText" class="picks-text"></pre>
+  </section>
+
+  <details class="help">
+    <summary>Как смотреть</summary>
+    <p>Нажмите на вариант — он станет выбранным (сохраняется в браузере телефона).</p>
+    <p>Ссылка «↗» открывает картинку целиком — можно приблизить.</p>
+    <p>Кнопка «Скопировать» даёт список выбранных кадров, его можно прислать в чат.</p>
+  </details>
+
+  <div id="lightbox" class="lightbox" hidden>
+    <button type="button" id="lightboxClose" class="lightbox-close" aria-label="Закрыть">✕</button>
+    <img id="lightboxImg" alt="">
+    <p id="lightboxCaption" class="lightbox-caption"></p>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
