@@ -11,7 +11,8 @@
     "test": "node --test tests/*.test.mjs",
     "test:all": "npm run check && npm test",
     "variants": "node tools/variants-server.mjs",
-    "variants:gen": "node tools/gen-variants.mjs"
+    "variants:gen": "node tools/gen-variants.mjs",
+    "art:install": "node tools/install-art.mjs"
   },
   "dependencies": {
     "http-proxy": "^1.18.1"

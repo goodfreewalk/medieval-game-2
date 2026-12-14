@@ -38,7 +38,14 @@ const ICONS = {
   crosshair: '<circle cx="12" cy="12" r="6"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/><circle cx="12" cy="12" r="1"/>'
 };
 
+// Ресурсные иконки заменены нарисованными в стиле AoE1; остальные — SVG.
+const ART_ICONS = new Set(["food", "wood", "gold", "stone", "iron"]);
+const ART_ICON_BASE = new URL("assets/aoe1/icon/", document.baseURI).href;
+
 export function icon(name, size = 14) {
+  if (ART_ICONS.has(name) && size >= 14) {
+    return `<img class="icon art-icon" src="${ART_ICON_BASE}${name}.png" width="${size}" height="${size}" alt="" draggable="false">`;
+  }
   const body = ICONS[name] || ICONS.shield;
   return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 }

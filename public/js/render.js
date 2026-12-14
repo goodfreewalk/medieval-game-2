@@ -1,6 +1,7 @@
 import { TILE_W, TILE_H, TERRAIN, playerColorValue } from "./shared/constants.js";
 import { tileToProjected } from "./shared/iso.js";
 import { SUB, UNIT_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
+import { getArt, getArtBox } from "./art.js";
 
 const TILE_COLORS = {
   [TERRAIN.GRASS]: ["#6f9b4a", "#74a04e", "#6a9446", "#78a552"],
@@ -13,6 +14,62 @@ const TILE_COLORS = {
   [TERRAIN.IRON]: ["#777d75", "#7f857d"],
   [TERRAIN.BERRY]: ["#5f8f4a", "#588547", "#669550"]
 };
+
+// Какая текстура лежит под каждым типом местности.
+// Лес, камни и руды рисуются поверх обычной земли спрайтами-ресурсами.
+const TILE_ART = {
+  [TERRAIN.GRASS]: "terrain/grass",
+  [TERRAIN.GRASS_DARK]: "terrain/grassDark",
+  [TERRAIN.DIRT]: "terrain/dirt",
+  [TERRAIN.WATER]: "terrain/water",
+  [TERRAIN.FOREST]: "terrain/grass",
+  [TERRAIN.ROCK]: "terrain/dirt",
+  [TERRAIN.GOLD]: "terrain/dirt",
+  [TERRAIN.IRON]: "terrain/dirt",
+  [TERRAIN.BERRY]: "terrain/grass"
+};
+
+// Спрайт по ширине или высоте: рамка непрозрачной части берётся из meta.json.
+function spriteLayoutByWidth(key, width) {
+  const img = getArt(key);
+  const box = getArtBox(key);
+  if (!img || !box) return null;
+  return { img, box, w: width, h: width * (box.ch / box.cw) };
+}
+
+function spriteLayoutByHeight(key, height) {
+  const img = getArt(key);
+  const box = getArtBox(key);
+  if (!img || !box) return null;
+  return { img, box, w: height * (box.cw / box.ch), h: height };
+}
+
+function drawSprite(ctx, layout, anchorX, anchorY) {
+  if (!layout) return false;
+  const { img, box } = layout;
+  ctx.drawImage(
+    img,
+    box.x,
+    box.y,
+    box.cw,
+    box.ch,
+    anchorX - layout.w / 2,
+    anchorY - layout.h,
+    layout.w,
+    layout.h
+  );
+  return true;
+}
+
+function drawGroundShadow(ctx, x, y, rx, ry, alpha = 0.22) {
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.fillStyle = "#000";
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
 
 function ownerColor(world, owner) {
   const player = world.players.find((item) => item.id === owner);
@@ -59,7 +116,29 @@ function polygon(ctx, points, fill, stroke) {
   }
 }
 
+function drawArtTile(ctx, x, y, img, noise) {
+  // Текстура квадратная, а тайл — ромб 2:1. Кладём её в габарит ромба,
+  // соседние тайлы отражаем, чтобы рисунок не повторялся.
+  const centerY = y + TILE_H / 2;
+  const flipX = noise >= 0.5;
+  const flipY = noise < 0.5;
+
+  ctx.save();
+  diamondPath(ctx, x, y);
+  ctx.clip();
+  ctx.translate(x, centerY);
+  ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+  ctx.drawImage(img, -TILE_W / 2, -TILE_H / 2, TILE_W, TILE_H);
+  ctx.restore();
+}
+
 function drawTile(ctx, x, y, tile, noise) {
+  const art = getArt(TILE_ART[tile]);
+  if (art) {
+    drawArtTile(ctx, x, y, art, noise);
+    return;
+  }
+
   const colors = TILE_COLORS[tile] || ["#000000"];
   const fill = colors[Math.floor(noise * colors.length)];
   diamondPath(ctx, x, y);
@@ -124,13 +203,16 @@ function bakeTerrain(map) {
     }
   }
 
-  ctx.strokeStyle = "rgba(0, 0, 0, 0.07)";
-  ctx.lineWidth = 1;
-  for (let y = 0; y < map.height; y++) {
-    for (let x = 0; x < map.width; x++) {
-      const point = tileToProjected(x, y);
-      diamondPath(ctx, point.x + offsetX, point.y);
-      ctx.stroke();
+  // С готовыми текстурами сетку не рисуем — она дробит траву на ромбы.
+  if (!getArt("terrain/grass")) {
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.07)";
+    ctx.lineWidth = 1;
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        const point = tileToProjected(x, y);
+        diamondPath(ctx, point.x + offsetX, point.y);
+        ctx.stroke();
+      }
     }
   }
 
@@ -303,8 +385,47 @@ function drawMine(ctx, object, offsetX) {
   ctx.strokeRect(center.x - 3, center.y - 12, 6, 5);
 }
 
+function buildingSprite(building) {
+  const key = `building/${building.kind}`;
+  const img = getArt(key);
+  const box = getArtBox(key);
+  if (!img || !box) return null;
+  const footprint = (building.w + building.h) * TILE_W / 2;
+  const width = footprint * 1.02;
+  return { img, box, w: width, h: width * (box.ch / box.cw) };
+}
+
+function buildingArtHeight(building) {
+  const art = buildingSprite(building);
+  if (art) return art.h;
+  return building.kind === "town" ? 88 : building.kind === "tower" ? 94 : 56;
+}
+
 function drawBuilding(ctx, object, offsetX, color) {
   const { tx, ty, w, h, kind } = object;
+  const art = buildingSprite(object);
+  if (art) {
+    const front = pointAt(tx + w, ty + h, offsetX);
+    const center = pointAt(tx + w / 2, ty + h / 2, offsetX);
+    const rx = (w + h) * TILE_W / 4;
+    drawGroundShadow(ctx, center.x, center.y + 4, rx * 0.85, rx * 0.42, 0.25);
+
+    const top = pointAt(tx, ty, offsetX);
+    const right = pointAt(tx + w, ty, offsetX);
+    const left = pointAt(tx, ty + h, offsetX);
+
+    // Цвет владельца: тонкая обводка основания под спрайтом, чтобы здания
+    // читались в бою, но не перекрывали рисунок.
+    ctx.save();
+    ctx.globalAlpha *= 0.4;
+    ctx.lineWidth = 1.5;
+    polygon(ctx, [top, right, front, left], null, color);
+    ctx.restore();
+
+    drawSprite(ctx, art, front.x, front.y + 8);
+    return;
+  }
+
   if (kind === "mine") {
     drawMine(ctx, object, offsetX);
     return;
@@ -363,6 +484,13 @@ function drawTree(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
+  const art = spriteLayoutByHeight("resource/tree", 48 * scale);
+  if (art) {
+    drawGroundShadow(ctx, point.x, point.y + 3, 12 * scale, 5 * scale, 0.2);
+    drawSprite(ctx, art, point.x, point.y + 4);
+    return;
+  }
+
   ctx.fillStyle = "rgba(0, 0, 0, 0.2)";
   ctx.beginPath();
   ctx.ellipse(point.x, point.y + 3, 11 * scale, 5 * scale, 0, 0, Math.PI * 2);
@@ -395,6 +523,13 @@ function drawTree(ctx, object, offsetX) {
 function drawRock(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
+
+  const art = spriteLayoutByHeight("resource/rock", 24 * scale);
+  if (art) {
+    drawGroundShadow(ctx, point.x, point.y + 3, 10 * scale, 4 * scale, 0.18);
+    drawSprite(ctx, art, point.x, point.y + 3);
+    return;
+  }
 
   ctx.fillStyle = "rgba(0, 0, 0, 0.18)";
   ctx.beginPath();
@@ -437,6 +572,16 @@ function drawResource(ctx, object, offsetX) {
       ctx.arc(point.x - 6 + index * 6, point.y - 2 - (index % 2) * 2, 3, 0, Math.PI * 2);
       ctx.fill();
     }
+    return;
+  }
+
+  const art = spriteLayoutByHeight(
+    object.kind === "gold" ? "resource/gold" : "resource/iron",
+    26
+  );
+  if (art) {
+    drawGroundShadow(ctx, point.x, point.y + 3, 10, 4, 0.18);
+    drawSprite(ctx, art, point.x, point.y + 3);
     return;
   }
 
@@ -585,6 +730,13 @@ function drawBerry(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
+  const art = spriteLayoutByHeight("resource/berry", 28 * scale);
+  if (art) {
+    drawGroundShadow(ctx, point.x, point.y + 2, 10 * scale, 4 * scale, 0.18);
+    drawSprite(ctx, art, point.x, point.y + 3);
+    return;
+  }
+
   ctx.fillStyle = "rgba(0, 0, 0, 0.18)";
   ctx.beginPath();
   ctx.ellipse(point.x, point.y + 2, 10 * scale, 4 * scale, 0, 0, Math.PI * 2);
@@ -621,7 +773,7 @@ function drawBuildingProgress(ctx, building, offsetX) {
   );
   const width = 40;
   const height = 5;
-  const y = point.y - (building.kind === "town" ? 96 : 56);
+  const y = point.y - buildingArtHeight(building) - 4;
 
   ctx.fillStyle = "rgba(0, 0, 0, 0.65)";
   ctx.fillRect(point.x - width / 2, y, width, height);
@@ -669,7 +821,7 @@ function drawPlacementGhost(ctx, placement, offsetX, zoom) {
   }
 }
 
-function drawUnit(ctx, object, offsetX, selected, color) {
+function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
   const unit = object.unit;
   const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
   const def = UNIT_DEFS[unit.type] || {};
@@ -682,6 +834,36 @@ function drawUnit(ctx, object, offsetX, selected, color) {
     ctx.beginPath();
     ctx.ellipse(point.x, point.y, 9 * scale, 4.5 * scale, 0, 0, Math.PI * 2);
     ctx.stroke();
+  }
+
+  const art = spriteLayoutByHeight(`unit/${unit.type}`, mounted ? 46 : 32);
+  if (art) {
+    // Цвет владельца — эллипс под ногами: по спрайту владельца не отличить.
+    ctx.save();
+    ctx.globalAlpha = 0.75;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y, mounted ? 9 : 6, mounted ? 4 : 2.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+
+    const moving = Array.isArray(unit.path) && unit.pathIndex < unit.path.length;
+    const next = moving ? unit.path[unit.pathIndex] : null;
+    const flip = next && next.x < unit.x;
+    const bob = moving ? Math.sin(now * 0.02 + unit.id) * 1.2 : 0;
+
+    ctx.save();
+    if (flip) {
+      ctx.translate(point.x * 2, 0);
+      ctx.scale(-1, 1);
+    }
+    drawSprite(ctx, art, point.x, point.y + 3 + bob);
+    ctx.restore();
+    return;
   }
 
   if (mounted) {
@@ -821,7 +1003,8 @@ function drawHealthBars(ctx, world, state, offsetX) {
   for (const unit of world.units) {
     if (unit.hp >= unit.maxHp && !state.selected.has(unit.id)) continue;
     const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
-    drawHealthBar(ctx, point.x, point.y - 34, 22, unit.hp / unit.maxHp);
+    const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
+    drawHealthBar(ctx, point.x, point.y - (mounted ? 50 : 36), 22, unit.hp / unit.maxHp);
   }
 
   for (const building of world.buildings) {
@@ -831,8 +1014,7 @@ function drawHealthBars(ctx, world, state, offsetX) {
       building.ty + building.h / 2,
       offsetX
     );
-    const bodyHeight =
-      building.kind === "town" ? 88 : building.kind === "tower" ? 94 : 56;
+    const bodyHeight = buildingArtHeight(building);
     const width = building.kind === "town" ? 58 : 40;
     drawHealthBar(ctx, point.x, point.y - bodyHeight - 6, width, building.hp / building.maxHp);
   }
@@ -870,6 +1052,21 @@ function drawEffects(ctx, effects, offsetX) {
     }
 
     if (effect.type === "arrow") {
+      const art = spriteLayoutByHeight("effect/arrow", 14);
+      if (art) {
+        const progress = 1 - effect.ttl / 5;
+        const x = point.x + (target.x - point.x) * progress;
+        const y = point.y + (target.y - point.y) * progress - 14;
+        const angle = Math.atan2(target.y - point.y, target.x - point.x);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(x, y);
+        // Нарисованная стрела смотрит вправо-вверх, то есть под -45°.
+        ctx.rotate(angle + Math.PI / 4);
+        drawSprite(ctx, art, 0, 7);
+        ctx.restore();
+        continue;
+      }
       ctx.strokeStyle = `rgba(255, 236, 170, ${alpha})`;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -907,8 +1104,7 @@ function findOccludingBuildings(world, offsetX) {
     const bottom = tileToProjected(building.tx + building.w, building.ty + building.h);
     const left = tileToProjected(building.tx, building.ty + building.h);
 
-    const bodyHeight =
-      building.kind === "town" ? 88 : building.kind === "tower" ? 94 : 56;
+    const bodyHeight = buildingArtHeight(building);
     const minX = Math.min(top.x, right.x, bottom.x, left.x) + offsetX - 8;
     const maxX = Math.max(top.x, right.x, bottom.x, left.x) + offsetX + 8;
     const minY = Math.min(top.y, right.y, bottom.y, left.y) - bodyHeight;
@@ -932,7 +1128,8 @@ function findOccludingBuildings(world, offsetX) {
 
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);
       const screenX = point.x + offsetX;
-      const bodyTop = point.y - 26;
+      const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
+      const bodyTop = point.y - (mounted ? 50 : 34);
       const bodyBottom = point.y + 4;
 
       if (
@@ -1012,18 +1209,25 @@ export class WorldRenderer {
       }
     }
 
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.07)";
-    ctx.lineWidth = 1;
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const x = tx + dx;
-        const y = ty + dy;
-        if (x < 0 || y < 0 || x >= this.map.width || y >= this.map.height) continue;
-        const p = tileToProjected(x, y);
-        diamondPath(ctx, p.x + this.offsetX, p.y);
-        ctx.stroke();
+    if (!getArt("terrain/grass")) {
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.07)";
+      ctx.lineWidth = 1;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const x = tx + dx;
+          const y = ty + dy;
+          if (x < 0 || y < 0 || x >= this.map.width || y >= this.map.height) continue;
+          const p = tileToProjected(x, y);
+          diamondPath(ctx, p.x + this.offsetX, p.y);
+          ctx.stroke();
+        }
       }
     }
+  }
+
+  // Для отладки и e2e: какие здания сейчас считаются перекрытыми юнитами.
+  occludingIds() {
+    return [...findOccludingBuildings(this.world, this.offsetX)];
   }
 
   drawHover(ctx, hover, zoom) {
@@ -1105,7 +1309,8 @@ export class WorldRenderer {
       this.resourceSignature = resourceSignature;
     }
 
-    const occluding = findOccludingBuildings(this.world, this.offsetX);
+    // С детальными спрайтами здания не просвечивают: юнит за домом просто
+    // скрыт, как в Age of Empires. Стройка остаётся полупрозрачной.
     const drawables = this.drawables;
     drawables.length = 0;
     for (const resource of this.resourceDrawables) drawables.push(resource);
@@ -1130,11 +1335,7 @@ export class WorldRenderer {
 
     for (const object of drawables) {
       if (object.type === "building") {
-        const alpha = occluding.has(object.id)
-          ? 0.5
-          : object.progress < BUILD_PROGRESS_MAX
-            ? 0.55
-            : 1;
+        const alpha = object.progress < BUILD_PROGRESS_MAX ? 0.55 : 1;
         ctx.globalAlpha = alpha;
         drawBuilding(ctx, object, this.offsetX, ownerColor(this.world, object.owner));
         ctx.globalAlpha = 1;
@@ -1162,7 +1363,8 @@ export class WorldRenderer {
           object,
           this.offsetX,
           state.selected.has(object.unit.id),
-          ownerColor(this.world, object.unit.owner)
+          ownerColor(this.world, object.unit.owner),
+          state.now
         );
       }
     }

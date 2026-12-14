@@ -51,6 +51,7 @@ import {
 } from "./shared/world.js";
 import { Camera } from "./camera.js";
 import { WorldRenderer } from "./render.js";
+import { onArtReady } from "./art.js";
 import { createInput } from "./input.js";
 import { connectNetwork, sendMessage } from "./network.js";
 import { OnlineMatch } from "./online.js";
@@ -388,6 +389,13 @@ const input = createInput(canvas, camera, () => view, {
 
 const minimap = new Minimap(document.getElementById("minimap"), map, renderer);
 minimap.bind(camera, () => view);
+
+// Картинки местности грузятся асинхронно: как только они готовы,
+// перепекаем карту, иначе останется процедурная заглушка.
+onArtReady(() => {
+  renderer.rebake();
+  minimap.setTerrain(renderer.terrain, renderer);
+});
 
 function getSelectedUnits() {
   return [...selected]
@@ -3647,6 +3655,7 @@ window.__bz2 = {
     return world;
   },
   camera,
+  renderer,
   startLocal: startLocalMode,
   get mode() {
     return mode;

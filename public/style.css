@@ -93,6 +93,11 @@ button,
   vertical-align: -2px;
 }
 
+img.icon {
+  object-fit: contain;
+  image-rendering: auto;
+}
+
 span[data-icon] {
   display: inline-flex;
   align-items: center;
