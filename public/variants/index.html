@@ -33,15 +33,31 @@
 
   <details class="help">
     <summary>Как смотреть</summary>
-    <p>Нажмите на вариант — он станет выбранным (сохраняется в браузере телефона).</p>
-    <p>Ссылка «↗» открывает картинку целиком — можно приблизить.</p>
-    <p>Кнопка «Скопировать» даёт список выбранных кадров, его можно прислать в чат.</p>
+    <p>Нажмите на кадр — откроется полный экран.</p>
+    <p>Свайп влево-вправо (или стрелки на ПК) листает кадры внутри группы.</p>
+    <p>Кнопка «Выбрать этот» отмечает текущий кадр; выбор сохраняется в браузере.</p>
+    <p>Кнопка «Скопировать» выдаёт список выбранных кадров, его можно прислать в чат.</p>
   </details>
 
-  <div id="lightbox" class="lightbox" hidden>
-    <button type="button" id="lightboxClose" class="lightbox-close" aria-label="Закрыть">✕</button>
-    <img id="lightboxImg" alt="">
-    <p id="lightboxCaption" class="lightbox-caption"></p>
+  <div id="viewer" class="viewer" hidden>
+    <header class="viewer-top">
+      <div class="viewer-title">
+        <strong id="viewerName"></strong>
+        <span id="viewerMeta"></span>
+      </div>
+      <button type="button" id="viewerClose" class="viewer-close" aria-label="Закрыть">✕</button>
+    </header>
+
+    <div id="viewerStage" class="viewer-stage">
+      <button type="button" id="viewerPrev" class="viewer-arrow prev" aria-label="Предыдущий кадр">‹</button>
+      <img id="viewerImg" class="viewer-img" alt="" draggable="false">
+      <button type="button" id="viewerNext" class="viewer-arrow next" aria-label="Следующий кадр">›</button>
+    </div>
+
+    <footer class="viewer-bottom">
+      <span id="viewerCounter" class="viewer-counter"></span>
+      <button type="button" id="viewerMark" class="btn mark">Выбрать этот</button>
+    </footer>
   </div>
 
   <script type="module" src="app.js"></script>

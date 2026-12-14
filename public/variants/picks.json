@@ -1,0 +1,9 @@
+{
+  "aoe1": {
+    "terrain/grass": "v5",
+    "resource/tree": "v5",
+    "building/town": "v5",
+    "building/house": "v5",
+    "unit/militia": "v4"
+  }
+}

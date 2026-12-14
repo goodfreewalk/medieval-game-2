@@ -61,27 +61,69 @@ function cornerKey() {
 
 const key = keyArg === 'auto' ? cornerKey() : parseKey(keyArg);
 const tol2 = tolerance * tolerance * 3;
+
+function dist2(i) {
+  const o = i * 4;
+  const dr = data[o] - key[0];
+  const dg = data[o + 1] - key[1];
+  const db = data[o + 2] - key[2];
+  return dr * dr + dg * dg + db * db;
+}
+
+// Фон ищем заливкой от краёв: убираем только связный фон, а не похожие
+// на ключ цвета внутри спрайта (кожа, ткань, доспехи). Иначе весь объект
+// становится полупрозрачным.
+const bg = new Uint8Array(w * h);
+const floodTol2 = tol2 * 1.6;
+const stack = [];
+const pushBg = (x, y) => {
+  if (x < 0 || y < 0 || x >= w || y >= h) return;
+  const i = y * w + x;
+  if (bg[i] || dist2(i) > floodTol2) return;
+  bg[i] = 1;
+  stack.push(i);
+};
+for (let x = 0; x < w; x++) { pushBg(x, 0); pushBg(x, h - 1); }
+for (let y = 0; y < h; y++) { pushBg(0, y); pushBg(w - 1, y); }
+while (stack.length) {
+  const i = stack.pop();
+  const x = i % w;
+  const y = (i / w) | 0;
+  pushBg(x - 1, y);
+  pushBg(x + 1, y);
+  pushBg(x, y - 1);
+  pushBg(x, y + 1);
+}
+
+// Точное совпадение с ключом убираем и в замкнутых просветах (между ногами).
+for (let i = 0; i < w * h; i++) {
+  if (dist2(i) <= tol2) bg[i] = 1;
+}
+
+const isBg = (x, y) => x >= 0 && y >= 0 && x < w && y < h && bg[y * w + x] === 1;
 const opaque = new Uint8Array(w * h);
 
-for (let i = 0; i < w * h; i++) {
-  const o = i * 4;
-  const dr = data[o] - key[0], dg = data[o + 1] - key[1], db = data[o + 2] - key[2];
-  const d2 = dr * dr + dg * dg + db * db;
-  if (d2 <= tol2) {
-    data[o + 3] = 0;
-  } else if (despill && d2 <= tol2 * 4) {
-    // Полупрозрачный край: убираем пурпурный/ключевой оттенок и считаем alpha по расстоянию
-    const t = Math.min(1, (d2 - tol2) / (tol2 * 3));
-    data[o + 3] = Math.round(255 * t);
-    const near = Math.max(dr, dg, db) > 0 ? 1 : 0;
-    if (near) {
+for (let y = 0; y < h; y++) {
+  for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    const o = i * 4;
+    if (bg[i]) {
+      data[o + 3] = 0;
+      continue;
+    }
+
+    const edge = isBg(x - 1, y) || isBg(x + 1, y) || isBg(x, y - 1) || isBg(x, y + 1);
+    if (edge && despill) {
+      // Сглаживаем только кромку, а не весь спрайт.
+      const t = Math.min(1, Math.max(0, (dist2(i) - tol2) / (tol2 * 3)));
+      data[o + 3] = Math.round(255 * Math.max(0.25, t));
       data[o] = Math.max(0, data[o] - key[0] * 0.15);
       data[o + 1] = Math.max(0, data[o + 1] - key[1] * 0.15);
       data[o + 2] = Math.max(0, data[o + 2] - key[2] * 0.15);
+    } else {
+      data[o + 3] = 255;
     }
     opaque[i] = data[o + 3] > 8 ? 1 : 0;
-  } else {
-    opaque[i] = 1;
   }
 }
 

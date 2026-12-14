@@ -1,15 +1,21 @@
 // Страница сравнения вариантов графики.
 // Читает ../assets/variants/manifest.json, группирует кадры по стилю,
-// типу ассета и самому ассету. Выбор варианта хранится в localStorage.
+// типу ассета и самому ассету. Тап по кадру открывает полноэкранный
+// просмотр с листанием внутри группы и отметкой выбранного варианта.
 // Зависимостей нет: чистый JS + Canvas 2D.
 
 const MANIFEST_URL = new URL('../assets/variants/manifest.json', location.href);
+const DEFAULTS_URL = new URL('picks.json', location.href);
 
 const state = {
   manifest: null,
   manifestUrl: MANIFEST_URL,
   styleId: null,
-  style: null
+  style: null,
+  // Выбранные кадры, присланные владельцем: используются, если в браузере
+  // ещё ничего не отмечено. Формат: { aoe1: { "terrain/grass": "v5" } }.
+  defaults: {},
+  viewer: { items: [], index: 0 }
 };
 
 const imageCache = new Map();
@@ -24,10 +30,16 @@ const dom = {
   picksText: el('picksText'),
   copyPicks: el('copyPicks'),
   resetPicks: el('resetPicks'),
-  lightbox: el('lightbox'),
-  lightboxImg: el('lightboxImg'),
-  lightboxCaption: el('lightboxCaption'),
-  lightboxClose: el('lightboxClose')
+  viewer: el('viewer'),
+  viewerName: el('viewerName'),
+  viewerMeta: el('viewerMeta'),
+  viewerStage: el('viewerStage'),
+  viewerImg: el('viewerImg'),
+  viewerCounter: el('viewerCounter'),
+  viewerPrev: el('viewerPrev'),
+  viewerNext: el('viewerNext'),
+  viewerMark: el('viewerMark'),
+  viewerClose: el('viewerClose')
 };
 
 // ---------- Картинки ----------
@@ -63,21 +75,24 @@ function pickKey(style, type, assetId) {
 
 function getPick(style, type, assetId) {
   try {
-    return localStorage.getItem(pickKey(style, type, assetId));
+    const stored = localStorage.getItem(pickKey(style, type, assetId));
+    if (stored) return stored;
   } catch {
-    return null;
+    // приватный режим — работаем без сохранения
   }
+  return state.defaults?.[style.id]?.[`${type}/${assetId}`] || null;
 }
 
 function setPick(style, type, assetId, variantId) {
   try {
     localStorage.setItem(pickKey(style, type, assetId), variantId);
   } catch {
-    // приватный режим — просто не сохраняем
+    // ignore
   }
 }
 
 function resetPicks() {
+  if (!state.style) return;
   for (const group of state.style.groups) {
     for (const asset of group.assets) {
       try {
@@ -87,7 +102,19 @@ function resetPicks() {
       }
     }
   }
-  render();
+  refreshGridPicks();
+  renderPicks();
+  updateViewerMark();
+  if (!dom.viewer.hidden) renderViewer();
+}
+
+function refreshGridPicks() {
+  if (!state.style) return;
+  for (const figure of dom.content.querySelectorAll('.variant[data-asset]')) {
+    const [type, assetId] = figure.dataset.asset.split('/');
+    const picked = getPick(state.style, type, assetId);
+    figure.classList.toggle('picked', picked === figure.dataset.variant);
+  }
 }
 
 // ---------- Отрисовка превью ----------
@@ -245,6 +272,8 @@ function showStatus(text, isError = false) {
 function makeVariant(style, group, asset, variant) {
   const figure = document.createElement('figure');
   figure.className = 'variant';
+  figure.dataset.asset = `${group.type}/${asset.id}`;
+  figure.dataset.variant = variant.id;
   if (getPick(style, group.type, asset.id) === variant.id) figure.classList.add('picked');
 
   const canvas = document.createElement('canvas');
@@ -261,25 +290,13 @@ function makeVariant(style, group, asset, variant) {
   open.href = imageUrl(variant);
   open.target = '_blank';
   open.rel = 'noopener';
-  open.title = 'Открыть целиком';
+  open.title = 'Открыть файл целиком';
   open.addEventListener('click', (event) => event.stopPropagation());
   caption.append(name, open);
 
   figure.append(canvas, caption);
 
-  // Двойной клик (на ПК) открывает кадр целиком, как ссылка «↗».
-  canvas.addEventListener('dblclick', () => {
-    openLightbox(imageUrl(variant), `${asset.name} ${variant.id}`);
-  });
-
-  figure.addEventListener('click', () => {
-    setPick(style, group.type, asset.id, variant.id);
-    for (const other of figure.parentElement.querySelectorAll('.variant')) {
-      other.classList.toggle('picked', other === figure);
-    }
-    renderPicks();
-  });
-
+  figure.addEventListener('click', () => openViewer(group, asset, variant));
   drawVariant(canvas, style, asset, variant);
   return figure;
 }
@@ -380,26 +397,125 @@ function selectStyle(id) {
   showStatus('');
 }
 
-// ---------- Лайтбокс ----------
+// ---------- Полноэкранный просмотр ----------
 
-function openLightbox(url, label) {
-  dom.lightboxImg.src = url;
-  dom.lightboxImg.alt = label;
-  dom.lightboxCaption.textContent = label;
-  dom.lightbox.hidden = false;
+function openViewer(group, asset, variant) {
+  const items = [];
+  for (const item of group.assets) {
+    for (const v of item.variants) items.push({ group, asset: item, variant: v });
+  }
+
+  const index = items.findIndex(
+    (item) => item.asset.id === asset.id && item.variant.id === variant.id
+  );
+  state.viewer.items = items;
+  state.viewer.index = index < 0 ? 0 : index;
+
+  dom.viewer.hidden = false;
+  document.body.classList.add('viewer-open');
+  renderViewer();
+  dom.viewerMark.focus({ preventScroll: true });
 }
 
-function closeLightbox() {
-  dom.lightbox.hidden = true;
-  dom.lightboxImg.removeAttribute('src');
+function closeViewer() {
+  dom.viewer.hidden = true;
+  document.body.classList.remove('viewer-open');
+  dom.viewerImg.removeAttribute('src');
+  syncViewerUrl(null);
 }
 
-dom.lightboxClose.addEventListener('click', closeLightbox);
-dom.lightbox.addEventListener('click', (event) => {
-  if (event.target === dom.lightbox) closeLightbox();
-});
+// Ссылку на открытый кадр можно сохранить или переслать.
+function syncViewerUrl(item) {
+  try {
+    const params = new URLSearchParams(location.search);
+    if (item) {
+      params.set('asset', `${item.group.type}/${item.asset.id}`);
+      params.set('v', item.variant.id);
+    } else {
+      params.delete('asset');
+      params.delete('v');
+    }
+    const query = params.toString();
+    history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}`);
+  } catch {
+    // ignore
+  }
+}
+
+function stepViewer(delta) {
+  const total = state.viewer.items.length;
+  if (!total) return;
+  state.viewer.index = (state.viewer.index + delta + total) % total;
+  renderViewer();
+}
+
+function currentViewerItem() {
+  return state.viewer.items[state.viewer.index] || null;
+}
+
+function updateViewerMark() {
+  const item = currentViewerItem();
+  if (!item || !state.style) return;
+  const picked = getPick(state.style, item.group.type, item.asset.id);
+  const isPicked = picked === item.variant.id;
+  dom.viewerMark.classList.toggle('active', isPicked);
+  dom.viewerMark.textContent = isPicked ? 'Выбрано ✓' : 'Выбрать этот';
+}
+
+function renderViewer() {
+  const item = currentViewerItem();
+  if (!item) return;
+
+  dom.viewerImg.src = imageUrl(item.variant);
+  dom.viewerImg.alt = `${item.asset.name} ${item.variant.id}`;
+  dom.viewerName.textContent = `${item.asset.name} · ${item.variant.id}`;
+  dom.viewerMeta.textContent = `${item.group.name} · ${item.group.type}/${item.asset.id}`;
+  dom.viewerCounter.textContent = `${state.viewer.index + 1} / ${state.viewer.items.length}`;
+  updateViewerMark();
+  syncViewerUrl(item);
+}
+
+function markViewerItem() {
+  const item = currentViewerItem();
+  if (!item || !state.style) return;
+  setPick(state.style, item.group.type, item.asset.id, item.variant.id);
+  refreshGridPicks();
+  renderPicks();
+  updateViewerMark();
+}
+
+dom.viewerClose.addEventListener('click', closeViewer);
+dom.viewerPrev.addEventListener('click', () => stepViewer(-1));
+dom.viewerNext.addEventListener('click', () => stepViewer(1));
+dom.viewerMark.addEventListener('click', markViewerItem);
+
+// Свайп по картинке: листаем кадры внутри группы.
+let touchStart = null;
+dom.viewerStage.addEventListener('touchstart', (event) => {
+  if (event.touches.length !== 1) return;
+  touchStart = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+}, { passive: true });
+
+dom.viewerStage.addEventListener('touchend', (event) => {
+  if (!touchStart) return;
+  const touch = event.changedTouches[0];
+  const dx = touch.clientX - touchStart.x;
+  const dy = touch.clientY - touchStart.y;
+  touchStart = null;
+  if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+    stepViewer(dx < 0 ? 1 : -1);
+  }
+}, { passive: true });
+
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') closeLightbox();
+  if (dom.viewer.hidden) return;
+  if (event.key === 'Escape') closeViewer();
+  else if (event.key === 'ArrowLeft') stepViewer(-1);
+  else if (event.key === 'ArrowRight') stepViewer(1);
+  else if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    markViewerItem();
+  }
 });
 
 // ---------- Копирование выбора ----------
@@ -431,7 +547,19 @@ dom.resetPicks.addEventListener('click', resetPicks);
 
 // ---------- Старт ----------
 
+async function loadDefaults() {
+  try {
+    const response = await fetch(`${DEFAULTS_URL.href}?t=${Date.now()}`);
+    if (!response.ok) return;
+    state.defaults = await response.json();
+  } catch {
+    state.defaults = {};
+  }
+}
+
 async function init() {
+  await loadDefaults();
+
   try {
     const response = await fetch(`${MANIFEST_URL.href}?t=${Date.now()}`);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -455,9 +583,19 @@ async function init() {
     return;
   }
 
-  const requested = new URLSearchParams(location.search).get('style');
+  const params = new URLSearchParams(location.search);
+  const requested = params.get('style');
   const style = available.find((item) => item.id === requested) || available[0];
   selectStyle(style.id);
+
+  // Прямая ссылка на кадр: ?asset=terrain/grass&v=v5
+  const assetKey = params.get('asset');
+  if (!assetKey) return;
+  const [type, assetId] = assetKey.split('/');
+  const group = style.groups.find((item) => item.type === type);
+  const asset = group?.assets.find((item) => item.id === assetId);
+  const variant = asset?.variants.find((item) => item.id === params.get('v')) || asset?.variants[0];
+  if (group && asset && variant) openViewer(group, asset, variant);
 }
 
 init();
