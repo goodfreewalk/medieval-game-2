@@ -65,16 +65,16 @@ export const ASSET_GROUPS = [
         name: "Земля",
         kind: "tile",
         subject:
-          "seamless square packed dirt ground texture, brown soil, " +
-          "small pebbles and faint wheel ruts, uniform coverage"
+          "tileable packed dirt ground texture, uniform brown soil, " +
+          "small pebbles scattered evenly, flat ground only"
       },
       {
         id: "water",
         name: "Вода",
         kind: "tile",
         subject:
-          "seamless square water texture, deep blue-green water, " +
-          "small subtle waves, no shore, uniform coverage"
+          "tileable open water texture, top-down view of deep blue-green sea surface, " +
+          "small repeating wave ripples, uniform open water from edge to edge"
       }
     ]
   },
@@ -377,7 +377,9 @@ export function buildPrompt(style, asset) {
 export function buildNegative(style, asset) {
   const kindNegative =
     asset.kind === "tile"
-      ? "objects, trees, rocks, path, horizon, sky, perspective, duplicate pattern"
+      ? "objects, trees, rocks, path, road, tracks, wheel ruts, map, " +
+        "coast, shoreline, beach, island, land, terrain, boat, horizon, sky, " +
+        "perspective, duplicate pattern"
       : "multiple separate objects, cropped, background scenery, ground plane, " +
         "cast shadow, text, watermark, frame";
   return `${style.negative}, ${kindNegative}`;

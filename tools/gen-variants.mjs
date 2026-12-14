@@ -99,6 +99,16 @@ function variantPath(style, asset, index) {
   return path.join(OUT_ROOT, style.id, asset.type, asset.id, `v${index}.png`);
 }
 
+// Уменьшенная копия для сетки: телефон не тянет десятки полноразмерных PNG.
+function makeThumb(file) {
+  const img = readPng(file);
+  const size = 160;
+  const data = resizeSquare(img, size);
+  const thumb = file.replace(/\.png$/, '.thumb.png');
+  writePng(thumb, size, size, data);
+  return thumb;
+}
+
 function recordSeed(style, asset, index, seed) {
   const file = path.join(OUT_ROOT, style.id, asset.type, asset.id, 'meta.json');
   let meta = { seeds: {} };
@@ -188,9 +198,13 @@ function buildManifest() {
           kind: asset.kind,
           variants: files.map((file) => {
             const id = file.slice(0, -4);
+            const thumbFile = `${id}.thumb.png`;
             return {
               id,
               path: `./${style.id}/${group.type}/${asset.id}/${file}`,
+              thumb: fs.existsSync(path.join(dir, thumbFile))
+                ? `./${style.id}/${group.type}/${asset.id}/${thumbFile}`
+                : null,
               seed: seeds[id] ?? null
             };
           })
@@ -258,6 +272,7 @@ async function generateOne(style, asset, index) {
 
   if (asset.kind === 'tile') processTile(raw, out);
   else processSprite(raw, out, style, asset.kind === 'icon' ? iconSize : spriteSize);
+  makeThumb(out);
 
   if (!keepRaw) fs.rmSync(raw, { force: true });
   recordSeed(style, asset, index, seed);
@@ -286,6 +301,30 @@ if (process.argv.includes('--list')) {
       if (matchesOnly(asset)) console.log(`  ${asset.type}/${asset.id}  (${asset.name})`);
     }
   }
+  process.exit(0);
+}
+
+// Быстро доделать миниатюры для уже сгенерированных кадров и обновить манифест.
+if (process.argv.includes('--thumbs')) {
+  let made = 0;
+  let total = 0;
+  for (const style of styles) {
+    for (const asset of allAssets()) {
+      const dir = path.join(OUT_ROOT, style.id, asset.type, asset.id);
+      if (!fs.existsSync(dir)) continue;
+      for (const file of fs.readdirSync(dir)) {
+        if (!/^v\d+\.png$/.test(file)) continue;
+        total++;
+        const thumb = path.join(dir, file.replace(/\.png$/, '.thumb.png'));
+        if (!fs.existsSync(thumb) || force) {
+          makeThumb(path.join(dir, file));
+          made++;
+        }
+      }
+    }
+  }
+  buildManifest();
+  console.log(`миниатюры: ${made} новых из ${total} кадров`);
   process.exit(0);
 }
 

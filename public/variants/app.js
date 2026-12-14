@@ -61,6 +61,12 @@ function imageUrl(variant) {
   return new URL(variant.path, state.manifestUrl).href;
 }
 
+// Для сетки берём миниатюру, полноразмерный кадр грузится только в просмотре.
+function thumbUrl(variant) {
+  if (!variant.thumb) return imageUrl(variant);
+  return new URL(variant.thumb, state.manifestUrl).href;
+}
+
 function grassVariant(style) {
   const terrain = style.groups.find((group) => group.type === 'terrain');
   const grass = terrain?.assets.find((asset) => asset.id === 'grass');
@@ -249,7 +255,7 @@ function drawIcon(ctx, img) {
 }
 
 async function drawVariant(canvas, style, asset, variant) {
-  const src = imageUrl(variant);
+  const src = thumbUrl(variant);
   const grass = asset.kind === 'sprite' ? grassVariant(style) : null;
   const [content, grassImg] = await Promise.all([
     loadImage(src),
