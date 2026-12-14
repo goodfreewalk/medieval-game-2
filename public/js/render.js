@@ -247,11 +247,12 @@ function createResourceDrawables(world) {
         node
       });
     } else if (node.type === "food") {
+      // У ягодников размер должен быть ровным, иначе поляна выглядит случайной.
       objects.push({
         type: "berry",
         tx: node.tx + 0.5,
         ty: node.ty + 0.5,
-        scale,
+        scale: 0.95 + hash2(node.tx, node.ty) * 0.1,
         depth,
         node
       });
@@ -609,9 +610,21 @@ function drawResource(ctx, object, offsetX) {
   }
 }
 
-function drawFish(ctx, object, offsetX) {
+function drawFish(ctx, object, offsetX, now = 0) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
+
+  const art = spriteLayoutByHeight("resource/fish", 16 * scale);
+  if (art) {
+    const bob = Math.sin(now * 0.002 + (object.node?.id || 0)) * 1.5;
+    ctx.strokeStyle = "rgba(220, 240, 250, 0.22)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y + 2, 15 * scale, 6 * scale, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    drawSprite(ctx, art, point.x, point.y + 2 + bob);
+    return;
+  }
 
   ctx.strokeStyle = "rgba(220, 240, 250, 0.28)";
   ctx.lineWidth = 1;
@@ -1327,7 +1340,8 @@ export class WorldRenderer {
       drawables.push({
         type: "unit",
         unit,
-        depth: (unit.x + unit.y) / SUB
+        // Выбранный юнит рисуем поверх зданий, иначе его скрывает крыша.
+        depth: (unit.x + unit.y) / SUB + (state.selected.has(unit.id) ? 10000 : 0)
       });
     }
 
@@ -1352,7 +1366,7 @@ export class WorldRenderer {
         drawBerry(ctx, object, this.offsetX);
         drawNodeStatus(ctx, object, this.offsetX);
       } else if (object.type === "fish") {
-        drawFish(ctx, object, this.offsetX);
+        drawFish(ctx, object, this.offsetX, state.now);
         drawNodeStatus(ctx, object, this.offsetX);
       } else if (object.type === "resource") {
         drawResource(ctx, object, this.offsetX);

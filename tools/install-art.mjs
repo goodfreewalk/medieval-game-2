@@ -112,6 +112,80 @@ function fillEnclosed(width, height, data) {
   return filled;
 }
 
+// У ресурсов модель иногда рисует отдельную плоскую тень под рудой.
+// Она делает предмет «висящим» — убираем такие отсоединённые пятна.
+function removeDetachedShadow(width, height, data) {
+  const count = width * height;
+  const seen = new Uint8Array(count);
+  const components = [];
+
+  for (let start = 0; start < count; start++) {
+    if (seen[start] || data[start * 4 + 3] <= 8) continue;
+    const stack = [start];
+    seen[start] = 1;
+    let area = 0;
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+
+    while (stack.length) {
+      const i = stack.pop();
+      const x = i % width;
+      const y = (i / width) | 0;
+      area++;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      const push = (xx, yy) => {
+        if (xx < 0 || yy < 0 || xx >= width || yy >= height) return;
+        const j = yy * width + xx;
+        if (seen[j] || data[j * 4 + 3] <= 8) return;
+        seen[j] = 1;
+        stack.push(j);
+      };
+      push(x - 1, y);
+      push(x + 1, y);
+      push(x, y - 1);
+      push(x, y + 1);
+    }
+
+    components.push({
+      area,
+      x0: minX,
+      y0: minY,
+      x1: maxX,
+      y1: maxY,
+      w: maxX - minX + 1,
+      h: maxY - minY + 1
+    });
+  }
+
+  if (components.length < 2) return 0;
+  components.sort((a, b) => b.area - a.area);
+  const main = components[0];
+  const mainCy = (main.y0 + main.y1) / 2;
+  let removed = 0;
+
+  for (const part of components.slice(1)) {
+    const cy = (part.y0 + part.y1) / 2;
+    const flat = part.w > part.h * 1.6;
+    const below = cy > mainCy + main.h * 0.25;
+    const small = part.area < main.area * 0.3;
+    if (!(flat && below && small)) continue;
+
+    for (let y = part.y0; y <= part.y1; y++) {
+      for (let x = part.x0; x <= part.x1; x++) {
+        data[(y * width + x) * 4 + 3] = 0;
+      }
+    }
+    removed++;
+  }
+  return removed;
+}
+
 function contentBox(width, height, data) {
   let x0 = width;
   let y0 = height;
@@ -154,6 +228,9 @@ for (const [styleId, list] of Object.entries(picks)) {
     const size = SIZES[asset.type] || 256;
     const data = resize(readPng(src), size);
     if (asset.kind !== 'tile') fillEnclosed(size, size, data);
+    if (asset.kind === 'sprite' && asset.type === 'resource') {
+      removeDetachedShadow(size, size, data);
+    }
     const box = asset.kind === 'tile'
       ? { x: 0, y: 0, cw: size, ch: size }
       : contentBox(size, size, data);
