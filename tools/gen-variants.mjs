@@ -123,6 +123,23 @@ function processTile(raw, out) {
   writePng(out, tileSize, tileSize, data);
 }
 
+// Убираем остатки пурпурного фона по краям спрайта: иначе на траве
+// и на шахматном фоне видна розовая кайма.
+function cleanupMagenta(file) {
+  const img = readPng(file);
+  let changed = false;
+  for (let i = 0; i < img.data.length; i += 4) {
+    const r = img.data[i];
+    const g = img.data[i + 1];
+    const b = img.data[i + 2];
+    if (Math.min(r, b) > 70 && Math.min(r, b) - g > 40) {
+      img.data[i + 3] = 0;
+      changed = true;
+    }
+  }
+  if (changed) writePng(file, img.width, img.height, img.data);
+}
+
 function processSprite(raw, out, style, size) {
   const result = spawnSync(process.execPath, [
     path.join(HERE, 'lib', 'process-sprite.mjs'),
@@ -137,6 +154,7 @@ function processSprite(raw, out, style, size) {
   if (result.status !== 0) {
     throw new Error(`process-sprite: ${(result.stderr || result.stdout || '').trim().slice(0, 500)}`);
   }
+  cleanupMagenta(out);
 }
 
 // ---------- Манифест ----------
