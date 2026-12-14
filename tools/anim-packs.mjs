@@ -54,16 +54,18 @@ export const STYLES = [
     pixel: false,
     seed: 9300,
     prefix:
-      "hand-painted semi-realistic medieval game art, muted natural colors, " +
-      "soft shading, detailed cloth and metal, storybook illustration, " +
-      "isometric three-quarter view, evenly lit",
+      "hand-painted semi-realistic medieval game art, warm evenly lit, " +
+      "medium brightness, readable natural colors, soft daylight, " +
+      "detailed cloth and metal, storybook illustration, " +
+      "isometric three-quarter view",
     texturePrefix:
-      "hand-painted ground texture, muted natural colors, soft shading, " +
-      "detailed, flat top-down view, evenly lit",
+      "hand-painted ground texture, warm evenly lit, medium brightness, " +
+      "readable natural colors, soft daylight, detailed, flat top-down view",
     negative:
       "text, watermark, signature, ui, hud, menu, frame, border, " +
       "photorealistic, 3d render, modern, blurry, low contrast, " +
-      "gradient background, vignette, pixel art"
+      "gradient background, vignette, pixel art, dark, underexposed, " +
+      "black silhouette, heavy shadows, night"
   }
 ];
 
@@ -186,10 +188,14 @@ export const ANIMATIONS = [
     name: "Ополченец — атака",
     fps: 10,
     frames: [
-      "wind-up pose, spear pulled back, weight on the back leg",
-      "forward thrust, spear extended forward, front leg forward",
-      "follow-through pose, spear low, body leaning forward",
-      "recover pose, spear upright, standing"
+      "wind-up pose with the same single spear pulled back in the right hand, " +
+        "shield in the left hand, weight on the back leg",
+      "forward thrust with the same single spear, right arm extended, " +
+        "shield in the left hand, front leg forward",
+      "follow-through with the same single spear low, shield in the left hand, " +
+        "body leaning forward",
+      "recover pose with the same single spear upright, shield in the left hand, " +
+        "standing"
     ]
   },
   {
@@ -295,11 +301,14 @@ export function framePrompt(style, unit, animation, pose) {
 
 export function frameNegative(style, animation) {
   const extra =
-    animation.action === "attack" || animation.action === "shoot"
-      ? "extra weapons, two spears, two bows, duplicate limbs"
-      : animation.action === "gather"
-        ? "extra weapons, two axes, duplicate limbs"
-        : "extra weapons, duplicate weapons, duplicate limbs";
+    animation.action === "attack"
+      ? "second spear, extra spear, duplicate spear, crossed spears, " +
+        "two weapons, duplicate limbs"
+      : animation.action === "shoot"
+        ? "second bow, extra bow, duplicate bow, two weapons, duplicate limbs"
+        : animation.action === "gather"
+          ? "second axe, extra axe, duplicate axe, two weapons, duplicate limbs"
+          : "extra weapons, duplicate weapons, duplicate limbs";
   return (
     `${style.negative}, different character, different armor, different colors, ` +
     `different face, ${extra}, multiple characters, text, watermark, ` +

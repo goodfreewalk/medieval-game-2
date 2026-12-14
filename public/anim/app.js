@@ -527,10 +527,15 @@ async function init() {
     return;
   }
 
-  const requested = new URLSearchParams(location.search).get('style');
+  const params = new URLSearchParams(location.search);
+  const requested = params.get('style');
   const style = available.find((item) => item.id === requested) || available[0];
   selectStyle(style.id);
   renderPick();
+
+  if (params.get('view') === 'compare') {
+    dom.compareBtn.click();
+  }
 }
 
 init();

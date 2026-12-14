@@ -53,6 +53,7 @@ const onlySet = onlyArg
   ? new Set(String(onlyArg).split(',').map((item) => item.trim()).filter(Boolean))
   : null;
 const what = arg('what', 'all');
+const salt = arg('salt', '');
 const force = process.argv.includes('--force');
 const dryRun = process.argv.includes('--dry-run');
 const keepRaw = process.argv.includes('--keep-raw');
@@ -97,7 +98,7 @@ function optionsFor(style, key, steps = null) {
       size: 1024,
       steps: steps ?? preset.steps,
       cfg: preset.cfg,
-      seed: (style.seed + (hash(key) % 100000)) >>> 0,
+      seed: (style.seed + (hash(key + salt) % 100000)) >>> 0,
       sampler: preset.sampler,
       scheduler: preset.scheduler,
       prefix: `anim_${style.id}_${key.replace(/\//g, '_')}`,
