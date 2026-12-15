@@ -46,6 +46,18 @@
 
   <h2>Варианты анимации</h2>
   <div class="grid" id="players">
+    <div class="card ok" data-dir="controlnet-front" data-count="4" data-fps="4">
+      <h3>Вариант B: SDXL + ControlNet OpenPose + IP-Adapter Plus (фронт)</h3>
+      <div class="meta">4 кадра · 22 с/кадр · IP-Adapter Plus 1.15 · LoRA 0.6 · персонаж стабилен, шаг виден</div>
+      <canvas width="256" height="256"></canvas>
+      <div class="ctrl"><button data-act="toggle">⏸</button><span data-info>—</span></div>
+    </div>
+    <div class="card ok" data-dir="controlnet-side" data-count="4" data-fps="4">
+      <h3>ControlNet + IP-Adapter Plus (боковой скелет, первый заход)</h3>
+      <div class="meta">4 кадра · 22 с/кадр · персонаж стабилен, но позы ближе к стойке</div>
+      <canvas width="256" height="256"></canvas>
+      <div class="ctrl"><button data-act="toggle">⏸</button><span data-info>—</span></div>
+    </div>
     <div class="card ok" data-dir="img2img" data-count="4" data-fps="4">
       <h3>SDXL img2img по позам</h3>
       <div class="meta">4 кадра · denoise 0.55 · 12–18 с/кадр</div>
@@ -96,8 +108,9 @@
   </div>
 
   <div class="note">
-    <p><b>Итог:</b> стабильный персонаж получается у Wan I2V 14B, но движение почти отсутствует даже на 17 кадрах и 20 шагах. TI2V-5B и Animate 2 в текущем виде дают мусор (Animate 2 рассчитан на реальное motion-видео, а не на 2D-спрайт). SDXL img2img сохраняет персонажа, но не меняет позу; sprite sheet не держит сетку.</p>
-    <p>Дальше нужно выбрать: (1) Wan Animate 2 с настоящим motion-видео (человек идёт/бьёт), (2) SDXL + ControlNet/OpenPose для управления позой, (3) свой LoRA/риг.</p>
+    <p><b>Вариант B работает:</b> SDXL + <code>sdxl_miniature_isometric</code> + ControlNet OpenPose + IP-Adapter Plus даёт одного и того же персонажа в 4 кадрах шага (фронтальный скелет). 22 с/кадр, 1024², фон серый, без подставки. Дальше — 4/8 направлений и более чёткий цикл.</p>
+    <p><b>Вариант C:</b> TRELLIS.2 1024 через <code>--lowvram</code> + CPU-децимацию даёт тёмную фрагментированную модель (см. <a href="/anim3d/">3D-тест</a>), Hunyuan3D-2mini — шум. 3D пока не дотягивает до нужного качества.</p>
+    <p>Остальные методы (Wan I2V, TI2V, Animate 2, img2img, sprite sheet) оставлены для сравнения: стабильный персонаж у I2V, но почти без движения; остальные дают мусор или не держат позу/сетку.</p>
   </div>
 
   <script>

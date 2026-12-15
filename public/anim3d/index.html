@@ -21,7 +21,16 @@
 </head>
 <body>
   <h1>3D-эксперимент: TRELLIS.2 и Hunyuan3D</h1>
-  <p>Цель — получить модель, из которой можно рендерить 4/8 направлений и анимации. Проверка на RTX 3070 8 ГБ. <a href="/anim/">Пилот 2D</a></p>
+  <p>Цель — получить модель, из которой можно рендерить 4/8 направлений и анимации. Проверка на RTX 3070 8 ГБ. <a href="/anim/">Пилот 2D</a> · <a href="/anim2d/">Сравнение анимаций</a></p>
+
+  <h2>0. TRELLIS.2 1024 (lowvram + CPU-децимация) — ратуша</h2>
+  <p>1024-пайплайн через <code>--lowvram</code> прошёл, но выдал меш на 46 млн треугольников (1 ГБ GLB); после CPU-децимации и рендера через <code>RenderMesh</code> получились эти 4 вида. Текстура тёмная, геометрия фрагментирована — пока не production.</p>
+  <div class="grid">
+    <img class="bad" src="../assets/anim3d-test/trellis1024-1.png" alt="trellis 1024 view 1">
+    <img class="bad" src="../assets/anim3d-test/trellis1024-2.png" alt="trellis 1024 view 2">
+    <img class="bad" src="../assets/anim3d-test/trellis1024-3.png" alt="trellis 1024 view 3">
+    <img class="bad" src="../assets/anim3d-test/trellis1024-4.png" alt="trellis 1024 view 4">
+  </div>
 
   <h2>1. SDXL + sdxl_miniature_isometric — 2D-концепт «как 3D»</h2>
   <p>1024², 22 шага, 20 с. Выглядит отлично и по-настоящему объёмно, но это обычная 2D-картинка, а не 3D-модель.</p>
