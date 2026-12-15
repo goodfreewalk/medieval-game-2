@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3D-эксперимент — итоги</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; padding: 16px; background: #17130e; color: #ece3d2; font-family: system-ui, sans-serif; max-width: 1200px; margin: 0 auto; }
+    h1 { font-size: 21px; margin: 0 0 6px; }
+    h2 { font-size: 16px; color: #d6b77a; margin: 26px 0 8px; border-bottom: 1px solid #3a3126; padding-bottom: 6px; }
+    p { color: #a99a80; font-size: 13px; line-height: 1.45; margin: 6px 0; }
+    a { color: #f0d59a; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr)); gap: 8px; margin-top: 8px; }
+    .grid img { width: 100%; height: auto; display: block; border-radius: 8px; background: #0d0b08; border: 1px solid #3a3126; }
+    .wide { max-width: 512px; }
+    .bad { border-color: #8a3b32; }
+    .good { border-color: #5d8a4a; }
+    .note { background: #221d16; border: 1px solid #3a3126; border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <h1>3D-эксперимент: TRELLIS.2 и Hunyuan3D</h1>
+  <p>Цель — получить модель, из которой можно рендерить 4/8 направлений и анимации. Проверка на RTX 3070 8 ГБ. <a href="/anim/">Пилот 2D</a></p>
+
+  <h2>1. SDXL + sdxl_miniature_isometric — 2D-концепт «как 3D»</h2>
+  <p>1024², 22 шага, 20 с. Выглядит отлично и по-настоящему объёмно, но это обычная 2D-картинка, а не 3D-модель.</p>
+  <div class="wide"><img class="good" src="../assets/anim3d-test/sdxl-town.png" alt="SDXL isometric town"></div>
+
+  <h2>2. TRELLIS.2 512 + текстура: 4 направления (ополченец)</h2>
+  <p>Форма узнаваема, но есть висящие куски, текстура тёмная. 4 ракурса отрендерились за 27 с — рендерер работает.</p>
+  <div class="grid">
+    <img src="../assets/anim3d-test/militia-1.png" alt="militia view 1">
+    <img src="../assets/anim3d-test/militia-2.png" alt="militia view 2">
+    <img src="../assets/anim3d-test/militia-3.png" alt="militia view 3">
+    <img src="../assets/anim3d-test/militia-4.png" alt="militia view 4">
+  </div>
+
+  <h2>3. TRELLIS.2 512, только форма (solid)</h2>
+  <p>Ополченец ещё похож на фигуру, а ратуша из 2D-спрайта превратилась в плоский рельеф с дырами.</p>
+  <div class="grid">
+    <img src="../assets/anim3d-test/mesh-militia.png" alt="militia shape">
+    <img src="../assets/anim3d-test/mesh-town.png" alt="town shape">
+  </div>
+
+  <h2>4. TRELLIS.2 512 + текстура (SDXL-концепт ратуши)</h2>
+  <p>Геометрия развалилась на куски, а текстура вышла фиолетово-синей — текстурная стадия в этом режиме работает неверно.</p>
+  <div class="grid">
+    <img class="bad" src="../assets/anim3d-test/trellis-town-1.png" alt="trellis town 1">
+    <img class="bad" src="../assets/anim3d-test/trellis-town-2.png" alt="trellis town 2">
+    <img class="bad" src="../assets/anim3d-test/trellis-town-3.png" alt="trellis town 3">
+    <img class="bad" src="../assets/anim3d-test/trellis-town-4.png" alt="trellis town 4">
+  </div>
+
+  <h2>5. Hunyuan3D-2mini (ратуша)</h2>
+  <p>На выходе шумная масса, текстуры нет вообще.</p>
+  <div class="grid">
+    <img class="bad" src="../assets/anim3d-test/hunyuan-town-1.png" alt="hunyuan 1">
+    <img class="bad" src="../assets/anim3d-test/hunyuan-town-2.png" alt="hunyuan 2">
+    <img class="bad" src="../assets/anim3d-test/hunyuan-town-3.png" alt="hunyuan 3">
+    <img class="bad" src="../assets/anim3d-test/hunyuan-town-4.png" alt="hunyuan 4">
+  </div>
+
+  <div class="note">
+    <p><b>Что упёрлось:</b> апскейл TRELLIS.2 до 1024 не влезает в 8 ГБ (9,9 + 2,75 ГиБ — OOM); на 512 качестве формы и текстуры не хватает; у готовых мешей нет скелета для анимаций.</p>
+    <p>Рендерер ComfyUI (4/8 ортографических ракурсов с альфой) работает хорошо и быстро — если появится нормальная 3D-модель, ракурсы и анимации можно будет снимать с неё.</p>
+  </div>
+</body>
+</html>
