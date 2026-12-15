@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Анимации одного юнита — сравнение</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 14px; background: #17130e; color: #ece3d2; font-family: system-ui, sans-serif; max-width: 1200px; margin: 0 auto; }
+    h1 { font-size: 21px; margin: 0 0 6px; }
+    h2 { font-size: 15px; color: #d6b77a; margin: 22px 0 8px; border-bottom: 1px solid #3a3126; padding-bottom: 6px; }
+    p { color: #a99a80; font-size: 13px; line-height: 1.45; margin: 6px 0; }
+    a { color: #f0d59a; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: 10px; }
+    .card { background: #221d16; border: 1px solid #3a3126; border-radius: 12px; padding: 10px; }
+    .card.bad { border-color: #7a3a32; }
+    .card.ok { border-color: #5d8a4a; }
+    .card h3 { margin: 0 0 4px; font-size: 14px; }
+    .card .meta { color: #a99a80; font-size: 11px; margin-bottom: 8px; }
+    canvas, .still { width: 100%; aspect-ratio: 1; border-radius: 8px; display: block; background: #0d0b08; border: 1px solid #2c251c; object-fit: contain; }
+    .still { aspect-ratio: auto; }
+    .ctrl { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: #a99a80; }
+    button { border: 1px solid #3a3126; background: #2a241b; color: #ece3d2; border-radius: 6px; padding: 4px 9px; cursor: pointer; font-size: 12px; }
+    .note { background: #221d16; border: 1px solid #3a3126; border-radius: 10px; padding: 10px 12px; margin-top: 14px; }
+    .two { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 10px; }
+  </style>
+</head>
+<body>
+  <h1>Анимации одного юнита: сравнение методов</h1>
+  <p>Базовый юнит — ополченец, сгенерирован SDXL + LoRA <code>sdxl_miniature_isometric</code> (1024², ~20 с). Ниже — что получилось разными способами. <a href="/anim/">Пилот 2D</a> · <a href="/anim3d/">3D-тест</a></p>
+
+  <h2>Базовый юнит</h2>
+  <div class="two">
+    <div class="card ok">
+      <h3>SDXL + sdxl_miniature_isometric</h3>
+      <div class="meta">1024² · 22 шага · 21 с</div>
+      <img class="still" src="../assets/anim2d-test/base.png" alt="base soldier">
+    </div>
+    <div class="card ok">
+      <h3>Тот же LoRA на здании</h3>
+      <div class="meta">1024² · 22 шага · 20 с</div>
+      <img class="still" src="../assets/anim2d-test/town-concept.png" alt="town concept">
+    </div>
+  </div>
+
+  <h2>Варианты анимации</h2>
+  <div class="grid" id="players">
+    <div class="card ok" data-dir="img2img" data-count="4" data-fps="4">
+      <h3>SDXL img2img по позам</h3>
+      <div class="meta">4 кадра · denoise 0.55 · 12–18 с/кадр</div>
+      <canvas width="256" height="256"></canvas>
+      <div class="ctrl"><button data-act="toggle">⏸</button><span data-info>—</span></div>
+    </div>
+    <div class="card ok" data-dir="i2v-lora" data-count="9" data-fps="12">
+      <h3>Wan 2.2 I2V 14B + LightX2V</h3>
+      <div class="meta">9 кадров · 158 с · персонаж стабилен, движения почти нет</div>
+      <canvas width="256" height="256"></canvas>
+      <div class="ctrl"><button data-act="toggle">⏸</button><span data-info>—</span></div>
+    </div>
+    <div class="card ok" data-dir="i2v-native" data-count="9" data-fps="12">
+      <h3>Wan 2.2 I2V 14B native, 20 шагов</h3>
+      <div class="meta">9 кадров · 183 с · персонаж стабилен, движения почти нет</div>
+      <canvas width="256" height="256"></canvas>
+      <div class="ctrl"><button data-act="toggle">⏸</button><span data-info>—</span></div>
+    </div>
+    <div class="card ok" data-dir="i2v-l17" data-count="17" data-fps="12">
+      <h3>Wan 2.2 I2V 14B, 17 кадров</h3>
+      <div class="meta">17 кадров · ~5 мин · чуть больше движения, но не ходьба</div>
+      <canvas width="256" height="256"></canvas>
+      <div class="ctrl"><button data-act="toggle">⏸</button><span data-info>—</span></div>
+    </div>
+    <div class="card bad" data-dir="ti2v" data-count="9" data-fps="12">
+      <h3>Wan 2.2 TI2V-5B</h3>
+      <div class="meta">9 кадров · 14 с · после 1-го кадра мусор (неверные настройки/VAE)</div>
+      <canvas width="256" height="256"></canvas>
+      <div class="ctrl"><button data-act="toggle">⏸</button><span data-info>—</span></div>
+    </div>
+    <div class="card bad" data-dir="animate-nopose" data-count="9" data-fps="12">
+      <h3>Wan Animate 2 без pose-видео</h3>
+      <div class="meta">9 кадров · 48 с · размытый мусор</div>
+      <canvas width="256" height="256"></canvas>
+      <div class="ctrl"><button data-act="toggle">⏸</button><span data-info>—</span></div>
+    </div>
+    <div class="card bad" data-dir="animate-pose" data-count="9" data-fps="12">
+      <h3>Wan Animate 2 с 2D-спрайтом как pose</h3>
+      <div class="meta">9 кадров · 18 с · мусор: нужен реальный human motion video</div>
+      <canvas width="256" height="256"></canvas>
+      <div class="ctrl"><button data-act="toggle">⏸</button><span data-info>—</span></div>
+    </div>
+    <div class="card bad">
+      <h3>SDXL sprite sheet</h3>
+      <div class="meta">1 кадр · 18 с · сетка из ~24 персонажей, оружие разное</div>
+      <img class="still" src="../assets/anim2d-test/sdxl-sheet.png" alt="sprite sheet">
+    </div>
+  </div>
+
+  <div class="note">
+    <p><b>Итог:</b> стабильный персонаж получается у Wan I2V 14B, но движение почти отсутствует даже на 17 кадрах и 20 шагах. TI2V-5B и Animate 2 в текущем виде дают мусор (Animate 2 рассчитан на реальное motion-видео, а не на 2D-спрайт). SDXL img2img сохраняет персонажа, но не меняет позу; sprite sheet не держит сетку.</p>
+    <p>Дальше нужно выбрать: (1) Wan Animate 2 с настоящим motion-видео (человек идёт/бьёт), (2) SDXL + ControlNet/OpenPose для управления позой, (3) свой LoRA/риг.</p>
+  </div>
+
+  <script>
+    const players = [];
+    for (const card of document.querySelectorAll('#players [data-dir]')) {
+      const dir = card.dataset.dir;
+      const count = Number(card.dataset.count);
+      const fps = Number(card.dataset.fps);
+      const canvas = card.querySelector('canvas');
+      const ctx = canvas.getContext('2d');
+      const button = card.querySelector('button[data-act="toggle"]');
+      const info = card.querySelector('[data-info]');
+      const images = [];
+      const state = { playing: true, index: 0, acc: 0, images, fps, canvas, ctx, info };
+      for (let i = 1; i <= count; i++) {
+        const img = new Image();
+        img.onload = () => state.draw();
+        img.src = `../assets/anim2d-test/${dir}/f${String(i).padStart(2, '0')}.png`;
+        images.push(img);
+      }
+      state.draw = () => {
+        const img = images[state.index];
+        if (!img || !img.complete) return;
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        info.textContent = `${state.index + 1} / ${count} · ${fps} к/с`;
+      };
+      state.draw();
+      button.addEventListener('click', () => {
+        state.playing = !state.playing;
+        button.textContent = state.playing ? '⏸' : '▶';
+      });
+      players.push(state);
+    }
+    let last = performance.now();
+    function tick(now) {
+      const dt = Math.min(120, now - last);
+      last = now;
+      for (const p of players) {
+        if (!p.playing) continue;
+        p.acc += dt;
+        const step = 1000 / p.fps;
+        let changed = false;
+        while (p.acc >= step) {
+          p.acc -= step;
+          p.index = (p.index + 1) % p.images.length;
+          changed = true;
+        }
+        if (changed) p.draw();
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
