@@ -49,178 +49,178 @@
     "resource/tree": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v5",
+      "variant": "iso1",
       "w": 256,
       "h": 256,
-      "x": 0,
-      "y": 5,
-      "cw": 256,
-      "ch": 246
+      "x": 10,
+      "y": 0,
+      "cw": 235,
+      "ch": 256
     },
     "resource/rock": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v4",
+      "variant": "iso1",
       "w": 256,
       "h": 256,
       "x": 0,
-      "y": 39,
+      "y": 33,
       "cw": 256,
-      "ch": 178
+      "ch": 189
     },
     "resource/gold": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v1",
+      "variant": "iso1",
       "w": 256,
       "h": 256,
       "x": 0,
-      "y": 23,
+      "y": 30,
       "cw": 256,
-      "ch": 210
+      "ch": 195
     },
     "resource/iron": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v3",
+      "variant": "iso1",
       "w": 256,
       "h": 256,
       "x": 0,
-      "y": 8,
+      "y": 28,
       "cw": 256,
-      "ch": 240
+      "ch": 199
     },
     "resource/berry": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v4",
+      "variant": "iso1",
       "w": 256,
       "h": 256,
       "x": 0,
-      "y": 6,
+      "y": 17,
       "cw": 256,
-      "ch": 245
+      "ch": 221
     },
     "building/town": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v5",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
-      "x": 10,
-      "y": 0,
-      "cw": 363,
-      "ch": 384
+      "x": 0,
+      "y": 12,
+      "cw": 384,
+      "ch": 359
     },
     "building/house": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v5",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
-      "x": 16,
-      "y": 0,
-      "cw": 351,
-      "ch": 384
+      "x": 0,
+      "y": 7,
+      "cw": 384,
+      "ch": 369
     },
     "building/warehouse": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v2",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 3,
+      "y": 14,
       "cw": 384,
-      "ch": 378
+      "ch": 356
     },
     "building/market": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v3",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
-      "x": 31,
-      "y": 0,
-      "cw": 321,
-      "ch": 384
+      "x": 0,
+      "y": 5,
+      "cw": 384,
+      "ch": 373
     },
     "building/barracks": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v2",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 51,
+      "y": 18,
       "cw": 384,
-      "ch": 282
+      "ch": 347
     },
     "building/stable": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v1",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 25,
+      "y": 23,
       "cw": 384,
-      "ch": 334
+      "ch": 337
     },
     "building/tower": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v3",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
-      "x": 100,
+      "x": 40,
       "y": 0,
-      "cw": 185,
+      "cw": 304,
       "ch": 384
     },
     "building/lumberCamp": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v1",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 49,
+      "y": 19,
       "cw": 384,
-      "ch": 286
+      "ch": 346
     },
     "building/mill": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v3",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
-      "x": 59,
+      "x": 64,
       "y": 0,
-      "cw": 265,
+      "cw": 255,
       "ch": 384
     },
     "building/mine": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v4",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 28,
+      "y": 11,
       "cw": 384,
-      "ch": 329
+      "ch": 361
     },
     "building/farm": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "v5",
+      "variant": "iso1",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 52,
+      "y": 29,
       "cw": 384,
-      "ch": 281
+      "ch": 325
     },
     "unit/villager": {
       "kind": "sprite",

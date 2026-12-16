@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Статичные объекты — изометрия в стиле AoE1</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 14px; background: #17130e; color: #ece3d2; font-family: system-ui, sans-serif; max-width: 1200px; margin: 0 auto; }
+    h1 { font-size: 21px; margin: 0 0 6px; }
+    h2 { font-size: 15px; color: #d6b77a; margin: 22px 0 8px; border-bottom: 1px solid #3a3126; padding-bottom: 6px; }
+    p { color: #a99a80; font-size: 13px; line-height: 1.45; margin: 6px 0; }
+    a { color: #f0d59a; }
+    .grass { background: radial-gradient(circle at 50% 60%, #6b8a4d, #4a6a3a 60%, #354d2b); border: 1px solid #2c3a24; border-radius: 10px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: 10px; }
+    .card { background: #221d16; border: 1px solid #3a3126; border-radius: 12px; padding: 8px; }
+    .card img { width: 100%; aspect-ratio: 1; display: block; object-fit: contain; border-radius: 8px; }
+    .card h3 { margin: 6px 0 2px; font-size: 13px; }
+    .card .meta { color: #a99a80; font-size: 11px; }
+    .resgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr)); gap: 10px; }
+    .note { background: #221d16; border: 1px solid #3a3126; border-radius: 10px; padding: 10px 12px; margin-top: 14px; }
+    .small { display: flex; align-items: flex-end; gap: 18px; flex-wrap: wrap; padding: 14px; margin-top: 8px; }
+    .small img { display: block; }
+    .small div { text-align: center; font-size: 11px; color: #cfc3ab; }
+  </style>
+</head>
+<body>
+  <h1>Статичные объекты: здания и ресурсы в стиле sdxl-town.png</h1>
+  <p>Перегенерированы через <b>SDXL + LoRA sdxl_miniature_isometric</b> (1024²), фон удалён BiRefNet, спрайты вписаны в игровые канвасы 384² (здания) и 256² (ресурсы). Один изометрический ракурс, 2D, без 3D-пайплайна.
+     <a href="/pixal3d/">Юниты Pixal3D → LATO.2</a></p>
+
+  <h2>Здания (11)</h2>
+  <div class="grid" id="buildings"></div>
+
+  <h2>Ресурсы (5)</h2>
+  <div class="resgrid" id="resources"></div>
+
+  <h2>Игровой масштаб</h2>
+  <div class="small grass" id="smallIso"></div>
+
+  <div class="note">
+    <p><b>Что обновлено в игре:</b> <code>public/assets/aoe1/building/*.png</code> и <code>resource/*.png</code>, а также <code>aoe1/meta.json</code> (размеры и bbox контента). Старые спрайты сохранены в <code>D:\AI\static\old-aoe1</code>.</p>
+    <p>Исходные концепты 1024² лежат в <code>D:\AI\static\concepts</code>.</p>
+  </div>
+
+  <script>
+    const buildings = [
+      ['town', 'Ратуша'], ['house', 'Дом'], ['warehouse', 'Склад'], ['market', 'Рынок'],
+      ['barracks', 'Казармы'], ['stable', 'Конюшня'], ['tower', 'Башня'], ['lumberCamp', 'Лесопилка'],
+      ['mill', 'Мельница'], ['mine', 'Шахта'], ['farm', 'Ферма']
+    ];
+    const resources = [['tree', 'Дерево'], ['rock', 'Камень'], ['gold', 'Золото'], ['iron', 'Железо'], ['berry', 'Ягодник']];
+    const bGrid = document.getElementById('buildings');
+    for (const [key, name] of buildings) {
+      const d = document.createElement('div');
+      d.className = 'card';
+      d.innerHTML = `<img class="grass" src="../assets/aoe1/building/${key}.png" alt="${name}"><h3>${name}</h3><div class="meta">building/${key}</div>`;
+      bGrid.appendChild(d);
+    }
+    const rGrid = document.getElementById('resources');
+    for (const [key, name] of resources) {
+      const d = document.createElement('div');
+      d.className = 'card';
+      d.innerHTML = `<img class="grass" src="../assets/aoe1/resource/${key}.png" alt="${name}"><h3>${name}</h3><div class="meta">resource/${key}</div>`;
+      rGrid.appendChild(d);
+    }
+    const small = document.getElementById('smallIso');
+    for (const [src, size, label] of [
+      ['../assets/aoe1/building/town.png', 200, 'Ратуша 200 px'],
+      ['../assets/aoe1/building/town.png', 120, 'Ратуша 120 px'],
+      ['../assets/aoe1/building/house.png', 88, 'Дом 88 px'],
+      ['../assets/aoe1/resource/tree.png', 48, 'Дерево 48 px'],
+      ['../assets/aoe1/resource/gold.png', 36, 'Золото 36 px']
+    ]) {
+      const d = document.createElement('div');
+      d.innerHTML = `<img src="${src}" width="${size}" height="${size}" style="object-fit:contain" alt="${label}"><div>${label}</div>`;
+      small.appendChild(d);
+    }
+  </script>
+</body>
+</html>
