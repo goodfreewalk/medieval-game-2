@@ -43,6 +43,16 @@
     .stages figcaption { font-size: 11px; color: #a99a80; margin-top: 6px; line-height: 1.4; }
     .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid #5d8a4a; color: #b9dc9c; margin-left: 6px; }
     ul { margin: 6px 0; padding-left: 18px; color: #a99a80; font-size: 13px; line-height: 1.5; }
+    .anim-tabs { display: flex; gap: 6px; margin: 8px 0; }
+    .anim-tabs button.active { border-color: #d6b77a; background: #3a2f20; color: #f7e6bd; }
+    .dir-btns { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; margin: 6px 0; }
+    .dir-btns button { padding: 4px 2px; font-size: 11px; }
+    .dir-btns button.active { border-color: #d6b77a; background: #3a2f20; color: #f7e6bd; }
+    .minigrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .mini { text-align: center; cursor: pointer; border: 1px solid #2c251c; border-radius: 8px; padding: 4px; background: #14110c; }
+    .mini.active { border-color: #d6b77a; }
+    .mini canvas { width: 100%; aspect-ratio: 1; display: block; border-radius: 6px; background: radial-gradient(circle at 50% 45%, #58743f, #3c552e 70%, #2c4024); }
+    .mini span { display: block; font-size: 10px; color: #a99a80; margin-top: 2px; }
   </style>
 </head>
 <body>
@@ -91,6 +101,31 @@
     </div>
   </div>
 
+  <h2>Анимация: ходьба и атака (8 направлений)</h2>
+  <div class="two">
+    <div class="card ok">
+      <h3>Проигрыватель</h3>
+      <div class="meta">16-костный скелет · линейный скиннинг · меч и щит привязаны к кистям · клипы процедурные</div>
+      <canvas id="animCanvas" class="grass" width="256" height="256"></canvas>
+      <div class="anim-tabs">
+        <button data-anim="walk" class="active">Ходьба (8 кадров)</button>
+        <button data-anim="attack">Удар мечом (10 кадров)</button>
+        <button id="animPlay">⏸ Пауза</button>
+      </div>
+      <div class="dir-btns" id="animDirs"></div>
+      <div class="ctrl"><span id="animInfo">—</span></div>
+    </div>
+    <div class="card">
+      <h3>Все 8 направлений в игре (96 px)</h3>
+      <div class="meta">Каждый спрайт — 96×96 px, как в итоговой игре; клик по направлению меняет большой предпросмотр.</div>
+      <div class="minigrid" id="miniGrid"></div>
+    </div>
+  </div>
+  <div class="note">
+    <p><b>Как сделана анимация:</b> для low-poly модели построен процедурный скелет (hips, spine, chest, head, плечи/предплечья/кисти, бёдра/голени/ступни), веса скиннинга рассчитаны по расстоянию до костей с учётом стороны тела, меч и щит жёстко закреплены соответственно за правой кистью и левым предплечьем. Клипы «ходьба» (8 кадров, цикл) и «удар мечом» (10 кадров: замах → рубящий удар → возврат) заданы вращениями костей и отрендерены в 8 направлений с шагом 45°.</p>
+    <p><b>Ограничения:</b> это не mocap и не IK — стопы могут слегка скользить, а ткань плаща/юбки деформируется как единая поверхность; для AoE-масштаба 64–96 px выглядит читаемо. В дальнейшем можно добавить клипы idle/death, поправить фазы шага и при желании заменить скелет на UniRig/Blender-риг.</p>
+  </div>
+
   <h2>Этапы пайплайна</h2>
   <div class="stages">
     <figure>
@@ -127,7 +162,7 @@
   </div>
 
   <div class="note">
-    <p><b>Что дальше:</b> модель готова к риггингу (UniRig/OctoRig) и анимациям ходьбы/атаки; для юнита также можно поднять плотность LATO.2 до 3000 вершин или запечь текстуру в 2048², если понадобится больше деталей. Для построек анимация не нужна — можно рендерить спрайты сразу из финального GLB.</p>
+    <p><b>Что дальше:</b> риггинг и клипы ходьбы/атаки уже сделаны (см. раздел «Анимация»); можно добавить idle/death, поднять плотность LATO.2 до 3000 вершин или запечь текстуру юнита в 2048², а для построек рендерить спрайты сразу из финального GLB.</p>
     <p><b>Скачать GLB:</b>
       <a href="../assets/pixal3d-test/models/militia-lato2000-baked.glb" download>милиционер (1,23 МБ)</a> ·
       <a href="../assets/pixal3d-test/models/town-lato3000-baked.glb" download>ратуша (4,65 МБ)</a>
@@ -189,6 +224,92 @@
       scales.appendChild(d);
     }
     requestAnimationFrame(tick);
+
+    // --- анимированные спрайты (8 направлений × walk/attack) ---
+    const ANIMS = {
+      walk: { frames: 8, fps: 7 },
+      attack: { frames: 10, fps: 9 },
+    };
+    const animImgs = {};
+    for (const kind of Object.keys(ANIMS)) {
+      animImgs[kind] = [];
+      for (let d = 0; d < 8; d++) {
+        const arr = [];
+        for (let f = 0; f < ANIMS[kind].frames; f++) {
+          const im = new Image();
+          im.src = `${BASE}/anim/${kind}/d${String(d + 1).padStart(2, '0')}_f${String(f).padStart(2, '0')}.png`;
+          arr.push(im);
+        }
+        animImgs[kind].push(arr);
+      }
+    }
+    const animCanvas = document.getElementById('animCanvas');
+    const actx = animCanvas.getContext('2d');
+    const animInfo = document.getElementById('animInfo');
+    const animDirs = document.getElementById('animDirs');
+    const miniGrid = document.getElementById('miniGrid');
+    const animPlayBtn = document.getElementById('animPlay');
+    const astate = { kind: 'walk', dir: 0, frame: 0, playing: true, last: 0 };
+    const miniCanvases = [];
+    const miniWraps = [];
+
+    for (let d = 0; d < 8; d++) {
+      const b = document.createElement('button');
+      b.textContent = `${d * 45}°`;
+      b.onclick = () => { astate.dir = d; astate.frame = 0; drawAnim(); };
+      animDirs.appendChild(b);
+      const wrap = document.createElement('div');
+      wrap.className = 'mini';
+      const c = document.createElement('canvas');
+      c.width = 96; c.height = 96;
+      wrap.appendChild(c);
+      const sp = document.createElement('span');
+      sp.textContent = `${d * 45}°`;
+      wrap.appendChild(sp);
+      wrap.onclick = () => { astate.dir = d; astate.frame = 0; drawAnim(); };
+      miniGrid.appendChild(wrap);
+      miniCanvases.push(c.getContext('2d'));
+      miniWraps.push(wrap);
+    }
+
+    function drawAnim() {
+      const cfg = ANIMS[astate.kind];
+      const im = animImgs[astate.kind][astate.dir][astate.frame];
+      actx.clearRect(0, 0, animCanvas.width, animCanvas.height);
+      if (im && im.complete) actx.drawImage(im, 0, 0, 256, 256);
+      animInfo.textContent = `${astate.kind === 'walk' ? 'ходьба' : 'удар'} · направление ${astate.dir * 45}° · кадр ${astate.frame + 1} / ${cfg.frames}`;
+      for (let d = 0; d < 8; d++) {
+        const mc = miniCanvases[d];
+        const mim = animImgs[astate.kind][d][astate.frame];
+        mc.clearRect(0, 0, 96, 96);
+        if (mim && mim.complete) mc.drawImage(mim, 0, 0, 96, 96);
+        miniWraps[d].classList.toggle('active', d === astate.dir);
+      }
+      [...animDirs.children].forEach((el, i) => el.classList.toggle('active', i === astate.dir));
+    }
+
+    document.querySelectorAll('.anim-tabs [data-anim]').forEach((btn) => {
+      btn.onclick = () => {
+        astate.kind = btn.dataset.anim;
+        astate.frame = 0;
+        document.querySelectorAll('.anim-tabs [data-anim]').forEach((b) => b.classList.toggle('active', b === btn));
+        drawAnim();
+      };
+    });
+    animPlayBtn.onclick = () => {
+      astate.playing = !astate.playing;
+      animPlayBtn.textContent = astate.playing ? '⏸ Пауза' : '▶ Играть';
+    };
+    function animTick(t) {
+      const cfg = ANIMS[astate.kind];
+      if (astate.playing && t - astate.last > 1000 / cfg.fps) {
+        astate.last = t;
+        astate.frame = (astate.frame + 1) % cfg.frames;
+        drawAnim();
+      }
+      requestAnimationFrame(animTick);
+    }
+    requestAnimationFrame(animTick);
   </script>
 </body>
 </html>
