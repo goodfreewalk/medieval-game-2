@@ -29,6 +29,9 @@ const TILE_ART = {
   [TERRAIN.BERRY]: "terrain/grass"
 };
 
+// Последнее направление юнита для 8-ракурсных листов анимации.
+const unitFacing = new Map();
+
 // Спрайт по ширине или высоте: рамка непрозрачной части берётся из meta.json.
 function spriteLayoutByWidth(key, width) {
   const img = getArt(key);
@@ -850,6 +853,61 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
   }
 
   const art = spriteLayoutByHeight(`unit/${unit.type}`, mounted ? 46 : 32);
+  const moving = Array.isArray(unit.path) && unit.pathIndex < unit.path.length;
+  const next = moving ? unit.path[unit.pathIndex] : null;
+  // Направление спрайта: 0 — к камере (вниз), далее по часовой стрелке.
+  let dir = unitFacing.get(unit.id) ?? 0;
+  if (moving && next) {
+    const dx = next.x - unit.x;
+    const dy = next.y - unit.y;
+    const sx = dx - dy;
+    const sy = dx + dy;
+    if (sx !== 0 || sy !== 0) {
+      const angle = Math.atan2(sy, sx);
+      dir = ((Math.round((Math.PI / 2 - angle) / (Math.PI / 4)) % 8) + 8) % 8;
+      unitFacing.set(unit.id, dir);
+    }
+  }
+  const attacking = unit.task?.type === "attack" || (unit.cooldown || 0) > 0;
+  const animKind = attacking ? "attack" : moving ? "walk" : null;
+  if (animKind) {
+    const key = `anim/${unit.type}/${animKind}`;
+    const sheet = getArt(key);
+    const box = getArtBox(key);
+    if (sheet && box?.frameW > 0) {
+      // Цвет владельца — эллипс под ногами: по спрайту владельца не отличить.
+      ctx.save();
+      ctx.globalAlpha = 0.75;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.ellipse(point.x, point.y, mounted ? 9 : 6, mounted ? 4 : 2.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+      const frames = box.frames || 1;
+      const fps = box.fps || 8;
+      const frame = Math.floor(now / (1000 / fps)) % frames;
+      const fw = box.frameW;
+      const fh = box.frameH;
+      const targetH = mounted ? 46 : 32;
+      const targetW = targetH * (fw / fh);
+      ctx.drawImage(
+        sheet,
+        frame * fw,
+        dir * fh,
+        fw,
+        fh,
+        point.x - targetW / 2,
+        point.y + 3 - targetH,
+        targetW,
+        targetH
+      );
+      return;
+    }
+  }
   if (art) {
     // Цвет владельца — эллипс под ногами: по спрайту владельца не отличить.
     ctx.save();
@@ -864,8 +922,6 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
     ctx.stroke();
     ctx.restore();
 
-    const moving = Array.isArray(unit.path) && unit.pathIndex < unit.path.length;
-    const next = moving ? unit.path[unit.pathIndex] : null;
     const flip = next && next.x < unit.x;
     const bob = moving ? Math.sin(now * 0.02 + unit.id) * 1.2 : 0;
 

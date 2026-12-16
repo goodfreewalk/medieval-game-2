@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Все юниты — 8 направлений и анимации</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 14px; background: #17130e; color: #ece3d2; font-family: system-ui, sans-serif; max-width: 1200px; margin: 0 auto; }
+    h1 { font-size: 21px; margin: 0 0 6px; }
+    h2 { font-size: 15px; color: #d6b77a; margin: 22px 0 8px; border-bottom: 1px solid #3a3126; padding-bottom: 6px; }
+    p { color: #a99a80; font-size: 13px; line-height: 1.45; margin: 6px 0; }
+    a { color: #f0d59a; }
+    .grass { background: radial-gradient(circle at 50% 60%, #6b8a4d, #4a6a3a 60%, #354d2b); border: 1px solid #2c3a24; border-radius: 10px; }
+    .two { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 10px; }
+    .card { background: #221d16; border: 1px solid #3a3126; border-radius: 12px; padding: 10px; }
+    .card h3 { margin: 0 0 4px; font-size: 14px; }
+    .meta { color: #a99a80; font-size: 11px; margin-bottom: 6px; }
+    canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: 8px; }
+    button { border: 1px solid #3a3126; background: #2a241b; color: #ece3d2; border-radius: 6px; padding: 4px 9px; cursor: pointer; font-size: 12px; }
+    button.active { border-color: #d6b77a; background: #3a2f20; color: #f7e6bd; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+    .dirs { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; margin: 6px 0; }
+    .dirs button { padding: 4px 2px; font-size: 11px; }
+    .roster { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); gap: 10px; }
+    .roster .card { text-align: center; }
+    .roster img { height: 112px; width: auto; margin: 0 auto; display: block; }
+    .minis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+    .mini { background: #14110c; border: 1px solid #2c251c; border-radius: 8px; padding: 4px; text-align: center; cursor: pointer; }
+    .mini.active { border-color: #d6b77a; }
+    .mini canvas { border-radius: 6px; background: radial-gradient(circle at 50% 55%, #58743f, #3c552e 70%, #2c4024); }
+    .mini span { display: block; font-size: 10px; color: #a99a80; margin-top: 2px; }
+    .note { background: #221d16; border: 1px solid #3a3126; border-radius: 10px; padding: 10px 12px; margin-top: 14px; }
+    .scales { display: flex; align-items: flex-end; gap: 18px; padding: 12px; margin-top: 8px; flex-wrap: wrap; }
+    .scales div { text-align: center; font-size: 11px; color: #cfc3ab; }
+    .scales canvas { width: auto; height: auto; border-radius: 0; display: block; margin: 0 auto 3px; }
+  </style>
+</head>
+<body>
+  <h1>Все юниты: 8 направлений, ходьба и атака</h1>
+  <p>Финальные low-poly модели после Pixal3D → LATO.2 → Blender Bake, с процедурным ригом и анимациями. Листы лежат в игровых ассетах <code>assets/aoe1/anim/</code> и уже используются рендером тестовой игры.
+     <a href="/pixal3d/">Пайплайн милиционера</a> · <a href="/iso/">Статичные объекты</a></p>
+
+  <h2>Проигрыватель</h2>
+  <div class="two">
+    <div class="card">
+      <h3 id="title">—</h3>
+      <div class="meta" id="subtitle">—</div>
+      <canvas id="main" width="256" height="256" class="grass"></canvas>
+      <div class="tabs" id="unitTabs"></div>
+      <div class="tabs">
+        <button data-anim="walk" id="btnWalk" class="active">Ходьба</button>
+        <button data-anim="attack" id="btnAttack">Атака</button>
+        <button id="playBtn">⏸ Пауза</button>
+      </div>
+      <div class="dirs" id="dirs"></div>
+      <div class="meta" id="info">—</div>
+    </div>
+    <div class="card">
+      <h3>Все 8 направлений (игровой масштаб)</h3>
+      <div class="meta">96 px; клик по направлению меняет большой предпросмотр</div>
+      <div class="minis" id="minis"></div>
+      <h3 style="margin-top: 12px">Масштаб</h3>
+      <div class="scales grass" id="scales"></div>
+    </div>
+  </div>
+
+  <h2>Состав армии</h2>
+  <div class="roster" id="roster"></div>
+
+  <div class="note">
+    <p><b>Анимации:</b> ходьба (8 кадров, цикл) и атака (10 кадров). Для пеших юнитов — 16-костный человеческий скелет; для конных — упрощённый скелет «корпус лошади + 4 ноги + всадник», шаг диагональными парами ног и рывок при атаке. </p>
+    <p><b>В игре:</b> <code>render.js</code> выбирает лист по состоянию юнита: движение → ходьба, задача атаки/перезарядка → атака, иначе статичный спрайт; направление берётся из вектора движения (8 ракурсов).</p>
+  </div>
+
+  <script>
+    const UNITS = [
+      ['villager', 'Крестьянин', 'Крестьянин'],
+      ['militia', 'Ополченец', 'Ополченец'],
+      ['archer', 'Лучник', 'Лучник'],
+      ['swordsman', 'Мечник', 'Мечник'],
+      ['lightCavalry', 'Конный ополченец', 'Конный ополченец'],
+      ['horseArcher', 'Конный лучник', 'Конный лучник'],
+      ['knight', 'Тяжёлый рыцарь', 'Тяжёлый рыцарь']
+    ];
+    const BASE = '../assets/aoe1/';
+    const state = { unit: 'villager', anim: 'walk', dir: 0, frame: 0, playing: true, last: 0 };
+    let meta = { assets: {} };
+    const sheets = {};
+    const main = document.getElementById('main');
+    const mctx = main.getContext('2d');
+    const miniCanvases = [];
+    const miniWraps = [];
+
+    async function boot() {
+      meta = await (await fetch(BASE + 'meta.json', { cache: 'no-cache' })).json();
+      const loads = [];
+      for (const [u] of UNITS) {
+        for (const a of ['walk', 'attack']) {
+          const box = meta.assets[`anim/${u}/${a}`];
+          const im = new Image();
+          const loaded = new Promise((resolve) => { im.onload = resolve; im.onerror = resolve; });
+          im.src = `${BASE}anim/${u}/${a}.png`;
+          sheets[`${u}/${a}`] = { im, box };
+          loads.push(loaded);
+        }
+      }
+      await Promise.all(loads);
+      buildTabs();
+      buildMinis();
+      buildRoster();
+      requestAnimationFrame(tick);
+    }
+
+    function buildTabs() {
+      const tabs = document.getElementById('unitTabs');
+      for (const [u, name] of UNITS) {
+        const b = document.createElement('button');
+        b.textContent = name;
+        b.dataset.unit = u;
+        b.onclick = () => { state.unit = u; state.frame = 0; updateUI(); };
+        tabs.appendChild(b);
+      }
+      const dirs = document.getElementById('dirs');
+      for (let d = 0; d < 8; d++) {
+        const b = document.createElement('button');
+        b.textContent = `${d * 45}°`;
+        b.onclick = () => { state.dir = d; updateUI(); };
+        dirs.appendChild(b);
+      }
+      document.getElementById('btnWalk').onclick = () => setAnim('walk');
+      document.getElementById('btnAttack').onclick = () => setAnim('attack');
+      document.getElementById('playBtn').onclick = () => {
+        state.playing = !state.playing;
+        document.getElementById('playBtn').textContent = state.playing ? '⏸ Пауза' : '▶ Играть';
+      };
+    }
+
+    function setAnim(a) {
+      state.anim = a; state.frame = 0;
+      document.getElementById('btnWalk').classList.toggle('active', a === 'walk');
+      document.getElementById('btnAttack').classList.toggle('active', a === 'attack');
+      draw();
+    }
+
+    function buildMinis() {
+      const box = document.getElementById('minis');
+      for (let d = 0; d < 8; d++) {
+        const wrap = document.createElement('div');
+        wrap.className = 'mini';
+        const c = document.createElement('canvas');
+        c.width = 96; c.height = 96;
+        wrap.appendChild(c);
+        const sp = document.createElement('span');
+        sp.textContent = `${d * 45}°`;
+        wrap.appendChild(sp);
+        wrap.onclick = () => { state.dir = d; updateUI(); };
+        box.appendChild(wrap);
+        miniCanvases.push(c.getContext('2d'));
+        miniWraps.push(wrap);
+      }
+      const scales = document.getElementById('scales');
+      for (const s of [128, 96, 64, 48]) {
+        const w = document.createElement('div');
+        const c = document.createElement('canvas');
+        c.width = s; c.height = s; c.dataset.size = s;
+        w.appendChild(c); w.appendChild(document.createTextNode(`${s} px`));
+        scales.appendChild(w);
+      }
+    }
+
+    function buildRoster() {
+      const box = document.getElementById('roster');
+      for (const [u, name] of UNITS) {
+        const d = document.createElement('div');
+        d.className = 'card';
+        d.innerHTML = `<img src="${BASE}unit/${u}.png" alt="${name}"><h3>${name}</h3><div class="meta">unit/${u} · 8 направлений · walk/attack</div>`;
+        box.appendChild(d);
+      }
+    }
+
+    function drawCell(g, unit, anim, frame, direction, x, y, w, h) {
+      const { im, box } = sheets[`${unit}/${anim}`];
+      if (!im || !im.complete || !box) return;
+      const cols = box.frames || 1, rows = box.rows || 8;
+      const fw = box.frameW, fh = box.frameH;
+      const sx = (frame % cols) * fw;
+      const sy = (direction % rows) * fh;
+      g.clearRect(x, y, w, h);
+      g.drawImage(im, sx, sy, fw, fh, x, y, w, h);
+    }
+
+    function draw() {
+      const sheet = sheets[`${state.unit}/${state.anim}`];
+      if (!sheet) return;
+      const box = sheet.box;
+      if (state.playing) state.frame = state.frame % (box.frames || 1);
+      drawCell(mctx, state.unit, state.anim, state.frame, state.dir, 0, 0, 256, 256);
+      for (let d = 0; d < 8; d++) drawCell(miniCanvases[d], state.unit, state.anim, state.frame, d, 0, 0, 96, 96);
+      for (const c of document.querySelectorAll('#scales canvas')) {
+        const g = c.getContext('2d');
+        drawCell(g, state.unit, state.anim, state.frame, state.dir, 0, 0, c.width, c.height);
+      }
+      document.getElementById('info').textContent = `${state.anim === 'walk' ? 'ходьба' : 'атака'} · направление ${state.dir * 45}° · кадр ${state.frame + 1}/${box.frames} · ${box.frameW}×${box.frameH} px ячейка`;
+    }
+
+    function updateUI() {
+      const row = UNITS.find(([u]) => u === state.unit);
+      document.getElementById('title').textContent = row ? row[1] : state.unit;
+      document.getElementById('subtitle').textContent = `unit/${state.unit} · ${state.anim === 'walk' ? 'ходьба, 8 кадров' : 'атака, 10 кадров'}`;
+      for (const b of document.querySelectorAll('#unitTabs button')) b.classList.toggle('active', b.dataset.unit === state.unit);
+      [...document.getElementById('dirs').children].forEach((b, i) => b.classList.toggle('active', i === state.dir));
+      miniWraps.forEach((el, i) => el.classList.toggle('active', i === state.dir));
+      draw();
+    }
+
+    function tick(t) {
+      if (state.playing) {
+        const box = sheets[`${state.unit}/${state.anim}`]?.box;
+        const fps = box?.fps || 8;
+        if (t - state.last > 1000 / fps) {
+          state.last = t;
+          const frames = box?.frames || 1;
+          state.frame = (state.frame + 1) % frames;
+          draw();
+        }
+      }
+      requestAnimationFrame(tick);
+    }
+
+    boot().then(() => { updateUI(); });
+  </script>
+</body>
+</html>
