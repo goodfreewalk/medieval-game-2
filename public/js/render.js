@@ -29,22 +29,26 @@ const TILE_ART = {
   [TERRAIN.BERRY]: "terrain/grass"
 };
 
-// Последнее направление юнита для 8-ракурсных листов анимации.
+// Последнее направление и позиция юнита для 8-ракурсных листов анимации.
 const unitFacing = new Map();
+const unitPrevPos = new Map();
+
+// Кэш спрайтов, перекрашенных в цвет владельца.
+const tintedCache = new Map();
 
 // Спрайт по ширине или высоте: рамка непрозрачной части берётся из meta.json.
 function spriteLayoutByWidth(key, width) {
   const img = getArt(key);
   const box = getArtBox(key);
   if (!img || !box) return null;
-  return { img, box, w: width, h: width * (box.ch / box.cw) };
+  return { key, img, box, w: width, h: width * (box.ch / box.cw) };
 }
 
 function spriteLayoutByHeight(key, height) {
   const img = getArt(key);
   const box = getArtBox(key);
   if (!img || !box) return null;
-  return { img, box, w: height * (box.cw / box.ch), h: height };
+  return { key, img, box, w: height * (box.cw / box.ch), h: height };
 }
 
 function drawSprite(ctx, layout, anchorX, anchorY) {
@@ -77,6 +81,109 @@ function drawGroundShadow(ctx, x, y, rx, ry, alpha = 0.22) {
 function ownerColor(world, owner) {
   const player = world.players.find((item) => item.id === owner);
   return playerColorValue(player?.color);
+}
+
+// Перекраска фрагмента спрайта в цвет игрока (как командные цвета в AoE).
+function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = false) {
+  const img = getArt(key);
+  if (!img) return null;
+  const cw = Math.max(1, Math.ceil(dw));
+  const ch = Math.max(1, Math.ceil(dh));
+  const cacheKey = `${key}|${color}|${sx},${sy},${sw},${sh}|${cw}x${ch}|${strength}|${selective ? 1 : 0}`;
+  const cached = tintedCache.get(cacheKey);
+  if (cached) return cached;
+
+  if (tintedCache.size > 3000) tintedCache.clear();
+  const canvas = document.createElement("canvas");
+  canvas.width = cw;
+  canvas.height = ch;
+  const cx = canvas.getContext("2d");
+  cx.imageSmoothingEnabled = true;
+  cx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+
+  // Красим силуэт в командный цвет через blend "color": сохраняются
+  // свет и объём рисунка, но крыши/одежда получают цвет владельца.
+  const layer = document.createElement("canvas");
+  layer.width = cw;
+  layer.height = ch;
+  const lx = layer.getContext("2d");
+  lx.imageSmoothingEnabled = true;
+  lx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+
+  if (selective) {
+    // У зданий перекрашиваем только насыщенные участки (крыши, дерево, флаги),
+    // а серый камень и светлые стены оставляем естественными.
+    try {
+      const pixels = lx.getImageData(0, 0, cw, ch);
+      const satMask = new ImageData(cw, ch);
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        const r = pixels.data[i];
+        const g = pixels.data[i + 1];
+        const b = pixels.data[i + 2];
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        const sat = max > 0 ? (max - min) / max : 0;
+        const k = Math.max(0, Math.min(1, (sat - 0.22) * 4.5));
+        satMask.data[i + 3] = Math.round(k * 255);
+      }
+      const maskCanvas = document.createElement("canvas");
+      maskCanvas.width = cw;
+      maskCanvas.height = ch;
+      maskCanvas.getContext("2d").putImageData(satMask, 0, 0);
+      lx.putImageData(pixels, 0, 0);
+      lx.globalCompositeOperation = "destination-in";
+      lx.drawImage(maskCanvas, 0, 0);
+    } catch {
+      // Если canvas недоступен для чтения — просто красим весь силуэт.
+    }
+  }
+
+  lx.globalCompositeOperation = "source-in";
+  lx.fillStyle = color;
+  lx.fillRect(0, 0, cw, ch);
+
+  cx.globalCompositeOperation = "color";
+  cx.globalAlpha = Math.max(0, Math.min(1, strength));
+  cx.drawImage(layer, 0, 0);
+  cx.globalCompositeOperation = "source-over";
+  cx.globalAlpha = 1;
+
+  tintedCache.set(cacheKey, canvas);
+  return canvas;
+}
+
+function drawTintedSprite(ctx, layout, anchorX, anchorY, color, strength = 0.38, selective = false) {
+  if (!layout) return false;
+  const { box, w, h } = layout;
+  const key = layout.key;
+  const canvas = tintedCanvas(
+    key,
+    color,
+    Math.round(box.x),
+    Math.round(box.y),
+    Math.round(box.cw),
+    Math.round(box.ch),
+    w,
+    h,
+    strength,
+    selective
+  );
+  if (!canvas) return drawSprite(ctx, layout, anchorX, anchorY);
+  ctx.drawImage(canvas, anchorX - w / 2, anchorY - h, w, h);
+  return true;
+}
+
+// Рисует кадр листа анимации, подкрашивая его цветом владельца.
+function drawTintedFrame(ctx, key, color, sx, sy, sw, sh, dx, dy, dw, dh, strength = 0.4) {
+  const canvas = tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength);
+  if (canvas) {
+    ctx.drawImage(canvas, dx, dy, dw, dh);
+    return true;
+  }
+  const sheet = getArt(key);
+  if (!sheet) return false;
+  ctx.drawImage(sheet, sx, sy, sw, sh, dx, dy, dw, dh);
+  return true;
 }
 
 function hash2(x, y) {
@@ -188,6 +295,77 @@ function drawTile(ctx, x, y, tile, noise) {
   }
 }
 
+function mapOutlinePath(ctx, map, offsetX) {
+  const corners = [
+    tileToProjected(0, 0),
+    tileToProjected(map.width, 0),
+    tileToProjected(map.width, map.height),
+    tileToProjected(0, map.height)
+  ];
+  ctx.beginPath();
+  ctx.moveTo(corners[0].x + offsetX, corners[0].y);
+  for (let i = 1; i < corners.length; i++) {
+    ctx.lineTo(corners[i].x + offsetX, corners[i].y);
+  }
+  ctx.closePath();
+}
+
+// Бесшовная основа из тайла 2x2 с зеркалированием: стыков текстуры не видно.
+function seamlessSource(img) {
+  const canvas = document.createElement("canvas");
+  canvas.width = img.width * 2;
+  canvas.height = img.height * 2;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(img, 0, 0);
+  ctx.save();
+  ctx.translate(canvas.width, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(img, 0, 0);
+  ctx.restore();
+  ctx.save();
+  ctx.translate(0, canvas.height);
+  ctx.scale(1, -1);
+  ctx.drawImage(img, 0, 0);
+  ctx.restore();
+  ctx.save();
+  ctx.translate(canvas.width, canvas.height);
+  ctx.scale(-1, -1);
+  ctx.drawImage(img, 0, 0);
+  ctx.restore();
+  return canvas;
+}
+
+// Маска слоя местности в уменьшенном разрешении; при растяжении даёт мягкие края.
+function buildTerrainMask(map, width, height, offsetX, match, scale) {
+  const mw = Math.max(1, Math.ceil(width * scale));
+  const mh = Math.max(1, Math.ceil(height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = mw;
+  canvas.height = mh;
+  const ctx = canvas.getContext("2d");
+  const halfW = (TILE_W * scale) / 2;
+  const halfH = (TILE_H * scale) / 2;
+  const ox = offsetX * scale;
+  ctx.fillStyle = "#fff";
+  ctx.beginPath();
+  for (let y = 0; y < map.height; y++) {
+    for (let x = 0; x < map.width; x++) {
+      const tile = map.tiles[y * map.width + x];
+      if (!match(tile)) continue;
+      const point = tileToProjected(x, y);
+      const px = point.x * scale + ox;
+      const py = point.y * scale;
+      ctx.moveTo(px - halfW, py + halfH);
+      ctx.lineTo(px, py);
+      ctx.lineTo(px + halfW, py + halfH);
+      ctx.lineTo(px, py + halfH * 2);
+      ctx.closePath();
+    }
+  }
+  ctx.fill();
+  return canvas;
+}
+
 function bakeTerrain(map) {
   const offsetX = (map.height * TILE_W) / 2;
   const width = ((map.width + map.height) * TILE_W) / 2;
@@ -198,25 +376,77 @@ function bakeTerrain(map) {
   canvas.height = height;
   const ctx = canvas.getContext("2d");
 
-  for (let y = 0; y < map.height; y++) {
-    for (let x = 0; x < map.width; x++) {
-      const point = tileToProjected(x, y);
-      const tile = map.tiles[y * map.width + x];
-      drawTile(ctx, point.x + offsetX, point.y, tile, hash2(x, y));
-    }
-  }
-
-  // С готовыми текстурами сетку не рисуем — она дробит траву на ромбы.
-  if (!getArt("terrain/grass")) {
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.07)";
-    ctx.lineWidth = 1;
+  const grassImg = getArt("terrain/grass");
+  if (!grassImg) {
+    // Процедурный запасной вариант, если текстуры ещё не загрузились.
     for (let y = 0; y < map.height; y++) {
       for (let x = 0; x < map.width; x++) {
         const point = tileToProjected(x, y);
-        diamondPath(ctx, point.x + offsetX, point.y);
-        ctx.stroke();
+        const tile = map.tiles[y * map.width + x];
+        drawTile(ctx, point.x + offsetX, point.y, tile, hash2(x, y));
       }
     }
+    return { canvas, offsetX, width, height };
+  }
+
+  ctx.save();
+  mapOutlinePath(ctx, map, offsetX);
+  ctx.clip();
+
+  // Трава — сплошной бесшовный фон на всю карту.
+  const grassPattern = ctx.createPattern(seamlessSource(grassImg), "repeat");
+  ctx.fillStyle = grassPattern || TILE_COLORS[TERRAIN.GRASS][0];
+  ctx.fillRect(0, 0, width, height);
+  ctx.restore();
+
+  // Проблема видимых ромбов решена слоями: регионы земель рисуются
+  // сплошной текстурой через смягчённую маску, без швов по клеткам.
+  const scratch = document.createElement("canvas");
+  scratch.width = width;
+  scratch.height = height;
+  const sctx = scratch.getContext("2d");
+  const layers = [
+    {
+      key: "terrain/grassDark",
+      color: TILE_COLORS[TERRAIN.GRASS_DARK][0],
+      match: (tile) => tile === TERRAIN.GRASS_DARK
+    },
+    {
+      key: "terrain/dirt",
+      color: TILE_COLORS[TERRAIN.DIRT][0],
+      match: (tile) =>
+        tile === TERRAIN.DIRT ||
+        tile === TERRAIN.ROCK ||
+        tile === TERRAIN.GOLD ||
+        tile === TERRAIN.IRON
+    },
+    {
+      key: "terrain/water",
+      color: TILE_COLORS[TERRAIN.WATER][0],
+      match: (tile) => tile === TERRAIN.WATER
+    }
+  ];
+
+  for (const layer of layers) {
+    const img = getArt(layer.key);
+    if (!img) continue;
+    const mask = buildTerrainMask(map, width, height, offsetX, layer.match, 1 / 8);
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.globalCompositeOperation = "source-over";
+    sctx.clearRect(0, 0, width, height);
+    const pattern = sctx.createPattern(seamlessSource(img), "repeat");
+    sctx.fillStyle = pattern || layer.color;
+    sctx.fillRect(0, 0, width, height);
+    sctx.globalCompositeOperation = "destination-in";
+    sctx.imageSmoothingEnabled = true;
+    sctx.drawImage(mask, 0, 0, width, height);
+    sctx.globalCompositeOperation = "source-over";
+
+    ctx.save();
+    mapOutlinePath(ctx, map, offsetX);
+    ctx.clip();
+    ctx.drawImage(scratch, 0, 0);
+    ctx.restore();
   }
 
   return { canvas, offsetX, width, height };
@@ -395,8 +625,9 @@ function buildingSprite(building) {
   const box = getArtBox(key);
   if (!img || !box) return null;
   const footprint = (building.w + building.h) * TILE_W / 2;
-  const width = footprint * 1.02;
-  return { img, box, w: width, h: width * (box.ch / box.cw) };
+  // Спрайт чуть уже диагонали пятна, чтобы не накрывать соседние клетки.
+  const width = footprint * 0.96;
+  return { key, img, box, w: width, h: width * (box.ch / box.cw) };
 }
 
 function buildingArtHeight(building) {
@@ -412,21 +643,25 @@ function drawBuilding(ctx, object, offsetX, color) {
     const front = pointAt(tx + w, ty + h, offsetX);
     const center = pointAt(tx + w / 2, ty + h / 2, offsetX);
     const rx = (w + h) * TILE_W / 4;
-    drawGroundShadow(ctx, center.x, center.y + 4, rx * 0.85, rx * 0.42, 0.25);
+    drawGroundShadow(ctx, center.x, center.y + 4, rx * 0.8, rx * 0.4, 0.25);
 
-    const top = pointAt(tx, ty, offsetX);
-    const right = pointAt(tx + w, ty, offsetX);
-    const left = pointAt(tx, ty + h, offsetX);
-
-    // Цвет владельца: тонкая обводка основания под спрайтом, чтобы здания
-    // читались в бою, но не перекрывали рисунок.
+    // Цвет владельца: перекрашиваем здание (как командный цвет в AoE)
+    // и добавляем цветное кольцо у основания.
     ctx.save();
-    ctx.globalAlpha *= 0.4;
-    ctx.lineWidth = 1.5;
-    polygon(ctx, [top, right, front, left], null, color);
+    ctx.globalAlpha *= 0.32;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse(center.x, center.y + 5, rx * 0.66, rx * 0.33, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(center.x, center.y + 5, rx * 0.66, rx * 0.33, 0, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.restore();
 
-    drawSprite(ctx, art, front.x, front.y + 8);
+    drawTintedSprite(ctx, art, front.x, front.y + 6, color, 0.85, true);
     return;
   }
 
@@ -619,13 +854,48 @@ function drawFish(ctx, object, offsetX, now = 0) {
 
   const art = spriteLayoutByHeight("resource/fish", 16 * scale);
   if (art) {
-    const bob = Math.sin(now * 0.002 + (object.node?.id || 0)) * 1.5;
-    ctx.strokeStyle = "rgba(220, 240, 250, 0.22)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.ellipse(point.x, point.y + 2, 15 * scale, 6 * scale, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    drawSprite(ctx, art, point.x, point.y + 2 + bob);
+    const nodeId = object.node?.id || 0;
+    const phase = now * 0.0022 + nodeId * 1.7;
+    const bob = Math.sin(phase) * 1.3;
+    const flip = nodeId % 2 === 1 ? -1 : 1;
+
+    // Кружки на воде и лёгкое покачивание рыбы — маленькая анимация как в AoE.
+    ctx.save();
+    for (let ring = 0; ring < 2; ring++) {
+      const progress = (now * 0.00055 + ring * 0.5 + nodeId * 0.13) % 1;
+      ctx.globalAlpha = (1 - progress) * 0.32;
+      ctx.strokeStyle = "rgba(220, 245, 255, 1)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(
+        point.x,
+        point.y + 3,
+        (9 + progress * 11) * scale,
+        (3.6 + progress * 4.4) * scale,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(point.x, point.y - 2 + bob);
+    ctx.rotate(Math.sin(phase * 0.85) * 0.1 * flip);
+    ctx.scale(flip, 1);
+    ctx.drawImage(
+      art.img,
+      art.box.x,
+      art.box.y,
+      art.box.cw,
+      art.box.ch,
+      -art.w / 2,
+      -art.h / 2,
+      art.w,
+      art.h
+    );
+    ctx.restore();
     return;
   }
 
@@ -853,85 +1123,94 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
   }
 
   const art = spriteLayoutByHeight(`unit/${unit.type}`, mounted ? 46 : 32);
-  const moving = Array.isArray(unit.path) && unit.pathIndex < unit.path.length;
-  const next = moving ? unit.path[unit.pathIndex] : null;
-  // Направление спрайта: 0 — к камере (вниз), далее по часовой стрелке.
+  const moving =
+    Boolean(unit.moving) ||
+    (Array.isArray(unit.path) && unit.pathIndex < unit.path.length);
+  const taskType =
+    typeof unit.task === "string" ? unit.task : unit.task?.type || null;
+  const attacking =
+    !moving && (taskType === "attack" || (unit.cooldown || 0) > 0);
+
+  // Направление по 8 ракурсам: 0 — к камере (вниз), далее по часовой стрелке.
+  // Берём дельту интерполированных координат, а не только path (в online
+  // snapshot путь не передаётся, есть лишь флаг moving).
   let dir = unitFacing.get(unit.id) ?? 0;
-  if (moving && next) {
+  const prev = unitPrevPos.get(unit.id);
+  if (prev) {
+    const dx = unit.x - prev.x;
+    const dy = unit.y - prev.y;
+    if (Math.abs(dx) + Math.abs(dy) > 0.002) {
+      const sx = dx - dy;
+      const sy = dx + dy;
+      if (Math.abs(sx) + Math.abs(sy) > 0.0001) {
+        const angle = Math.atan2(sy, sx);
+        dir = ((Math.round((Math.PI / 2 - angle) / (Math.PI / 4)) % 8) + 8) % 8;
+        unitFacing.set(unit.id, dir);
+      }
+    }
+  }
+  unitPrevPos.set(unit.id, { x: unit.x, y: unit.y });
+
+  if (moving && Array.isArray(unit.path) && unit.pathIndex < unit.path.length) {
+    const next = unit.path[unit.pathIndex];
     const dx = next.x - unit.x;
     const dy = next.y - unit.y;
-    const sx = dx - dy;
-    const sy = dx + dy;
-    if (sx !== 0 || sy !== 0) {
+    if (Math.abs(dx) + Math.abs(dy) > 0.0001) {
+      const sx = dx - dy;
+      const sy = dx + dy;
       const angle = Math.atan2(sy, sx);
       dir = ((Math.round((Math.PI / 2 - angle) / (Math.PI / 4)) % 8) + 8) % 8;
       unitFacing.set(unit.id, dir);
     }
   }
-  const attacking = unit.task?.type === "attack" || (unit.cooldown || 0) > 0;
-  const animKind = attacking ? "attack" : moving ? "walk" : null;
-  if (animKind) {
-    const key = `anim/${unit.type}/${animKind}`;
-    const sheet = getArt(key);
-    const box = getArtBox(key);
-    if (sheet && box?.frameW > 0) {
-      // Цвет владельца — эллипс под ногами: по спрайту владельца не отличить.
-      ctx.save();
-      ctx.globalAlpha = 0.75;
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.ellipse(point.x, point.y, mounted ? 9 : 6, mounted ? 4 : 2.8, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.restore();
-      const frames = box.frames || 1;
-      const fps = box.fps || 8;
-      const frame = Math.floor(now / (1000 / fps)) % frames;
-      const fw = box.frameW;
-      const fh = box.frameH;
-      const targetH = mounted ? 46 : 32;
-      const targetW = targetH * (fw / fh);
-      ctx.drawImage(
-        sheet,
-        frame * fw,
-        dir * fh,
-        fw,
-        fh,
-        point.x - targetW / 2,
-        point.y + 3 - targetH,
-        targetW,
-        targetH
-      );
-      return;
-    }
+
+  // Цветные юниты не различаются по оттенку спрайта — рисуем цветной эллипс
+  // владельца под ногами, а сам спрайт подкрашиваем командным цветом.
+  ctx.save();
+  ctx.globalAlpha = 0.82;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y, mounted ? 9 : 6, mounted ? 4 : 2.8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+
+  const animKind = moving ? "walk" : attacking ? "attack" : "walk";
+  const key = `anim/${unit.type}/${animKind}`;
+  const box = getArtBox(key);
+  if (getArt(key) && box?.frameW > 0) {
+    const frames = box.frames || 1;
+    const fps = box.fps || 8;
+    const frame = moving || attacking
+      ? Math.floor(now / (1000 / fps) + unit.id * 0.37) % frames
+      : 0;
+    const fw = box.frameW;
+    const fh = box.frameH;
+    const targetH = mounted ? 46 : 32;
+    const targetW = targetH * (fw / fh);
+    drawTintedFrame(
+      ctx,
+      key,
+      color,
+      frame * fw,
+      dir * fh,
+      fw,
+      fh,
+      point.x - targetW / 2,
+      point.y + 3 - targetH,
+      targetW,
+      targetH,
+      0.38
+    );
+    return;
   }
+
   if (art) {
-    // Цвет владельца — эллипс под ногами: по спрайту владельца не отличить.
-    ctx.save();
-    ctx.globalAlpha = 0.75;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.ellipse(point.x, point.y, mounted ? 9 : 6, mounted ? 4 : 2.8, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.restore();
-
-    const flip = next && next.x < unit.x;
     const bob = moving ? Math.sin(now * 0.02 + unit.id) * 1.2 : 0;
-
-    ctx.save();
-    if (flip) {
-      ctx.translate(point.x * 2, 0);
-      ctx.scale(-1, 1);
-    }
-    drawSprite(ctx, art, point.x, point.y + 3 + bob);
-    ctx.restore();
+    drawTintedSprite(ctx, art, point.x, point.y + 3 + bob, color, 0.38);
     return;
   }
 
@@ -1251,47 +1530,8 @@ export class WorldRenderer {
     ) {
       return;
     }
-
-    const ctx = this.terrain.getContext("2d");
-    const point = tileToProjected(tx, ty);
-    const centerX = point.x + this.offsetX;
-    ctx.clearRect(
-      centerX - TILE_W / 2 - 2,
-      point.y - 2,
-      TILE_W + 4,
-      TILE_H + 6
-    );
-
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const x = tx + dx;
-        const y = ty + dy;
-        if (x < 0 || y < 0 || x >= this.map.width || y >= this.map.height) continue;
-        const p = tileToProjected(x, y);
-        drawTile(
-          ctx,
-          p.x + this.offsetX,
-          p.y,
-          this.map.tiles[y * this.map.width + x],
-          hash2(x, y)
-        );
-      }
-    }
-
-    if (!getArt("terrain/grass")) {
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.07)";
-      ctx.lineWidth = 1;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const x = tx + dx;
-          const y = ty + dy;
-          if (x < 0 || y < 0 || x >= this.map.width || y >= this.map.height) continue;
-          const p = tileToProjected(x, y);
-          diamondPath(ctx, p.x + this.offsetX, p.y);
-          ctx.stroke();
-        }
-      }
-    }
+    // Ландшафт бесшовный, поэтому после изменения клетки пересобираем его целиком.
+    this.rebake();
   }
 
   // Для отладки и e2e: какие здания сейчас считаются перекрытыми юнитами.

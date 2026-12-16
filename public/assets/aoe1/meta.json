@@ -6,221 +6,221 @@
       "kind": "tile",
       "style": "aoe1",
       "variant": "v5",
-      "w": 256,
-      "h": 256,
+      "w": 512,
+      "h": 512,
       "x": 0,
       "y": 0,
-      "cw": 256,
-      "ch": 256
+      "cw": 512,
+      "ch": 512
     },
     "terrain/grassDark": {
       "kind": "tile",
       "style": "aoe1",
       "variant": "v2",
-      "w": 256,
-      "h": 256,
+      "w": 512,
+      "h": 512,
       "x": 0,
       "y": 0,
-      "cw": 256,
-      "ch": 256
+      "cw": 512,
+      "ch": 512
     },
     "terrain/dirt": {
       "kind": "tile",
       "style": "aoe1",
       "variant": "v2",
-      "w": 256,
-      "h": 256,
+      "w": 512,
+      "h": 512,
       "x": 0,
       "y": 0,
-      "cw": 256,
-      "ch": 256
+      "cw": 512,
+      "ch": 512
     },
     "terrain/water": {
       "kind": "tile",
       "style": "aoe1",
       "variant": "v3",
-      "w": 256,
-      "h": 256,
+      "w": 512,
+      "h": 512,
       "x": 0,
       "y": 0,
-      "cw": 256,
-      "ch": 256
+      "cw": 512,
+      "ch": 512
     },
     "resource/tree": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v5",
       "w": 256,
       "h": 256,
-      "x": 10,
-      "y": 0,
-      "cw": 235,
-      "ch": 256
+      "x": 0,
+      "y": 5,
+      "cw": 256,
+      "ch": 246
     },
     "resource/rock": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v4",
       "w": 256,
       "h": 256,
       "x": 0,
-      "y": 33,
+      "y": 39,
       "cw": 256,
-      "ch": 189
+      "ch": 178
     },
     "resource/gold": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v1",
       "w": 256,
       "h": 256,
       "x": 0,
-      "y": 30,
+      "y": 23,
       "cw": 256,
-      "ch": 195
+      "ch": 210
     },
     "resource/iron": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v3",
       "w": 256,
       "h": 256,
       "x": 0,
-      "y": 28,
+      "y": 8,
       "cw": 256,
-      "ch": 199
+      "ch": 240
     },
     "resource/berry": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v4",
       "w": 256,
       "h": 256,
       "x": 0,
-      "y": 17,
+      "y": 6,
       "cw": 256,
-      "ch": 221
+      "ch": 245
     },
     "building/town": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v5",
       "w": 384,
       "h": 384,
-      "x": 0,
-      "y": 12,
-      "cw": 384,
-      "ch": 359
+      "x": 64,
+      "y": 0,
+      "cw": 309,
+      "ch": 321
     },
     "building/house": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v5",
       "w": 384,
       "h": 384,
-      "x": 0,
-      "y": 7,
-      "cw": 384,
-      "ch": 369
+      "x": 16,
+      "y": 0,
+      "cw": 351,
+      "ch": 384
     },
     "building/warehouse": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v2",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 14,
+      "y": 3,
       "cw": 384,
-      "ch": 356
+      "ch": 378
     },
     "building/market": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v3",
       "w": 384,
       "h": 384,
-      "x": 0,
-      "y": 5,
-      "cw": 384,
-      "ch": 373
+      "x": 31,
+      "y": 0,
+      "cw": 321,
+      "ch": 384
     },
     "building/barracks": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v2",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 18,
+      "y": 51,
       "cw": 384,
-      "ch": 347
+      "ch": 282
     },
     "building/stable": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v1",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 23,
+      "y": 25,
       "cw": 384,
-      "ch": 337
+      "ch": 300
     },
     "building/tower": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v3",
       "w": 384,
       "h": 384,
-      "x": 40,
+      "x": 100,
       "y": 0,
-      "cw": 304,
+      "cw": 185,
       "ch": 384
     },
     "building/lumberCamp": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v1",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 19,
+      "y": 49,
       "cw": 384,
-      "ch": 346
+      "ch": 286
     },
     "building/mill": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v3",
       "w": 384,
       "h": 384,
-      "x": 64,
+      "x": 72,
       "y": 0,
-      "cw": 255,
-      "ch": 384
+      "cw": 240,
+      "ch": 360
     },
     "building/mine": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v4",
       "w": 384,
       "h": 384,
-      "x": 0,
-      "y": 11,
-      "cw": 384,
-      "ch": 361
+      "x": 4,
+      "y": 28,
+      "cw": 378,
+      "ch": 258
     },
     "building/farm": {
       "kind": "sprite",
       "style": "aoe1",
-      "variant": "iso1",
+      "variant": "v5",
       "w": 384,
       "h": 384,
       "x": 0,
-      "y": 29,
+      "y": 52,
       "cw": 384,
-      "ch": 325
+      "ch": 281
     },
     "unit/villager": {
       "kind": "sprite",
@@ -455,32 +455,32 @@
       "kind": "sheet",
       "style": "aoe1",
       "variant": "iso1",
-      "w": 536,
+      "w": 488,
       "h": 768,
-      "frameW": 67,
+      "frameW": 61,
       "frameH": 96,
       "frames": 8,
       "rows": 8,
       "fps": 7,
       "x": 0,
       "y": 0,
-      "cw": 67,
+      "cw": 61,
       "ch": 96
     },
     "anim/archer/attack": {
       "kind": "sheet",
       "style": "aoe1",
       "variant": "iso1",
-      "w": 870,
+      "w": 780,
       "h": 768,
-      "frameW": 87,
+      "frameW": 78,
       "frameH": 96,
       "frames": 10,
       "rows": 8,
       "fps": 9,
       "x": 0,
       "y": 0,
-      "cw": 87,
+      "cw": 78,
       "ch": 96
     },
     "anim/swordsman/walk": {
@@ -610,6 +610,17 @@
       "y": 0,
       "cw": 96,
       "ch": 89
+    },
+    "resource/fish": {
+      "kind": "sprite",
+      "style": "aoe1",
+      "variant": "iso1",
+      "w": 128,
+      "h": 128,
+      "x": 5,
+      "y": 38,
+      "cw": 118,
+      "ch": 52
     }
   }
 }
