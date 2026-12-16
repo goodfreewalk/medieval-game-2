@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pixal3D → LATO.2 — низкополигональные ассеты</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 14px; background: #17130e; color: #ece3d2; font-family: system-ui, sans-serif; max-width: 1200px; margin: 0 auto; }
+    h1 { font-size: 21px; margin: 0 0 6px; }
+    h2 { font-size: 15px; color: #d6b77a; margin: 22px 0 8px; border-bottom: 1px solid #3a3126; padding-bottom: 6px; }
+    p { color: #a99a80; font-size: 13px; line-height: 1.45; margin: 6px 0; }
+    a { color: #f0d59a; }
+    code { color: #e6cf9f; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 10px; }
+    .card { background: #221d16; border: 1px solid #3a3126; border-radius: 12px; padding: 10px; }
+    .card.ok { border-color: #5d8a4a; }
+    .card h3 { margin: 0 0 4px; font-size: 14px; }
+    .card .meta { color: #a99a80; font-size: 11px; margin-bottom: 8px; }
+    canvas, .still { width: 100%; aspect-ratio: 1; border-radius: 8px; display: block; background: #0d0b08; border: 1px solid #2c251c; object-fit: contain; }
+    .checker { background:
+      linear-gradient(45deg, #1c1812 25%, transparent 25%, transparent 75%, #1c1812 75%),
+      linear-gradient(45deg, #1c1812 25%, #14110c 25%, #14110c 75%, #1c1812 75%);
+      background-size: 18px 18px; background-position: 0 0, 9px 9px; }
+    .grass { background: radial-gradient(circle at 50% 45%, #58743f, #3c552e 70%, #2c4024); }
+    .ctrl { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: #a99a80; flex-wrap: wrap; }
+    button { border: 1px solid #3a3126; background: #2a241b; color: #ece3d2; border-radius: 6px; padding: 4px 9px; cursor: pointer; font-size: 12px; }
+    button:hover { background: #352d22; }
+    .note { background: #221d16; border: 1px solid #3a3126; border-radius: 10px; padding: 10px 12px; margin-top: 14px; }
+    .two { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 10px; }
+    .dirs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+    .dir { background: #14110c; border: 1px solid #2c251c; border-radius: 8px; padding: 4px; text-align: center; cursor: pointer; }
+    .dir.active { border-color: #d6b77a; }
+    .dir img { width: 100%; display: block; aspect-ratio: 1; object-fit: contain; }
+    .dir span { display: block; font-size: 10px; color: #a99a80; margin-top: 2px; }
+    .scales { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; padding: 14px; border-radius: 10px; border: 1px solid #3a3126; margin-top: 8px; }
+    .scale-item { text-align: center; color: #cfc3ab; font-size: 11px; }
+    .scale-item img { display: block; margin: 0 auto 4px; image-rendering: auto; }
+    .stages { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 10px; }
+    .stages figure { margin: 0; background: #221d16; border: 1px solid #3a3126; border-radius: 10px; padding: 8px; }
+    .stages img { width: 100%; display: block; border-radius: 6px; background: #0d0b08; }
+    .stages figcaption { font-size: 11px; color: #a99a80; margin-top: 6px; line-height: 1.4; }
+    .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid #5d8a4a; color: #b9dc9c; margin-left: 6px; }
+    ul { margin: 6px 0; padding-left: 18px; color: #a99a80; font-size: 13px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h1>Pixal3D → LATO.2: готовые низкополигональные ассеты</h1>
+  <p>Сквозной локальный пайплайн: 2D-концепт → <b>Pixal3D</b> (меш + текстура) → <b>LATO.2</b> (low-poly ретопология) → UV-развёртка и запекание текстуры → спрайты 8 направлений.
+     <a href="/anim2d/">Сравнение 2D-анимаций</a> · <a href="/anim3d/">3D-тесты</a></p>
+
+  <h2>Итоговые параметры</h2>
+  <div class="grid">
+    <div class="card ok">
+      <h3>Милиционер <span class="badge">low-poly</span></h3>
+      <div class="meta">Pixal3D 145 с → LATO.2 63 с (2000 вершин) → запекание 6 с</div>
+      <p style="margin:0">2045 вершин / 4150 граней · GLB 1,23 МБ · текстура 1024² · 8 направлений</p>
+    </div>
+    <div class="card ok">
+      <h3>Ратуша <span class="badge">low-poly</span></h3>
+      <div class="meta">Pixal3D 201 с → LATO.2 109 с (3000 вершин) → запекание 13 с</div>
+      <p style="margin:0">3134 вершины / 6491 грань · GLB 4,65 МБ · текстура 2048² · 4 ракурса</p>
+    </div>
+    <div class="card">
+      <h3>Что проверено</h3>
+      <div class="meta">RTX 3070 8 ГБ, 32 ГБ ОЗУ, всё локально</div>
+      <p style="margin:0">Pixal3D int8 влезает в 8 ГБ (target 1024, remesh 512, 300k граней); LATO.2 и запекание работают на CPU/GPU без облака.</p>
+    </div>
+  </div>
+
+  <h2>Юнит: 8 направлений (финальные спрайты из low-poly)</h2>
+  <div class="two">
+    <div class="card ok">
+      <h3>Вращение по направлениям</h3>
+      <div class="meta">8 кадров, шаг 45°, текстура запечена на LATO.2-меш</div>
+      <canvas id="turntable" class="grass" width="512" height="512"></canvas>
+      <div class="ctrl">
+        <button id="btnPlay">⏸ Пауза</button>
+        <button id="btnPrev">◀</button>
+        <button id="btnNext">▶</button>
+        <span id="frameInfo">кадр 1 / 8</span>
+      </div>
+      <div class="dirs" id="dirs"></div>
+    </div>
+    <div class="card">
+      <h3>Масштаб в игре</h3>
+      <div class="meta">тот же спрайт, уменьшенный до игровых размеров (AoE 1 — десятки пикселей)</div>
+      <div class="scales grass" id="scales"></div>
+      <p>На 128 px ещё видны грани LATO.2, на 64–96 px читаются шлем, туника, щит и меч; тёмные складки на спине — следы переноса текстуры с высокополигональной модели.</p>
+    </div>
+  </div>
+
+  <h2>Этапы пайплайна</h2>
+  <div class="stages">
+    <figure>
+      <img src="../assets/pixal3d-test/stages/militia-highpoly.jpg" alt="Pixal3D high-poly textured">
+      <figcaption><b>Pixal3D:</b> 300 000 граней, текстура 2048² (рендер без освещения). Исходник для запекания.</figcaption>
+    </figure>
+    <figure>
+      <img src="../assets/pixal3d-test/stages/militia-clay.png" alt="LATO.2 clay">
+      <figcaption><b>LATO.2:</b> геометрия 2045 вершин / 4150 граней, чистая топология, без текстуры.</figcaption>
+    </figure>
+    <figure>
+      <img src="../assets/pixal3d-test/stages/militia-lowpoly.jpg" alt="LATO.2 baked textured">
+      <figcaption><b>LATO.2 + запекание:</b> текстура перенесена с Pixal3D на UV-развёртку low-poly (xatlas + проекция по нормалям). Это и есть финальный ассет.</figcaption>
+    </figure>
+  </div>
+
+  <h2>Ратуша: 4 ракурса</h2>
+  <div class="two">
+    <div class="card ok">
+      <h3>Финальные спрайты (low-poly + запечённая текстура)</h3>
+      <div class="meta">3134 вершины / 6491 грань · текстура 2048² · 4 поворота по 90°</div>
+      <div class="grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+        <img class="still grass" src="../assets/pixal3d-test/town/1.png" alt="town view 1">
+        <img class="still grass" src="../assets/pixal3d-test/town/2.png" alt="town view 2">
+        <img class="still grass" src="../assets/pixal3d-test/town/3.png" alt="town view 3">
+        <img class="still grass" src="../assets/pixal3d-test/town/4.png" alt="town view 4">
+      </div>
+    </div>
+    <div class="card">
+      <h3>Сравнение с исходным Pixal3D</h3>
+      <img class="still" src="../assets/pixal3d-test/stages/town-highpoly.jpg" alt="Pixal3D town">
+      <div class="meta" style="margin-top:6px">Сверху — текстурированный Pixal3D (300k граней), снизу — low-poly после LATO.2 и запекания (6,5k граней). Черепица и фахверк сохранились, часть мелкой фактуры потерялась.</div>
+    </div>
+  </div>
+
+  <div class="note">
+    <p><b>Что дальше:</b> модель готова к риггингу (UniRig/OctoRig) и анимациям ходьбы/атаки; для юнита также можно поднять плотность LATO.2 до 3000 вершин или запечь текстуру в 2048², если понадобится больше деталей. Для построек анимация не нужна — можно рендерить спрайты сразу из финального GLB.</p>
+    <p><b>Скачать GLB:</b>
+      <a href="../assets/pixal3d-test/models/militia-lato2000-baked.glb" download>милиционер (1,23 МБ)</a> ·
+      <a href="../assets/pixal3d-test/models/town-lato3000-baked.glb" download>ратуша (4,65 МБ)</a>
+      · <a href="../assets/pixal3d-test/stages/militia-atlas.png" target="_blank">атлас милиционера</a>
+      · <a href="../assets/pixal3d-test/stages/town-atlas.png" target="_blank">атлас ратуши</a>
+    </p>
+  </div>
+
+  <script>
+    const BASE = '../assets/pixal3d-test';
+    const N = 8;
+    const frames = [];
+    for (let i = 1; i <= N; i++) {
+      const im = new Image();
+      im.src = `${BASE}/militia/${i}.png`;
+      frames.push(im);
+    }
+    const canvas = document.getElementById('turntable');
+    const ctx = canvas.getContext('2d');
+    const info = document.getElementById('frameInfo');
+    const dirs = document.getElementById('dirs');
+    let cur = 0;
+    let playing = true;
+    let last = 0;
+    const FPS = 5;
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (frames[cur].complete) ctx.drawImage(frames[cur], 0, 0, canvas.width, canvas.height);
+      info.textContent = `кадр ${cur + 1} / ${N}`;
+      [...dirs.children].forEach((el, i) => el.classList.toggle('active', i === cur));
+    }
+    function tick(t) {
+      if (playing && t - last > 1000 / FPS) {
+        last = t;
+        cur = (cur + 1) % N;
+        draw();
+      }
+      requestAnimationFrame(tick);
+    }
+    for (let i = 0; i < N; i++) {
+      const d = document.createElement('div');
+      d.className = 'dir';
+      d.innerHTML = `<img src="${BASE}/militia/${i + 1}.png" alt="dir ${i + 1}"><span>${i * 45}°</span>`;
+      d.onclick = () => { cur = i; playing = false; updatePlay(); draw(); };
+      dirs.appendChild(d);
+    }
+    const btnPlay = document.getElementById('btnPlay');
+    function updatePlay() { btnPlay.textContent = playing ? '⏸ Пауза' : '▶ Играть'; }
+    btnPlay.onclick = () => { playing = !playing; updatePlay(); };
+    document.getElementById('btnPrev').onclick = () => { cur = (cur + N - 1) % N; playing = false; updatePlay(); draw(); };
+    document.getElementById('btnNext').onclick = () => { cur = (cur + 1) % N; playing = false; updatePlay(); draw(); };
+    frames.forEach((im) => { im.onload = draw; });
+    const scales = document.getElementById('scales');
+    for (const s of [160, 128, 96, 64, 48]) {
+      const d = document.createElement('div');
+      d.className = 'scale-item';
+      d.innerHTML = `<img src="${BASE}/militia/1.png" width="${s}" height="${s}" alt="${s}px"><div>${s} px</div>`;
+      scales.appendChild(d);
+    }
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
