@@ -641,7 +641,7 @@ function buildingSprite(building) {
   if (!img || !box) return null;
   const footprint = (building.w + building.h) * TILE_W / 2;
   // Спрайт чуть уже диагонали пятна, чтобы не накрывать соседние клетки.
-  const width = footprint * 0.96;
+  const width = footprint * 0.96 * (building.kind === "town" ? 0.78 : 1);
   return { key, img, box, w: width, h: width * (box.ch / box.cw) };
 }
 
@@ -655,10 +655,15 @@ function drawBuilding(ctx, object, offsetX, color) {
   const { tx, ty, w, h, kind } = object;
   const art = buildingSprite(object);
   if (art) {
-    const front = pointAt(tx + w, ty + h, offsetX);
     const center = pointAt(tx + w / 2, ty + h / 2, offsetX);
     const rx = (w + h) * TILE_W / 4;
-    drawGroundShadow(ctx, center.x, center.y + 4, rx * 0.8, rx * 0.4, 0.2);
+    // Ратуша меньше своего пятна 3×3 — центрируем её основание внутри клеток.
+    const townScale = kind === "town" ? 0.78 : 1;
+    const front =
+      kind === "town"
+        ? { x: center.x, y: center.y + ((w + h) * TILE_H / 4) * townScale }
+        : pointAt(tx + w, ty + h, offsetX);
+    drawGroundShadow(ctx, center.x, center.y + 4, rx * 0.8 * townScale, rx * 0.4 * townScale, 0.2);
     // Цвет владельца встроен в акцентные элементы здания (флаги, щиты, ткани).
     drawTintedSprite(ctx, art, front.x, front.y + 6, color, 1, true);
     return;
@@ -857,7 +862,7 @@ function drawFish(ctx, object, offsetX, now = 0) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/fish", 12 * scale);
+  const art = spriteLayoutByHeight("resource/fish", 8 * scale);
   if (art) {
     const nodeId = object.node?.id || 0;
     const flip = nodeId % 2 === 1 ? -1 : 1;
@@ -881,8 +886,8 @@ function drawFish(ctx, object, offsetX, now = 0) {
       ctx.ellipse(
         point.x,
         waterline + 1,
-        (6 + progress * 9) * scale,
-        (2.4 + progress * 3.6) * scale,
+        (4 + progress * 6) * scale,
+        (1.6 + progress * 2.4) * scale,
         0,
         0,
         Math.PI * 2
@@ -901,8 +906,8 @@ function drawFish(ctx, object, offsetX, now = 0) {
       ctx.ellipse(
         point.x,
         waterline + 1,
-        7 * scale + (1 - jump) * 3 * scale,
-        2.8 * scale + (1 - jump) * 1.4 * scale,
+        4.5 * scale + (1 - jump) * 2 * scale,
+        1.8 * scale + (1 - jump) * 0.9 * scale,
         0,
         Math.PI * 1.08,
         Math.PI * 1.92
@@ -911,14 +916,14 @@ function drawFish(ctx, object, offsetX, now = 0) {
       ctx.restore();
 
       // Рыба показывается только над линией воды — эффект выныривания.
-      const centerY = waterline + 2 * scale - jump * 10 * scale;
+      const centerY = waterline + 1.5 * scale - jump * 7 * scale;
       ctx.save();
       ctx.beginPath();
       ctx.rect(
         point.x - art.w,
-        waterline - 30 * scale,
+        waterline - 20 * scale,
         art.w * 2,
-        30 * scale
+        20 * scale
       );
       ctx.clip();
       ctx.translate(point.x, centerY);
@@ -1153,11 +1158,11 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
     ctx.strokeStyle = "rgba(255, 224, 138, 0.95)";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.ellipse(point.x, point.y, 7 * scale, 3.5 * scale, 0, 0, Math.PI * 2);
+    ctx.ellipse(point.x, point.y, 9 * scale, 4.5 * scale, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  const art = spriteLayoutByHeight(`unit/${unit.type}`, mounted ? 32 : 22);
+  const art = spriteLayoutByHeight(`unit/${unit.type}`, mounted ? 46 : 32);
   const moving =
     Boolean(unit.moving) ||
     (Array.isArray(unit.path) && unit.pathIndex < unit.path.length);
@@ -1211,7 +1216,7 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
       : 0;
     const fw = box.frameW;
     const fh = box.frameH;
-    const targetH = mounted ? 32 : 22;
+    const targetH = mounted ? 46 : 32;
     const targetW = targetH * (fw / fh);
     // Пока юниты старого этапа: рисуем без сплошной перекраски и кружка,
     // цвет игрока в одежду будет встроен на этапе 3.
@@ -1373,7 +1378,7 @@ function drawHealthBars(ctx, world, state, offsetX) {
     if (unit.hp >= unit.maxHp && !state.selected.has(unit.id)) continue;
     const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
     const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
-    drawHealthBar(ctx, point.x, point.y - (mounted ? 38 : 26), 20, unit.hp / unit.maxHp);
+    drawHealthBar(ctx, point.x, point.y - (mounted ? 50 : 36), 22, unit.hp / unit.maxHp);
   }
 
   for (const building of world.buildings) {
@@ -1498,7 +1503,7 @@ function findOccludingBuildings(world, offsetX) {
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);
       const screenX = point.x + offsetX;
       const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
-      const bodyTop = point.y - (mounted ? 36 : 24);
+      const bodyTop = point.y - (mounted ? 50 : 34);
       const bodyBottom = point.y + 4;
 
       if (
