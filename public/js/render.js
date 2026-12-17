@@ -325,28 +325,13 @@ function mapOutlinePath(ctx, map, offsetX) {
   ctx.closePath();
 }
 
-// Бесшовная основа из тайла 2x2 с зеркалированием: стыков текстуры не видно.
+// Текстуры уже бесшовные и периодичные: повторяем напрямую, без зеркал,
+// чтобы направленные кустики тёмной травы не переворачивались вверх ногами.
 function seamlessSource(img) {
   const canvas = document.createElement("canvas");
-  canvas.width = img.width * 2;
-  canvas.height = img.height * 2;
-  const ctx = canvas.getContext("2d");
-  ctx.drawImage(img, 0, 0);
-  ctx.save();
-  ctx.translate(canvas.width, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(img, 0, 0);
-  ctx.restore();
-  ctx.save();
-  ctx.translate(0, canvas.height);
-  ctx.scale(1, -1);
-  ctx.drawImage(img, 0, 0);
-  ctx.restore();
-  ctx.save();
-  ctx.translate(canvas.width, canvas.height);
-  ctx.scale(-1, -1);
-  ctx.drawImage(img, 0, 0);
-  ctx.restore();
+  canvas.width = img.width;
+  canvas.height = img.height;
+  canvas.getContext("2d").drawImage(img, 0, 0);
   return canvas;
 }
 
@@ -1123,6 +1108,12 @@ function drawBerry(ctx, object, offsetX) {
 
   const art = spriteLayoutByHeight("resource/berry", 26 * scale);
   if (art) {
+    ctx.save();
+    ctx.fillStyle = "rgba(38, 58, 26, 0.16)";
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y + TILE_H / 2 + 2, 11 * scale, 4.2 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
     drawSprite(ctx, art, point.x, point.y + TILE_H / 2 + 1);
     return;
   }
