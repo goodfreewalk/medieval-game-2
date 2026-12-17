@@ -742,7 +742,7 @@ function drawTree(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
   const node = object.node;
-  const baseY = point.y + TILE_H / 2 + 1;
+  const baseY = point.y + 3;
   const base = spriteLayoutByHeight("resource/tree", 46 * scale);
 
   if (base) {
@@ -818,7 +818,7 @@ function drawRock(ctx, object, offsetX) {
 
   const art = spriteLayoutByHeight("resource/rock", 28 * scale);
   if (art) {
-    drawSprite(ctx, art, point.x, point.y + TILE_H / 2 + 1);
+    drawSprite(ctx, art, point.x, point.y + 3);
     return;
   }
 
@@ -845,7 +845,7 @@ function drawRock(ctx, object, offsetX) {
 
 function drawResource(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
-  const baseY = point.y + TILE_H / 2 + 1;
+  const baseY = point.y + 3;
 
   if (object.node?.depleted) {
     ctx.fillStyle = "#666a64";
@@ -1111,10 +1111,10 @@ function drawBerry(ctx, object, offsetX) {
     ctx.save();
     ctx.fillStyle = "rgba(38, 58, 26, 0.16)";
     ctx.beginPath();
-    ctx.ellipse(point.x, point.y + TILE_H / 2 + 2, 11 * scale, 4.2 * scale, 0, 0, Math.PI * 2);
+    ctx.ellipse(point.x, point.y + 4, 11 * scale, 4.2 * scale, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-    drawSprite(ctx, art, point.x, point.y + TILE_H / 2 + 1);
+    drawSprite(ctx, art, point.x, point.y + 3);
     return;
   }
 
