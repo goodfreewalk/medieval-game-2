@@ -159,8 +159,8 @@ export const UNIT_DEFS = Object.freeze({
 export const BUILDING_DEFS = Object.freeze({
   town: {
     name: "Ратуша",
-    w: 3,
-    h: 3,
+    w: 4,
+    h: 4,
     cost: {},
     hp: 2000,
     armor: 0,
@@ -188,8 +188,8 @@ export const BUILDING_DEFS = Object.freeze({
   },
   market: {
     name: "Рынок",
-    w: 3,
-    h: 3,
+    w: 2,
+    h: 2,
     cost: { wood: 100, gold: 50 },
     hp: 600,
     armor: 0,
@@ -197,8 +197,8 @@ export const BUILDING_DEFS = Object.freeze({
   },
   barracks: {
     name: "Казарма",
-    w: 2,
-    h: 2,
+    w: 3,
+    h: 3,
     cost: { wood: 100 },
     hp: 1000,
     armor: 0,
@@ -206,8 +206,8 @@ export const BUILDING_DEFS = Object.freeze({
   },
   stable: {
     name: "Конюшня",
-    w: 2,
-    h: 2,
+    w: 3,
+    h: 3,
     cost: { wood: 100, stone: 50 },
     hp: 900,
     armor: 0,
@@ -257,8 +257,8 @@ export const BUILDING_DEFS = Object.freeze({
   },
   farm: {
     name: "Ферма",
-    w: 2,
-    h: 2,
+    w: 3,
+    h: 3,
     cost: { wood: 60 },
     hp: 400,
     armor: 0,

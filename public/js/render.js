@@ -101,43 +101,58 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
   cx.imageSmoothingEnabled = true;
   cx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
 
-  // Красим силуэт в командный цвет через blend "color": сохраняются
-  // свет и объём рисунка, но крыши/одежда получают цвет владельца.
+  if (selective) {
+    // У зданий перекрашиваем только синие акцентные элементы (флаги,
+    // полотнища, щиты, ставни, полосы навесов), сохраняя их светотень.
+    try {
+      const target = /^#[0-9a-fA-F]{6}$/.test(color)
+        ? [
+            parseInt(color.slice(1, 3), 16) / 255,
+            parseInt(color.slice(3, 5), 16) / 255,
+            parseInt(color.slice(5, 7), 16) / 255
+          ]
+        : [0.31, 0.5, 0.79];
+      const pixels = cx.getImageData(0, 0, cw, ch);
+      const d = pixels.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 10) continue;
+        const r = d[i] / 255;
+        const g = d[i + 1] / 255;
+        const b = d[i + 2] / 255;
+        const mx = Math.max(r, g, b);
+        const mn = Math.min(r, g, b);
+        const diff = mx - mn;
+        if (diff < 1e-5 || mx < 0.12) continue;
+        const sat = diff / mx;
+        if (sat < 0.35) continue;
+        let hue;
+        if (mx === r) hue = ((g - b) / diff) % 6;
+        else if (mx === g) hue = (b - r) / diff + 2;
+        else hue = (r - g) / diff + 4;
+        hue *= 60;
+        if (hue < 0) hue += 360;
+        if (hue > 185 && hue < 265) {
+          const k = mx / 0.62;
+          d[i] = Math.max(0, Math.min(255, target[0] * k * 255));
+          d[i + 1] = Math.max(0, Math.min(255, target[1] * k * 255));
+          d[i + 2] = Math.max(0, Math.min(255, target[2] * k * 255));
+        }
+      }
+      cx.putImageData(pixels, 0, 0);
+      tintedCache.set(cacheKey, canvas);
+      return canvas;
+    } catch {
+      // Если canvas недоступен для чтения — ниже сработает обычная перекраска.
+    }
+  }
+
+  // Запасной вариант: перекраска силуэта через blend "color".
   const layer = document.createElement("canvas");
   layer.width = cw;
   layer.height = ch;
   const lx = layer.getContext("2d");
   lx.imageSmoothingEnabled = true;
   lx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
-
-  if (selective) {
-    // У зданий перекрашиваем только насыщенные участки (крыши, дерево, флаги),
-    // а серый камень и светлые стены оставляем естественными.
-    try {
-      const pixels = lx.getImageData(0, 0, cw, ch);
-      const satMask = new ImageData(cw, ch);
-      for (let i = 0; i < pixels.data.length; i += 4) {
-        const r = pixels.data[i];
-        const g = pixels.data[i + 1];
-        const b = pixels.data[i + 2];
-        const max = Math.max(r, g, b);
-        const min = Math.min(r, g, b);
-        const sat = max > 0 ? (max - min) / max : 0;
-        const k = Math.max(0, Math.min(1, (sat - 0.22) * 4.5));
-        satMask.data[i + 3] = Math.round(k * 255);
-      }
-      const maskCanvas = document.createElement("canvas");
-      maskCanvas.width = cw;
-      maskCanvas.height = ch;
-      maskCanvas.getContext("2d").putImageData(satMask, 0, 0);
-      lx.putImageData(pixels, 0, 0);
-      lx.globalCompositeOperation = "destination-in";
-      lx.drawImage(maskCanvas, 0, 0);
-    } catch {
-      // Если canvas недоступен для чтения — просто красим весь силуэт.
-    }
-  }
-
   lx.globalCompositeOperation = "source-in";
   lx.fillStyle = color;
   lx.fillRect(0, 0, cw, ch);
@@ -643,25 +658,9 @@ function drawBuilding(ctx, object, offsetX, color) {
     const front = pointAt(tx + w, ty + h, offsetX);
     const center = pointAt(tx + w / 2, ty + h / 2, offsetX);
     const rx = (w + h) * TILE_W / 4;
-    drawGroundShadow(ctx, center.x, center.y + 4, rx * 0.8, rx * 0.4, 0.25);
-
-    // Цвет владельца: перекрашиваем здание (как командный цвет в AoE)
-    // и добавляем цветное кольцо у основания.
-    ctx.save();
-    ctx.globalAlpha *= 0.32;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.ellipse(center.x, center.y + 5, rx * 0.66, rx * 0.33, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = 0.9;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.ellipse(center.x, center.y + 5, rx * 0.66, rx * 0.33, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    drawTintedSprite(ctx, art, front.x, front.y + 6, color, 0.85, true);
+    drawGroundShadow(ctx, center.x, center.y + 4, rx * 0.8, rx * 0.4, 0.2);
+    // Цвет владельца встроен в акцентные элементы здания (флаги, щиты, ткани).
+    drawTintedSprite(ctx, art, front.x, front.y + 6, color, 1, true);
     return;
   }
 
@@ -722,40 +721,61 @@ function drawBuilding(ctx, object, offsetX, color) {
 function drawTree(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
+  const node = object.node;
+  const base = spriteLayoutByHeight("resource/tree", 48 * scale);
 
-  const art = spriteLayoutByHeight("resource/tree", 48 * scale);
-  if (art) {
-    drawGroundShadow(ctx, point.x, point.y + 3, 12 * scale, 5 * scale, 0.2);
-    drawSprite(ctx, art, point.x, point.y + 4);
+  if (base) {
+    const ratio =
+      node && node.maxAmount > 0
+        ? Math.max(0, Math.min(1, node.amount / node.maxAmount))
+        : 1;
+    // По мере вырубки на клетке остаётся 3 → 2 → 1 сосна.
+    const count = node?.depleted || ratio <= 0 ? 0 : ratio > 0.66 ? 3 : ratio > 0.33 ? 2 : 1;
+    if (count <= 0) return;
+    const tx = node?.tx ?? 0;
+    const ty = node?.ty ?? 0;
+    const slots = [
+      { dx: 0, dy: -1, k: 1.0, flip: false },
+      { dx: -13, dy: 3, k: 0.84, flip: true },
+      { dx: 13, dy: 2, k: 0.88, flip: false }
+    ];
+    const chosen = slots
+      .slice(0, count)
+      .map((slot, index) => {
+        const jitter = 0.93 + hash2(tx * 13 + index * 7, ty * 17 + index * 3 + 1) * 0.14;
+        return { ...slot, height: 48 * scale * slot.k * jitter };
+      })
+      .sort((first, second) => first.dy - second.dy);
+
+    for (const slot of chosen) {
+      const art = spriteLayoutByHeight("resource/tree", slot.height);
+      if (!art) continue;
+      const x = point.x + slot.dx * scale;
+      const y = point.y + slot.dy * scale + 3;
+      if (slot.flip) {
+        ctx.save();
+        ctx.translate(x * 2, 0);
+        ctx.scale(-1, 1);
+        drawSprite(ctx, art, x, y);
+        ctx.restore();
+      } else {
+        drawSprite(ctx, art, x, y);
+      }
+    }
     return;
   }
 
-  ctx.fillStyle = "rgba(0, 0, 0, 0.2)";
-  ctx.beginPath();
-  ctx.ellipse(point.x, point.y + 3, 11 * scale, 5 * scale, 0, 0, Math.PI * 2);
-  ctx.fill();
-
+  // Процедурный запасной вариант, если спрайт ещё не загрузился.
   ctx.strokeStyle = "#5a4028";
   ctx.lineWidth = 3 * scale;
   ctx.beginPath();
   ctx.moveTo(point.x, point.y);
   ctx.lineTo(point.x, point.y - 16 * scale);
   ctx.stroke();
-
   ctx.fillStyle = "#3f6b36";
   ctx.beginPath();
   ctx.arc(point.x, point.y - 20 * scale, 10 * scale, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = "#4d7c40";
-  ctx.beginPath();
-  ctx.arc(point.x - 5 * scale, point.y - 26 * scale, 7 * scale, 0, Math.PI * 2);
-  ctx.arc(point.x + 5 * scale, point.y - 25 * scale, 8 * scale, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = "#5b8d4b";
-  ctx.beginPath();
-  ctx.arc(point.x, point.y - 31 * scale, 6 * scale, 0, Math.PI * 2);
+  ctx.arc(point.x, point.y - 28 * scale, 8 * scale, 0, Math.PI * 2);
   ctx.fill();
 }
 
@@ -763,17 +783,11 @@ function drawRock(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/rock", 24 * scale);
+  const art = spriteLayoutByHeight("resource/rock", 44 * scale);
   if (art) {
-    drawGroundShadow(ctx, point.x, point.y + 3, 10 * scale, 4 * scale, 0.18);
     drawSprite(ctx, art, point.x, point.y + 3);
     return;
   }
-
-  ctx.fillStyle = "rgba(0, 0, 0, 0.18)";
-  ctx.beginPath();
-  ctx.ellipse(point.x, point.y + 3, 10 * scale, 4 * scale, 0, 0, Math.PI * 2);
-  ctx.fill();
 
   polygon(
     ctx,
@@ -800,11 +814,6 @@ function drawResource(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
 
   if (object.node?.depleted) {
-    ctx.fillStyle = "rgba(0, 0, 0, 0.2)";
-    ctx.beginPath();
-    ctx.ellipse(point.x, point.y + 3, 10, 4, 0, 0, Math.PI * 2);
-    ctx.fill();
-
     ctx.fillStyle = "#666a64";
     for (let index = 0; index < 3; index++) {
       ctx.beginPath();
@@ -816,18 +825,12 @@ function drawResource(ctx, object, offsetX) {
 
   const art = spriteLayoutByHeight(
     object.kind === "gold" ? "resource/gold" : "resource/iron",
-    26
+    42
   );
   if (art) {
-    drawGroundShadow(ctx, point.x, point.y + 3, 10, 4, 0.18);
     drawSprite(ctx, art, point.x, point.y + 3);
     return;
   }
-
-  ctx.fillStyle = "rgba(0, 0, 0, 0.2)";
-  ctx.beginPath();
-  ctx.ellipse(point.x, point.y + 3, 10, 4, 0, 0, Math.PI * 2);
-  ctx.fill();
 
   if (object.kind === "gold") {
     ctx.fillStyle = "#e2bd49";
@@ -852,24 +855,30 @@ function drawFish(ctx, object, offsetX, now = 0) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/fish", 16 * scale);
+  const art = spriteLayoutByHeight("resource/fish", 28 * scale);
   if (art) {
     const nodeId = object.node?.id || 0;
-    const phase = now * 0.0022 + nodeId * 1.7;
-    const bob = Math.sin(phase) * 1.3;
     const flip = nodeId % 2 === 1 ? -1 : 1;
+    const waterline = point.y + 3;
+    const period = 3800;
+    const phase = ((now + nodeId * 1370) % period) / period;
+    let jump = 0;
+    if (phase >= 0.18 && phase <= 0.9) {
+      const u = (phase - 0.18) / 0.72;
+      jump = Math.sin(Math.PI * u);
+    }
 
-    // Кружки на воде и лёгкое покачивание рыбы — маленькая анимация как в AoE.
+    // Круги на воде.
     ctx.save();
     for (let ring = 0; ring < 2; ring++) {
       const progress = (now * 0.00055 + ring * 0.5 + nodeId * 0.13) % 1;
-      ctx.globalAlpha = (1 - progress) * 0.32;
+      ctx.globalAlpha = (1 - progress) * 0.34;
       ctx.strokeStyle = "rgba(220, 245, 255, 1)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.ellipse(
         point.x,
-        point.y + 3,
+        waterline + 1,
         (9 + progress * 11) * scale,
         (3.6 + progress * 4.4) * scale,
         0,
@@ -880,22 +889,52 @@ function drawFish(ctx, object, offsetX, now = 0) {
     }
     ctx.restore();
 
-    ctx.save();
-    ctx.translate(point.x, point.y - 2 + bob);
-    ctx.rotate(Math.sin(phase * 0.85) * 0.1 * flip);
-    ctx.scale(flip, 1);
-    ctx.drawImage(
-      art.img,
-      art.box.x,
-      art.box.y,
-      art.box.cw,
-      art.box.ch,
-      -art.w / 2,
-      -art.h / 2,
-      art.w,
-      art.h
-    );
-    ctx.restore();
+    if (jump > 0.02) {
+      // Всплеск у поверхности.
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.85, jump * 0.8);
+      ctx.strokeStyle = "rgba(235, 250, 255, 0.9)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(
+        point.x,
+        waterline + 1,
+        10 * scale + (1 - jump) * 5 * scale,
+        4 * scale + (1 - jump) * 2 * scale,
+        0,
+        Math.PI * 1.08,
+        Math.PI * 1.92
+      );
+      ctx.stroke();
+      ctx.restore();
+
+      // Рыба показывается только над линией воды — эффект выныривания.
+      const centerY = waterline + 4 * scale - jump * 16 * scale;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(
+        point.x - art.w,
+        waterline - 60 * scale,
+        art.w * 2,
+        waterline - (waterline - 60 * scale)
+      );
+      ctx.clip();
+      ctx.translate(point.x, centerY);
+      ctx.rotate((-0.22 + jump * 0.36) * flip);
+      ctx.scale(flip, 1);
+      ctx.drawImage(
+        art.img,
+        art.box.x,
+        art.box.y,
+        art.box.cw,
+        art.box.ch,
+        -art.w / 2,
+        -art.h / 2,
+        art.w,
+        art.h
+      );
+      ctx.restore();
+    }
     return;
   }
 
@@ -1016,17 +1055,11 @@ function drawBerry(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/berry", 28 * scale);
+  const art = spriteLayoutByHeight("resource/berry", 42 * scale);
   if (art) {
-    drawGroundShadow(ctx, point.x, point.y + 2, 10 * scale, 4 * scale, 0.18);
     drawSprite(ctx, art, point.x, point.y + 3);
     return;
   }
-
-  ctx.fillStyle = "rgba(0, 0, 0, 0.18)";
-  ctx.beginPath();
-  ctx.ellipse(point.x, point.y + 2, 10 * scale, 4 * scale, 0, 0, Math.PI * 2);
-  ctx.fill();
 
   ctx.fillStyle = "#4f7d3f";
   ctx.beginPath();
@@ -1164,24 +1197,11 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
     }
   }
 
-  // Цветные юниты не различаются по оттенку спрайта — рисуем цветной эллипс
-  // владельца под ногами, а сам спрайт подкрашиваем командным цветом.
-  ctx.save();
-  ctx.globalAlpha = 0.82;
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.ellipse(point.x, point.y, mounted ? 9 : 6, mounted ? 4 : 2.8, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.restore();
-
   const animKind = moving ? "walk" : attacking ? "attack" : "walk";
   const key = `anim/${unit.type}/${animKind}`;
+  const sheet = getArt(key);
   const box = getArtBox(key);
-  if (getArt(key) && box?.frameW > 0) {
+  if (sheet && box?.frameW > 0) {
     const frames = box.frames || 1;
     const fps = box.fps || 8;
     const frame = moving || attacking
@@ -1191,10 +1211,10 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
     const fh = box.frameH;
     const targetH = mounted ? 46 : 32;
     const targetW = targetH * (fw / fh);
-    drawTintedFrame(
-      ctx,
-      key,
-      color,
+    // Пока юниты старого этапа: рисуем без сплошной перекраски и кружка,
+    // цвет игрока в одежду будет встроен на этапе 3.
+    ctx.drawImage(
+      sheet,
       frame * fw,
       dir * fh,
       fw,
@@ -1202,15 +1222,14 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
       point.x - targetW / 2,
       point.y + 3 - targetH,
       targetW,
-      targetH,
-      0.38
+      targetH
     );
     return;
   }
 
   if (art) {
     const bob = moving ? Math.sin(now * 0.02 + unit.id) * 1.2 : 0;
-    drawTintedSprite(ctx, art, point.x, point.y + 3 + bob, color, 0.38);
+    drawSprite(ctx, art, point.x, point.y + 3 + bob);
     return;
   }
 
