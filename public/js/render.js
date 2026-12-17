@@ -634,6 +634,9 @@ function drawMine(ctx, object, offsetX) {
   ctx.strokeRect(center.x - 3, center.y - 12, 6, 5);
 }
 
+// Доля пятна застройки, которую занимает спрайт: у крупных зданий остаётся свободное место внутри клеток.
+const BUILDING_ART_SCALE = { town: 0.78, house: 0.86 };
+
 function buildingSprite(building) {
   const key = `building/${building.kind}`;
   const img = getArt(key);
@@ -641,7 +644,7 @@ function buildingSprite(building) {
   if (!img || !box) return null;
   const footprint = (building.w + building.h) * TILE_W / 2;
   // Спрайт чуть уже диагонали пятна, чтобы не накрывать соседние клетки.
-  const width = footprint * 0.96 * (building.kind === "town" ? 0.78 : 1);
+  const width = footprint * 0.96 * (BUILDING_ART_SCALE[building.kind] ?? 1);
   return { key, img, box, w: width, h: width * (box.ch / box.cw) };
 }
 
@@ -657,13 +660,13 @@ function drawBuilding(ctx, object, offsetX, color) {
   if (art) {
     const center = pointAt(tx + w / 2, ty + h / 2, offsetX);
     const rx = (w + h) * TILE_W / 4;
-    // Ратуша меньше своего пятна 3×3 — центрируем её основание внутри клеток.
-    const townScale = kind === "town" ? 0.78 : 1;
+    // Если спрайт меньше пятна — центрируем его основание внутри клеток.
+    const artScale = BUILDING_ART_SCALE[kind] ?? 1;
     const front =
-      kind === "town"
-        ? { x: center.x, y: center.y + ((w + h) * TILE_H / 4) * townScale }
+      artScale !== 1
+        ? { x: center.x, y: center.y + ((w + h) * TILE_H / 4) * artScale }
         : pointAt(tx + w, ty + h, offsetX);
-    drawGroundShadow(ctx, center.x, center.y + 4, rx * 0.8 * townScale, rx * 0.4 * townScale, 0.2);
+    drawGroundShadow(ctx, center.x, center.y + 4, rx * 0.8 * artScale, rx * 0.4 * artScale, 0.2);
     // Цвет владельца встроен в акцентные элементы здания (флаги, щиты, ткани).
     drawTintedSprite(ctx, art, front.x, front.y + 6, color, 1, true);
     return;
@@ -862,32 +865,64 @@ function drawFish(ctx, object, offsetX, now = 0) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/fish", 8 * scale);
+  const art = spriteLayoutByHeight("resource/fish", 6 * scale);
   if (art) {
     const nodeId = object.node?.id || 0;
-    const flip = nodeId % 2 === 1 ? -1 : 1;
-    const waterline = point.y + 3;
-    const period = 3800;
-    const phase = ((now + nodeId * 1370) % period) / period;
-    let jump = 0;
-    if (phase >= 0.18 && phase <= 0.9) {
-      const u = (phase - 0.18) / 0.72;
-      jump = Math.sin(Math.PI * u);
-    }
+    const dir = nodeId % 2 === 1 ? -1 : 1;
+    const waterline = point.y + 1;
+    const period = 3600;
+    const jumpStart = 1000;
+    const jumpDuration = 1200;
+    const cycle = (now + nodeId * 1370) % period;
+    const jumpProgress = (cycle - jumpStart) / jumpDuration;
+    const u = Math.max(0, Math.min(1, jumpProgress));
+    const jumping = jumpProgress > 0 && jumpProgress < 1;
 
-    // Круги на воде.
+    // Края клетки: рыба выпрыгивает с одного края и ныряет в другой.
+    const edgeX = 24 * scale * dir;
+    const startX = point.x - edgeX;
+    const endX = point.x + edgeX;
+
+    const drawRipples = (x, age, duration) => {
+      if (age < 0 || age > duration) return;
+      const progress = age / duration;
+      ctx.save();
+      for (let ring = 0; ring < 2; ring++) {
+        const p = Math.min(1, progress + ring * 0.18);
+        ctx.globalAlpha = (1 - p) * (1 - progress * 0.4) * 0.55;
+        ctx.strokeStyle = "rgba(225, 246, 255, 1)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(
+          x,
+          waterline + 1,
+          (3 + p * 7) * scale,
+          (1.2 + p * 2.8) * scale,
+          0,
+          0,
+          Math.PI * 2
+        );
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+
+    drawRipples(startX, cycle - jumpStart, 520);
+    drawRipples(endX, cycle - (jumpStart + jumpDuration), 680);
+
+    // Спокойная рябь на краях клетки, пока рыба ждёт под водой.
     ctx.save();
-    for (let ring = 0; ring < 2; ring++) {
-      const progress = (now * 0.00055 + ring * 0.5 + nodeId * 0.13) % 1;
-      ctx.globalAlpha = (1 - progress) * 0.34;
+    for (const x of [startX, endX]) {
+      const idle = (now * 0.00045 + x * 0.01 + nodeId * 0.17) % 1;
+      ctx.globalAlpha = (1 - idle) * 0.16;
       ctx.strokeStyle = "rgba(220, 245, 255, 1)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.ellipse(
-        point.x,
+        x,
         waterline + 1,
-        (4 + progress * 6) * scale,
-        (1.6 + progress * 2.4) * scale,
+        (3 + idle * 6) * scale,
+        (1.1 + idle * 2.2) * scale,
         0,
         0,
         Math.PI * 2
@@ -896,39 +931,23 @@ function drawFish(ctx, object, offsetX, now = 0) {
     }
     ctx.restore();
 
-    if (jump > 0.02) {
-      // Всплеск у поверхности.
-      ctx.save();
-      ctx.globalAlpha = Math.min(0.85, jump * 0.8);
-      ctx.strokeStyle = "rgba(235, 250, 255, 0.9)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.ellipse(
-        point.x,
-        waterline + 1,
-        4.5 * scale + (1 - jump) * 2 * scale,
-        1.8 * scale + (1 - jump) * 0.9 * scale,
-        0,
-        Math.PI * 1.08,
-        Math.PI * 1.92
-      );
-      ctx.stroke();
-      ctx.restore();
+    if (jumping) {
+      const jump = Math.sin(Math.PI * u);
+      const x = startX + (endX - startX) * u;
+      const centerY = waterline + 4 * scale - jump * 13 * scale;
+      // Взлёт — нос вверх, нырок — нос вниз.
+      const angle = -0.75 + u * 1.5;
 
-      // Рыба показывается только над линией воды — эффект выныривания.
-      const centerY = waterline + 1.5 * scale - jump * 7 * scale;
       ctx.save();
+      // Показываем только часть рыбы над водой: у краёв она скрыта за линией воды.
       ctx.beginPath();
-      ctx.rect(
-        point.x - art.w,
-        waterline - 20 * scale,
-        art.w * 2,
-        20 * scale
-      );
+      ctx.rect(point.x - TILE_W / 2 - 8, waterline - 50 * scale, TILE_W + 16, 50 * scale);
       ctx.clip();
-      ctx.translate(point.x, centerY);
-      ctx.rotate((-0.22 + jump * 0.36) * flip);
-      ctx.scale(flip, 1);
+      ctx.translate(x, centerY);
+      ctx.scale(dir, 1);
+      ctx.rotate(angle);
+      // Спрайт рыбы нарисован головой влево — разворачиваем по направлению прыжка.
+      ctx.scale(-1, 1);
       ctx.drawImage(
         art.img,
         art.box.x,
