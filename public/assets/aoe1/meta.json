@@ -6,45 +6,45 @@
       "kind": "tile",
       "style": "aoe1",
       "variant": "v5",
-      "w": 512,
-      "h": 512,
+      "w": 256,
+      "h": 256,
       "x": 0,
       "y": 0,
-      "cw": 512,
-      "ch": 512
+      "cw": 256,
+      "ch": 256
     },
     "terrain/grassDark": {
       "kind": "tile",
       "style": "aoe1",
       "variant": "v2",
-      "w": 512,
-      "h": 512,
+      "w": 256,
+      "h": 256,
       "x": 0,
       "y": 0,
-      "cw": 512,
-      "ch": 512
+      "cw": 256,
+      "ch": 256
     },
     "terrain/dirt": {
       "kind": "tile",
       "style": "aoe1",
       "variant": "v2",
-      "w": 512,
-      "h": 512,
+      "w": 256,
+      "h": 256,
       "x": 0,
       "y": 0,
-      "cw": 512,
-      "ch": 512
+      "cw": 256,
+      "ch": 256
     },
     "terrain/water": {
       "kind": "tile",
       "style": "aoe1",
       "variant": "v3",
-      "w": 512,
-      "h": 512,
+      "w": 256,
+      "h": 256,
       "x": 0,
       "y": 0,
-      "cw": 512,
-      "ch": 512
+      "cw": 256,
+      "ch": 256
     },
     "resource/tree": {
       "kind": "sprite",

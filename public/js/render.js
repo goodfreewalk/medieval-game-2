@@ -722,7 +722,8 @@ function drawTree(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
   const node = object.node;
-  const base = spriteLayoutByHeight("resource/tree", 48 * scale);
+  const baseY = point.y + TILE_H / 2 + 1;
+  const base = spriteLayoutByHeight("resource/tree", 46 * scale);
 
   if (base) {
     const ratio =
@@ -735,15 +736,15 @@ function drawTree(ctx, object, offsetX) {
     const tx = node?.tx ?? 0;
     const ty = node?.ty ?? 0;
     const slots = [
-      { dx: 0, dy: -1, k: 1.0, flip: false },
-      { dx: -13, dy: 3, k: 0.84, flip: true },
-      { dx: 13, dy: 2, k: 0.88, flip: false }
+      { dx: 0, dy: -4, k: 1.0, flip: false },
+      { dx: -12, dy: 3, k: 0.84, flip: true },
+      { dx: 12, dy: 2, k: 0.88, flip: false }
     ];
     const chosen = slots
       .slice(0, count)
       .map((slot, index) => {
         const jitter = 0.93 + hash2(tx * 13 + index * 7, ty * 17 + index * 3 + 1) * 0.14;
-        return { ...slot, height: 48 * scale * slot.k * jitter };
+        return { ...slot, height: 46 * scale * slot.k * jitter };
       })
       .sort((first, second) => first.dy - second.dy);
 
@@ -751,7 +752,7 @@ function drawTree(ctx, object, offsetX) {
       const art = spriteLayoutByHeight("resource/tree", slot.height);
       if (!art) continue;
       const x = point.x + slot.dx * scale;
-      const y = point.y + slot.dy * scale + 3;
+      const y = baseY + slot.dy * scale;
       if (slot.flip) {
         ctx.save();
         ctx.translate(x * 2, 0);
@@ -783,9 +784,9 @@ function drawRock(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/rock", 44 * scale);
+  const art = spriteLayoutByHeight("resource/rock", 28 * scale);
   if (art) {
-    drawSprite(ctx, art, point.x, point.y + 3);
+    drawSprite(ctx, art, point.x, point.y + TILE_H / 2 + 1);
     return;
   }
 
@@ -812,12 +813,13 @@ function drawRock(ctx, object, offsetX) {
 
 function drawResource(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
+  const baseY = point.y + TILE_H / 2 + 1;
 
   if (object.node?.depleted) {
     ctx.fillStyle = "#666a64";
     for (let index = 0; index < 3; index++) {
       ctx.beginPath();
-      ctx.arc(point.x - 6 + index * 6, point.y - 2 - (index % 2) * 2, 3, 0, Math.PI * 2);
+      ctx.arc(point.x - 6 + index * 6, baseY - 4 - (index % 2) * 2, 3, 0, Math.PI * 2);
       ctx.fill();
     }
     return;
@@ -825,10 +827,10 @@ function drawResource(ctx, object, offsetX) {
 
   const art = spriteLayoutByHeight(
     object.kind === "gold" ? "resource/gold" : "resource/iron",
-    42
+    30
   );
   if (art) {
-    drawSprite(ctx, art, point.x, point.y + 3);
+    drawSprite(ctx, art, point.x, baseY);
     return;
   }
 
@@ -855,7 +857,7 @@ function drawFish(ctx, object, offsetX, now = 0) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/fish", 28 * scale);
+  const art = spriteLayoutByHeight("resource/fish", 12 * scale);
   if (art) {
     const nodeId = object.node?.id || 0;
     const flip = nodeId % 2 === 1 ? -1 : 1;
@@ -879,8 +881,8 @@ function drawFish(ctx, object, offsetX, now = 0) {
       ctx.ellipse(
         point.x,
         waterline + 1,
-        (9 + progress * 11) * scale,
-        (3.6 + progress * 4.4) * scale,
+        (6 + progress * 9) * scale,
+        (2.4 + progress * 3.6) * scale,
         0,
         0,
         Math.PI * 2
@@ -894,13 +896,13 @@ function drawFish(ctx, object, offsetX, now = 0) {
       ctx.save();
       ctx.globalAlpha = Math.min(0.85, jump * 0.8);
       ctx.strokeStyle = "rgba(235, 250, 255, 0.9)";
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.ellipse(
         point.x,
         waterline + 1,
-        10 * scale + (1 - jump) * 5 * scale,
-        4 * scale + (1 - jump) * 2 * scale,
+        7 * scale + (1 - jump) * 3 * scale,
+        2.8 * scale + (1 - jump) * 1.4 * scale,
         0,
         Math.PI * 1.08,
         Math.PI * 1.92
@@ -909,14 +911,14 @@ function drawFish(ctx, object, offsetX, now = 0) {
       ctx.restore();
 
       // Рыба показывается только над линией воды — эффект выныривания.
-      const centerY = waterline + 4 * scale - jump * 16 * scale;
+      const centerY = waterline + 2 * scale - jump * 10 * scale;
       ctx.save();
       ctx.beginPath();
       ctx.rect(
         point.x - art.w,
-        waterline - 60 * scale,
+        waterline - 30 * scale,
         art.w * 2,
-        waterline - (waterline - 60 * scale)
+        30 * scale
       );
       ctx.clip();
       ctx.translate(point.x, centerY);
@@ -1055,9 +1057,9 @@ function drawBerry(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/berry", 42 * scale);
+  const art = spriteLayoutByHeight("resource/berry", 26 * scale);
   if (art) {
-    drawSprite(ctx, art, point.x, point.y + 3);
+    drawSprite(ctx, art, point.x, point.y + TILE_H / 2 + 1);
     return;
   }
 
@@ -1151,11 +1153,11 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
     ctx.strokeStyle = "rgba(255, 224, 138, 0.95)";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.ellipse(point.x, point.y, 9 * scale, 4.5 * scale, 0, 0, Math.PI * 2);
+    ctx.ellipse(point.x, point.y, 7 * scale, 3.5 * scale, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  const art = spriteLayoutByHeight(`unit/${unit.type}`, mounted ? 46 : 32);
+  const art = spriteLayoutByHeight(`unit/${unit.type}`, mounted ? 32 : 22);
   const moving =
     Boolean(unit.moving) ||
     (Array.isArray(unit.path) && unit.pathIndex < unit.path.length);
@@ -1209,7 +1211,7 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
       : 0;
     const fw = box.frameW;
     const fh = box.frameH;
-    const targetH = mounted ? 46 : 32;
+    const targetH = mounted ? 32 : 22;
     const targetW = targetH * (fw / fh);
     // Пока юниты старого этапа: рисуем без сплошной перекраски и кружка,
     // цвет игрока в одежду будет встроен на этапе 3.
@@ -1371,7 +1373,7 @@ function drawHealthBars(ctx, world, state, offsetX) {
     if (unit.hp >= unit.maxHp && !state.selected.has(unit.id)) continue;
     const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
     const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
-    drawHealthBar(ctx, point.x, point.y - (mounted ? 50 : 36), 22, unit.hp / unit.maxHp);
+    drawHealthBar(ctx, point.x, point.y - (mounted ? 38 : 26), 20, unit.hp / unit.maxHp);
   }
 
   for (const building of world.buildings) {
@@ -1496,7 +1498,7 @@ function findOccludingBuildings(world, offsetX) {
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);
       const screenX = point.x + offsetX;
       const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
-      const bodyTop = point.y - (mounted ? 50 : 34);
+      const bodyTop = point.y - (mounted ? 36 : 24);
       const bodyBottom = point.y + 4;
 
       if (

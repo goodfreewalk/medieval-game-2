@@ -159,8 +159,8 @@ export const UNIT_DEFS = Object.freeze({
 export const BUILDING_DEFS = Object.freeze({
   town: {
     name: "Ратуша",
-    w: 4,
-    h: 4,
+    w: 3,
+    h: 3,
     cost: {},
     hp: 2000,
     armor: 0,
