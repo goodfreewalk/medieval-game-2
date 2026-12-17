@@ -783,6 +783,18 @@ function drawTree(ctx, object, offsetX) {
       })
       .sort((first, second) => first.dy - second.dy);
 
+    // Мягкие тени под кронами, чтобы деревья не выглядели наклейками на траве.
+    ctx.save();
+    ctx.fillStyle = "rgba(38, 58, 26, 0.17)";
+    for (const slot of chosen) {
+      const x = point.x + slot.dx * scale;
+      const y = baseY + slot.dy * scale + 1;
+      ctx.beginPath();
+      ctx.ellipse(x, y, slot.height * 0.34, slot.height * 0.12, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
     for (const slot of chosen) {
       const art = spriteLayoutByHeight("resource/tree", slot.height);
       if (!art) continue;
