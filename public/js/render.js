@@ -818,7 +818,8 @@ function drawRock(ctx, object, offsetX) {
 
   const art = spriteLayoutByHeight("resource/rock", 28 * scale);
   if (art) {
-    drawSprite(ctx, art, point.x, point.y + 3);
+    // Низкие кучи камня ставим ближе к переднему краю клетки, иначе они выглядят висящими.
+    drawSprite(ctx, art, point.x, point.y + TILE_H / 2 - 1);
     return;
   }
 
@@ -845,7 +846,8 @@ function drawRock(ctx, object, offsetX) {
 
 function drawResource(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
-  const baseY = point.y + 3;
+  // Золото, железо и камень — низкие спрайты, им нужна опора у переднего края клетки.
+  const baseY = point.y + TILE_H / 2 - 1;
 
   if (object.node?.depleted) {
     ctx.fillStyle = "#666a64";
