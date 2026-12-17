@@ -470,6 +470,29 @@ function bakeTerrain(map) {
 function createResourceDrawables(world) {
   const objects = [];
 
+  // Запас каменных жил: размер спрайта зависит от богатства и величины месторождения.
+  const stoneClusterSize = new Map();
+  let maxStoneAmount = 1;
+  for (const node of world.resourceNodes) {
+    if (node.type !== "stone" || node.source === "mine") continue;
+    if ((node.maxAmount || 0) > maxStoneAmount) maxStoneAmount = node.maxAmount;
+    if (stoneClusterSize.has(node.id)) continue;
+    const stack = [node];
+    const seen = new Set([node.id]);
+    const members = [];
+    while (stack.length) {
+      const current = stack.pop();
+      members.push(current);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const neighbor = world.resourceByTile.get((current.ty + dy) * world.map.width + current.tx + dx);
+        if (!neighbor || neighbor.type !== "stone" || neighbor.source === "mine" || seen.has(neighbor.id)) continue;
+        seen.add(neighbor.id);
+        stack.push(neighbor);
+      }
+    }
+    for (const member of members) stoneClusterSize.set(member.id, members.length);
+  }
+
   for (const node of world.resourceNodes) {
     if (node.source === "farm" || node.source === "mine") continue;
 
@@ -486,11 +509,15 @@ function createResourceDrawables(world) {
         node
       });
     } else if (node.type === "stone") {
+      const cluster = stoneClusterSize.get(node.id) || 1;
+      const reserve = Math.min(1, Math.max(0, node.maxAmount || 0) / maxStoneAmount);
+      const rockScale =
+        (0.84 + Math.min(3, cluster - 1) * 0.055) * (0.88 + 0.12 * reserve);
       objects.push({
         type: "rock",
         tx: node.tx + 0.5,
         ty: node.ty + 0.5,
-        scale: scale * 0.9,
+        scale: rockScale,
         depth,
         node
       });
@@ -635,7 +662,7 @@ function drawMine(ctx, object, offsetX) {
 }
 
 // Доля пятна застройки, которую занимает спрайт: у крупных зданий остаётся свободное место внутри клеток.
-const BUILDING_ART_SCALE = { town: 0.78, house: 0.86 };
+const BUILDING_ART_SCALE = { town: 0.78, house: 0.76 };
 
 function buildingSprite(building) {
   const key = `building/${building.kind}`;
