@@ -879,7 +879,8 @@ function drawFish(ctx, object, offsetX, now = 0) {
     const jumping = jumpProgress > 0 && jumpProgress < 1;
 
     // Края клетки: рыба выпрыгивает с одного края и ныряет в другой.
-    const edgeX = 24 * scale * dir;
+    // Точки выхода и входа ближе к центру клетки, чтобы рыба не ныряла у самого берега.
+    const edgeX = 14 * scale * dir;
     const startX = point.x - edgeX;
     const endX = point.x + edgeX;
 
