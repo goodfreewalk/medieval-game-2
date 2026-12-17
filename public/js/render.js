@@ -666,6 +666,13 @@ function buildingArtHeight(building) {
   return building.kind === "town" ? 88 : building.kind === "tower" ? 94 : 56;
 }
 
+// Прозрачность строящегося здания: 30% в начале и постепенно до 100% по готовности.
+function buildingConstructionAlpha(building) {
+  if (building.progress >= BUILD_PROGRESS_MAX) return 1;
+  const ratio = Math.max(0, Math.min(1, building.progress / BUILD_PROGRESS_MAX));
+  return 0.3 + 0.7 * ratio;
+}
+
 function drawBuilding(ctx, object, offsetX, color) {
   const { tx, ty, w, h, kind } = object;
   const art = buildingSprite(object);
@@ -1696,8 +1703,9 @@ export class WorldRenderer {
       this.resourceSignature = resourceSignature;
     }
 
-    // С детальными спрайтами здания не просвечивают: юнит за домом просто
-    // скрыт, как в Age of Empires. Стройка остаётся полупрозрачной.
+    // Если юнит находится за зданием, оно становится полупрозрачным (65%),
+    // чтобы юнит было видно; стройка плавно проявляется по мере готовности.
+    const occluding = findOccludingBuildings(this.world, this.offsetX);
     const drawables = this.drawables;
     drawables.length = 0;
     for (const resource of this.resourceDrawables) drawables.push(resource);
@@ -1723,7 +1731,8 @@ export class WorldRenderer {
 
     for (const object of drawables) {
       if (object.type === "building") {
-        const alpha = object.progress < BUILD_PROGRESS_MAX ? 0.55 : 1;
+        let alpha = buildingConstructionAlpha(object);
+        if (occluding.has(object.id)) alpha = Math.min(alpha, 0.65);
         ctx.globalAlpha = alpha;
         drawBuilding(ctx, object, this.offsetX, ownerColor(this.world, object.owner));
         ctx.globalAlpha = 1;

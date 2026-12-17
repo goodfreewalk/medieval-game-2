@@ -413,20 +413,44 @@ function getSelectedBuilding() {
   return selectedBuildingId ? buildingById(world, selectedBuildingId) : null;
 }
 
+function unitScreenHit(unit, point) {
+  const screen = worldToScreen(unit.x, unit.y, camera, view, SUB);
+  const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
+  const bodyHeight = mounted ? 46 : 32;
+  const bodyWidth = mounted ? 36 : 22;
+  const centerX = screen.x;
+  const centerY = screen.y - bodyHeight * 0.5 * camera.zoom + 3 * camera.zoom;
+  const rx = (bodyWidth * 0.5 + 3) * camera.zoom;
+  const ry = (bodyHeight * 0.5 + 2) * camera.zoom;
+  const dx = (point.x - centerX) / rx;
+  const dy = (point.y - centerY) / ry;
+  return { hit: dx * dx + dy * dy <= 1, distance: dx * dx + dy * dy };
+}
+
 function pickUnit(point) {
   let best = null;
   let bestDistance = Infinity;
 
   for (const unit of world.units) {
     if (!canCommandUnit(world, localSeat, unit)) continue;
-    const screen = worldToScreen(unit.x, unit.y, camera, view, SUB);
-    const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
-    const radius = Math.max(12, (mounted ? 19 : 15) * camera.zoom);
-    const dx = screen.x - point.x;
-    const dy = screen.y - (mounted ? 18 : 9) * camera.zoom - point.y;
-    const distance = dx * dx + dy * dy;
+    const { hit, distance } = unitScreenHit(unit, point);
+    if (hit && distance < bestDistance) {
+      best = unit;
+      bestDistance = distance;
+    }
+  }
 
-    if (distance <= radius * radius && distance < bestDistance) {
+  return best;
+}
+
+function pickEnemyUnitAtScreen(point) {
+  let best = null;
+  let bestDistance = Infinity;
+
+  for (const unit of world.units) {
+    if (unit.team === localTeam) continue;
+    const { hit, distance } = unitScreenHit(unit, point);
+    if (hit && distance < bestDistance) {
       best = unit;
       bestDistance = distance;
     }
@@ -725,8 +749,11 @@ function commandAt(point) {
     : resourceAt(world, target.tileX, target.tileY);
   const building =
     silhouetteBuilding || buildingAtTile(world, target.tileX, target.tileY);
-  const enemyUnit = enemyUnitNearTile(target.tileX, target.tileY, 1);
-  const enemyBuilding = building && building.team !== localTeam ? building : null;
+  // Если клик пришёлся по вражескому юниту на фоне здания — атакуем юнита, а не здание.
+  const clickedEnemyUnit = pickEnemyUnitAtScreen(point);
+  const enemyUnit = clickedEnemyUnit || enemyUnitNearTile(target.tileX, target.tileY, 1);
+  const enemyBuilding =
+    !clickedEnemyUnit && building && building.team !== localTeam ? building : null;
   const villagers = selectedVillagerIds();
   const unitIds = [...selected];
 
