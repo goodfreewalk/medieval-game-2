@@ -151,10 +151,10 @@
       "variant": "iso1",
       "w": 512,
       "h": 512,
-      "x": 26,
-      "y": 12,
-      "cw": 459,
-      "ch": 488
+      "x": 12,
+      "y": 51,
+      "cw": 488,
+      "ch": 449
     },
     "building/stable": {
       "kind": "sprite",
