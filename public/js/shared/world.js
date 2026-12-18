@@ -2201,6 +2201,58 @@ export function celebrateTransfer(world, owner) {
 function destroyUnit(world, unit) {
   const index = world.units.indexOf(unit);
   if (index >= 0) world.units.splice(index, 1);
+  // Эффект смерти: лист анимации проигрывается один раз поверх мира.
+  world.effects.push({
+    type: "unitDeath",
+    unitId: unit.id,
+    unitType: unit.type,
+    owner: unit.owner,
+    x1: unit.x,
+    y1: unit.y,
+    x2: unit.x,
+    y2: unit.y,
+    ttl: 14
+  });
+}
+
+// Что юнит делает прямо сейчас (для выбора анимации). Возвращает действие и точку цели.
+export function getUnitWork(world, unit) {
+  const task = unit?.task;
+  if (!task || typeof task !== "object") return null;
+  if (Array.isArray(unit.path) && unit.path.length > 0) return null;
+
+  if (task.type === "build" && task.phase === "building") {
+    const building = buildingById(world, task.buildingId);
+    if (!building) return null;
+    return {
+      action: "axe",
+      x: building.tx + building.w / 2,
+      y: building.ty + building.h / 2
+    };
+  }
+
+  if (task.type === "gather" && task.phase === "gathering") {
+    const node = resourceById(world, task.resourceId);
+    if (!node) return null;
+    if (node.source === "mine") return null;
+    let action = "pickaxe";
+    if (node.source === "fish") action = "fish";
+    else if (node.type === "food") action = "harvest";
+    else if (node.type === "wood") action = "axe";
+    if (node.source === "farm") {
+      const farm = buildingAtTile(world, node.tx, node.ty);
+      if (farm && farm.kind === "farm") {
+        return {
+          action,
+          x: farm.tx + farm.w / 2,
+          y: farm.ty + farm.h / 2
+        };
+      }
+    }
+    return { action, x: node.tx + 0.5, y: node.ty + 0.5 };
+  }
+
+  return null;
 }
 
 function removeResourceNodeSilently(world, node) {
@@ -2786,17 +2838,26 @@ function tickGatherTask(world, unit) {
       return;
     }
 
+    let farmWalking = false;
     if (node.source === "farm") {
       task.slow = true;
       unit.hidden = false;
-      // Крестьянин неспешно обходит поле, собирая еду.
+      // Крестьянин неспешно обходит поле: идёт до места, затем останавливается и собирает урожай.
       if (unit.path.length === 0) {
-        const farm = buildingAtTile(world, node.tx, node.ty);
-        if (farm && farm.kind === "farm") {
-          task.wanderCount = (task.wanderCount || 0) + 1;
-          const next = farmFieldTile(world, farm, unit, task.wanderCount, unitTile(unit));
-          if (next) moveUnitTo(world, unit, next.x, next.y);
+        task.harvestTicks = (task.harvestTicks || 0) + 1;
+        if (task.harvestTicks >= 40) {
+          task.harvestTicks = 0;
+          const farm = buildingAtTile(world, node.tx, node.ty);
+          if (farm && farm.kind === "farm") {
+            task.wanderCount = (task.wanderCount || 0) + 1;
+            const next = farmFieldTile(world, farm, unit, task.wanderCount, unitTile(unit));
+            if (next && moveUnitTo(world, unit, next.x, next.y)) {
+              farmWalking = true;
+            }
+          }
         }
+      } else {
+        farmWalking = true;
       }
     } else if (node.source === "mine") {
       task.slow = false;
@@ -2810,25 +2871,27 @@ function tickGatherTask(world, unit) {
       task.slow = false;
     }
 
-    const multiplier =
-      (node.speedMultiplier ?? 1) * (1 + resourceGatherBonus(world, unit.owner, node));
-    task.progress =
-      (task.progress || 0) + Math.round(GATHER_PER_TICK * 1000 * multiplier);
+    if (!farmWalking) {
+      const multiplier =
+        (node.speedMultiplier ?? 1) * (1 + resourceGatherBonus(world, unit.owner, node));
+      task.progress =
+        (task.progress || 0) + Math.round(GATHER_PER_TICK * 1000 * multiplier);
 
-    while (
-      task.progress >= 100000 &&
-      unit.carry < CARRY_CAPACITY &&
-      (node.infinite || node.amount > 0)
-    ) {
-      task.progress -= 100000;
-      unit.carry += 1;
-      task.carry = unit.carry;
+      while (
+        task.progress >= 100000 &&
+        unit.carry < CARRY_CAPACITY &&
+        (node.infinite || node.amount > 0)
+      ) {
+        task.progress -= 100000;
+        unit.carry += 1;
+        task.carry = unit.carry;
 
-      if (!node.infinite) {
-        node.amount -= 1;
-        if (node.amount <= 0) {
-          depleteResourceNode(world, node);
-          break;
+        if (!node.infinite) {
+          node.amount -= 1;
+          if (node.amount <= 0) {
+            depleteResourceNode(world, node);
+            break;
+          }
         }
       }
     }

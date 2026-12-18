@@ -37,6 +37,7 @@ import {
   removeOwnUnit,
   removeOwnBuilding,
   SUB,
+  getUnitWork,
   worldChecksum
 } from "../public/js/shared/world.js";
 
@@ -507,21 +508,27 @@ function snapshotMessage(room, fullResources = false) {
       age: player.age || 0,
       helpers: player.helpers || null
     })),
-    units: world.units.map((unit) => ({
-      id: unit.id,
-      type: unit.type,
-      owner: unit.owner,
-      team: unit.team,
-      x: unit.x,
-      y: unit.y,
-      hp: unit.hp,
-      maxHp: unit.maxHp,
-      carry: unit.carry,
-      carryType: unit.carryType,
-      hidden: Boolean(unit.hidden),
-      task: unit.task?.type || null,
-      moving: unit.path.length > 0
-    })),
+    units: world.units.map((unit) => {
+      const work = getUnitWork(world, unit);
+      return {
+        id: unit.id,
+        type: unit.type,
+        owner: unit.owner,
+        team: unit.team,
+        x: unit.x,
+        y: unit.y,
+        hp: unit.hp,
+        maxHp: unit.maxHp,
+        carry: unit.carry,
+        carryType: unit.carryType,
+        hidden: Boolean(unit.hidden),
+        task: unit.task?.type || null,
+        work: work?.action || null,
+        workX: work?.x ?? null,
+        workY: work?.y ?? null,
+        moving: unit.path.length > 0
+      };
+    }),
     buildings: world.buildings.map((building) => ({
       id: building.id,
       kind: building.kind,

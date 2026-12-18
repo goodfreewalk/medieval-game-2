@@ -1,4 +1,5 @@
 import { TILE_W, TILE_H, TERRAIN, playerColorValue } from "./shared/constants.js";
+import { getUnitWork } from "./shared/world.js";
 import { tileToProjected } from "./shared/iso.js";
 import { SUB, UNIT_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
 import { getArt, getArtBox } from "./art.js";
@@ -83,13 +84,36 @@ function ownerColor(world, owner) {
   return playerColorValue(player?.color);
 }
 
+// Проверяет, относится ли пиксель одежды к перекрашиваемой области юнита.
+function unitClothPixel(unitType, hue, sat, val) {
+  if (unitType === "archer") {
+    return hue > 65 && hue < 170 && sat > 0.22 && val > 0.12;
+  }
+  if (unitType === "swordsman") {
+    return hue > 5 && hue < 40 && sat > 0.42 && val > 0.30;
+  }
+  if (unitType === "horseArcher" || unitType === "knight") {
+    return hue > 5 && hue < 40 && sat > 0.48 && val > 0.38;
+  }
+  if (unitType === "lightCavalry") {
+    return (hue > 330 || hue < 8) && sat > 0.55 && val > 0.32;
+  }
+  if (unitType === "militia") {
+    return hue > 2 && hue < 32 && sat > 0.28 && val > 0.14 && val < 0.50;
+  }
+  if (unitType === "villager") {
+    return hue > 15 && hue < 50 && sat > 0.22 && sat < 0.55 && val > 0.40;
+  }
+  return false;
+}
+
 // Перекраска фрагмента спрайта в цвет игрока (как командные цвета в AoE).
 function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = false) {
   const img = getArt(key);
   if (!img) return null;
   const cw = Math.max(1, Math.ceil(dw));
   const ch = Math.max(1, Math.ceil(dh));
-  const cacheKey = `${key}|${color}|${sx},${sy},${sw},${sh}|${cw}x${ch}|${strength}|${selective ? 1 : 0}`;
+  const cacheKey = `${key}|${color}|${sx},${sy},${sw},${sh}|${cw}x${ch}|${strength}|${selective}`;
   const cached = tintedCache.get(cacheKey);
   if (cached) return cached;
 
@@ -100,6 +124,48 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
   const cx = canvas.getContext("2d");
   cx.imageSmoothingEnabled = true;
   cx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+
+  if (typeof selective === "string") {
+    // Перекрашиваем только одежду юнита в цвет игрока, сохраняя светотень.
+    try {
+      const target = /^#[0-9a-fA-F]{6}$/.test(color)
+        ? [
+            parseInt(color.slice(1, 3), 16) / 255,
+            parseInt(color.slice(3, 5), 16) / 255,
+            parseInt(color.slice(5, 7), 16) / 255
+          ]
+        : [0.31, 0.5, 0.79];
+      const pixels = cx.getImageData(0, 0, cw, ch);
+      const d = pixels.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 10) continue;
+        const r = d[i] / 255;
+        const g = d[i + 1] / 255;
+        const b = d[i + 2] / 255;
+        const mx = Math.max(r, g, b);
+        const mn = Math.min(r, g, b);
+        const diff = mx - mn;
+        if (diff < 1e-5 || mx < 0.08) continue;
+        const sat = diff / mx;
+        let hue;
+        if (mx === r) hue = ((g - b) / diff) % 6;
+        else if (mx === g) hue = (b - r) / diff + 2;
+        else hue = (r - g) / diff + 4;
+        hue *= 60;
+        if (hue < 0) hue += 360;
+        if (!unitClothPixel(selective, hue, sat, mx)) continue;
+        const k = Math.max(0.28, Math.min(1.5, mx / 0.5));
+        d[i] = Math.max(0, Math.min(255, target[0] * k * 255));
+        d[i + 1] = Math.max(0, Math.min(255, target[1] * k * 255));
+        d[i + 2] = Math.max(0, Math.min(255, target[2] * k * 255));
+      }
+      cx.putImageData(pixels, 0, 0);
+      tintedCache.set(cacheKey, canvas);
+      return canvas;
+    } catch {
+      // fallback ниже
+    }
+  }
 
   if (selective) {
     // У зданий перекрашиваем только синие акцентные элементы (флаги,
@@ -189,8 +255,22 @@ function drawTintedSprite(ctx, layout, anchorX, anchorY, color, strength = 0.38,
 }
 
 // Рисует кадр листа анимации, подкрашивая его цветом владельца.
-function drawTintedFrame(ctx, key, color, sx, sy, sw, sh, dx, dy, dw, dh, strength = 0.4) {
-  const canvas = tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength);
+function drawTintedFrame(
+  ctx,
+  key,
+  color,
+  sx,
+  sy,
+  sw,
+  sh,
+  dx,
+  dy,
+  dw,
+  dh,
+  strength = 0.4,
+  selective = false
+) {
+  const canvas = tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective);
   if (canvas) {
     ctx.drawImage(canvas, dx, dy, dw, dh);
     return true;
@@ -1206,7 +1286,7 @@ function drawPlacementGhost(ctx, placement, offsetX, zoom) {
   }
 }
 
-function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
+function drawUnit(ctx, object, offsetX, selected, color, now = 0, world = null) {
   const unit = object.unit;
   const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
   const def = UNIT_DEFS[unit.type] || {};
@@ -1263,24 +1343,62 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
     }
   }
 
-  const animKind = moving ? "walk" : attacking ? "attack" : "walk";
+  const hasSheet = (name) => {
+    const sheetKey = `anim/${unit.type}/${name}`;
+    return Boolean(getArt(sheetKey) && getArtBox(sheetKey)?.frameW > 0);
+  };
+  // В онлайн-режиме сервер присылает готовое действие, в локальной игре считаем по задаче.
+  const work =
+    unit.work !== undefined
+      ? unit.work
+        ? { action: unit.work, x: unit.workX, y: unit.workY }
+        : null
+      : world
+        ? getUnitWork(world, unit)
+        : null;
+
+  if (work && !moving && work.x != null && work.y != null) {
+    const dx = work.x - unit.x / SUB;
+    const dy = work.y - unit.y / SUB;
+    if (Math.abs(dx) + Math.abs(dy) > 0.0001) {
+      const sx = dx - dy;
+      const sy = dx + dy;
+      const angle = Math.atan2(sy, sx);
+      dir = ((Math.round((Math.PI / 2 - angle) / (Math.PI / 4)) % 8) + 8) % 8;
+      unitFacing.set(unit.id, dir);
+    }
+  }
+
+  const carriage = unit.type === "villager" && (unit.carry || 0) > 0 && hasSheet("carry");
+  let animKind = "walk";
+  if (attacking) animKind = "attack";
+  else if (moving) animKind = carriage ? "carry" : "walk";
+  else if (work && hasSheet(work.action)) animKind = work.action;
+  else if (carriage) animKind = "carry";
+  if (!hasSheet(animKind)) {
+    if (hasSheet("attack")) animKind = "attack";
+    else animKind = "walk";
+  }
   const key = `anim/${unit.type}/${animKind}`;
   const sheet = getArt(key);
   const box = getArtBox(key);
   if (sheet && box?.frameW > 0) {
     const frames = box.frames || 1;
     const fps = box.fps || 8;
-    const frame = moving || attacking
+    const animated = moving || attacking || Boolean(work);
+    const frame = animated
       ? Math.floor(now / (1000 / fps) + unit.id * 0.37) % frames
       : 0;
     const fw = box.frameW;
     const fh = box.frameH;
-    const targetH = mounted ? 46 : 32;
+    // bodyH — эталонная высота тела в кадре: инструмент/оружие могут выступать за неё.
+    const bodyH = box.bodyH || fh;
+    const targetH = (mounted ? 46 : 32) * (fh / bodyH);
     const targetW = targetH * (fw / fh);
-    // Пока юниты старого этапа: рисуем без сплошной перекраски и кружка,
-    // цвет игрока в одежду будет встроен на этапе 3.
-    ctx.drawImage(
-      sheet,
+    drawTintedFrame(
+      ctx,
+      key,
+      color,
       frame * fw,
       dir * fh,
       fw,
@@ -1288,7 +1406,9 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0) {
       point.x - targetW / 2,
       point.y + 3 - targetH,
       targetW,
-      targetH
+      targetH,
+      1,
+      unit.type
     );
     return;
   }
@@ -1454,11 +1574,45 @@ function drawHealthBars(ctx, world, state, offsetX) {
   }
 }
 
-function drawEffects(ctx, effects, offsetX) {
+function drawEffects(ctx, effects, offsetX, world = null) {
   for (const effect of effects) {
     const point = pointAt(effect.x1 / SUB, effect.y1 / SUB, offsetX);
     const target = pointAt(effect.x2 / SUB, effect.y2 / SUB, offsetX);
     const alpha = Math.max(0.15, effect.ttl / 5);
+
+    if (effect.type === "unitDeath") {
+      const key = `anim/${effect.unitType}/death`;
+      const sheet = getArt(key);
+      const box = getArtBox(key);
+      if (!sheet || !box?.frameW) continue;
+      const frames = box.frames || 1;
+      const progress = 1 - Math.max(0, effect.ttl) / 14;
+      const frame = Math.max(0, Math.min(frames - 1, Math.floor(progress * frames)));
+      const mounted = ["lightCavalry", "horseArcher", "knight"].includes(effect.unitType);
+      const fw = box.frameW;
+      const fh = box.frameH;
+      const bodyH = box.bodyH || fh;
+      const targetH = (mounted ? 46 : 32) * (fh / bodyH);
+      const targetW = targetH * (fw / fh);
+      const dir = unitFacing.get(effect.unitId) ?? 0;
+      const color = world ? ownerColor(world, effect.owner) : "#4f7fc9";
+      drawTintedFrame(
+        ctx,
+        key,
+        color,
+        frame * fw,
+        dir * fh,
+        fw,
+        fh,
+        point.x - targetW / 2,
+        point.y + 3 - targetH,
+        targetW,
+        targetH,
+        1,
+        effect.unitType
+      );
+      continue;
+    }
 
     if (effect.type === "firework") {
       const particles = 10;
@@ -1770,7 +1924,8 @@ export class WorldRenderer {
           this.offsetX,
           state.selected.has(object.unit.id),
           ownerColor(this.world, object.unit.owner),
-          state.now
+          state.now,
+          this.world
         );
       }
     }
@@ -1787,7 +1942,7 @@ export class WorldRenderer {
     }
 
     drawHealthBars(ctx, this.world, state, this.offsetX);
-    drawEffects(ctx, this.world.effects, this.offsetX);
+    drawEffects(ctx, this.world.effects, this.offsetX, this.world);
 
     if (state.selectedResourceId) {
       const node = this.world.resourceNodes.find((item) => item.id === state.selectedResourceId);
