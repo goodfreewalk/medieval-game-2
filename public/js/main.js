@@ -657,6 +657,48 @@ function resourceSummary(node) {
   return parts.join(" · ");
 }
 
+// Ресурс и остаток для шахты и фермы (у них ресурсная нода привязана к зданию).
+function buildingResourceInfo(building) {
+  if (!building) return null;
+  if (building.kind !== "mine" && building.kind !== "farm") return null;
+
+  const node = resourceAt(world, building.tx, building.ty);
+  const activeNode =
+    node &&
+    ((building.kind === "mine" && node.source === "mine") ||
+      (building.kind === "farm" && node.source === "farm"))
+      ? node
+      : null;
+
+  if (building.kind === "mine") {
+    return {
+      resource: activeNode?.resource || activeNode?.type || building.mineType || "iron",
+      amount: activeNode ? resourceAmount(activeNode) : "0",
+      infinite: Boolean(activeNode?.infinite),
+      depleted: !activeNode || Boolean(activeNode.infinite || activeNode.depleted),
+      node: activeNode
+    };
+  }
+
+  const complete = isBuildingComplete(building);
+  if (activeNode) {
+    return {
+      resource: "food",
+      amount: resourceAmount(activeNode),
+      infinite: Boolean(activeNode.infinite),
+      depleted: Boolean(activeNode.depleted) || activeNode.amount <= 0,
+      node: activeNode
+    };
+  }
+  return {
+    resource: "food",
+    amount: complete ? "0" : String(BUILDING_DEFS.farm.food),
+    infinite: false,
+    depleted: complete,
+    node: null
+  };
+}
+
 const TERRAIN_KEYS = {
   [TERRAIN.GRASS]: "terrain.grass",
   [TERRAIN.GRASS_DARK]: "terrain.grass_dark",
@@ -2404,6 +2446,7 @@ function isBuildLocked(kind, owner = localSeat) {
 
 function panelKey() {
   const building = getSelectedBuilding();
+  const buildingResource = buildingResourceInfo(building);
   const market =
     building?.kind === "market"
       ? {
@@ -2414,6 +2457,9 @@ function panelKey() {
   return JSON.stringify({
     units: [...selected].sort((first, second) => first - second),
     building: selectedBuildingId,
+    buildingResource: buildingResource
+      ? `${buildingResource.resource}:${buildingResource.infinite}:${buildingResource.depleted}`
+      : null,
     complete: building ? isBuildingComplete(building) : null,
     queue: building ? building.queue.map((item) => item.type).join(",") : "",
     rally: building?.rally ? `${building.rally.x}:${building.rally.y}` : null,
@@ -2566,6 +2612,14 @@ function renderCommandPanel() {
       Math.ceil(building.hp)
     )}/${building.maxHp}</span></div>`;
 
+    const buildingResource = buildingResourceInfo(building);
+    if (buildingResource) {
+      html += `<div class="panel-note" data-building-resource>${t("panel.buildingResource", {
+        resource: resourceName(buildingResource.resource),
+        amount: buildingResource.amount
+      })}</div>`;
+    }
+
     const own = building.owner === localSeat;
     const ally = !own && building.team === localTeam;
     const enemy = building.team !== localTeam;
@@ -2698,6 +2752,18 @@ function renderCommandPanel() {
     } else if (building.kind === "lumberCamp" || building.kind === "mill") {
       if (own) html += researchSectionHtml(building.kind);
       else html += `<div class="panel-note">${t("panel.buildingReady")}</div>`;
+    } else if (building.kind === "mine") {
+      html += `<div class="panel-note">${
+        buildingResource && (buildingResource.infinite || buildingResource.depleted)
+          ? t("panel.mineDepleted")
+          : t("panel.mineBoosted")
+      }</div>`;
+    } else if (building.kind === "farm") {
+      html += `<div class="panel-note">${
+        buildingResource && buildingResource.depleted
+          ? t("panel.farmDepleted")
+          : t("panel.farm")
+      }</div>`;
     } else {
       html += `<div class="panel-note">${
         building.kind === "warehouse" ? t("panel.warehouse") : t("panel.buildingReady")
@@ -2817,6 +2883,17 @@ function refreshCommandPanel() {
       hp: Math.ceil(totalHp),
       maxHp: totalMaxHp
     });
+  }
+
+  if (building) {
+    const buildingResource = buildingResourceInfo(building);
+    const resourceElement = commandPanel.querySelector("[data-building-resource]");
+    if (buildingResource && resourceElement) {
+      resourceElement.textContent = t("panel.buildingResource", {
+        resource: resourceName(buildingResource.resource),
+        amount: buildingResource.amount
+      });
+    }
   }
 
   if (selectedResourceId) {
