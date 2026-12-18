@@ -1434,6 +1434,7 @@ function drawHealthBar(ctx, x, y, width, ratio) {
 
 function drawHealthBars(ctx, world, state, offsetX) {
   for (const unit of world.units) {
+    if (unit.hidden) continue;
     if (unit.hp >= unit.maxHp && !state.selected.has(unit.id)) continue;
     const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
     const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
@@ -1545,6 +1546,7 @@ function findOccludingBuildings(world, offsetX) {
     const buildingDepth = building.tx + building.w + building.ty + building.h;
 
     for (const unit of world.units) {
+      if (unit.hidden) continue;
       const unitDepth = (unit.x + unit.y) / SUB;
       if (unitDepth >= buildingDepth) continue;
 
@@ -1688,6 +1690,7 @@ export class WorldRenderer {
     }
 
     for (const unit of this.world.units) {
+      if (unit.hidden) continue;
       if (state.selected.has(unit.id)) drawPath(ctx, unit, this.offsetX);
     }
 
@@ -1711,14 +1714,20 @@ export class WorldRenderer {
     for (const resource of this.resourceDrawables) drawables.push(resource);
 
     for (const building of this.world.buildings) {
+      const depth =
+        building.kind === "farm"
+          ? building.tx + building.ty + 0.5
+          : building.tx + building.w + building.ty + building.h;
       drawables.push({
         type: "building",
         ...building,
-        depth: building.tx + building.w + building.ty + building.h
+        depth
       });
     }
 
     for (const unit of this.world.units) {
+      // Крестьяне внутри шахты скрыты, пока не наберут ресурс.
+      if (unit.hidden) continue;
       drawables.push({
         type: "unit",
         unit,

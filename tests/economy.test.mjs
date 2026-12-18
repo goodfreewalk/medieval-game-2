@@ -149,6 +149,7 @@ test("ферма после постройки даёт запас еды", () =
   assert.ok(foodNode);
   assert.equal(foodNode.type, "food");
   assert.equal(foodNode.speedMultiplier, 1.5);
+  assert.equal(foodNode.infinite, true);
   assert.ok(foodNode.amount > 0);
 });
 

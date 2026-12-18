@@ -252,8 +252,7 @@ export const BUILDING_DEFS = Object.freeze({
     cost: { wood: 75 },
     hp: 600,
     armor: 0,
-    requiresTech: "mining",
-    dropOff: ["gold", "stone", "iron"]
+    requiresTech: "mining"
   },
   farm: {
     name: "Ферма",
@@ -429,7 +428,7 @@ function isTileCoveredByBuilding(world, x, y) {
 function unitCountAtTile(world, x, y, except = null) {
   let count = 0;
   for (const unit of world.units) {
-    if (unit === except) continue;
+    if (unit === except || unit.hidden) continue;
     const tile = unitTile(unit);
     if (tile.x === x && tile.y === y) count++;
   }
@@ -438,6 +437,7 @@ function unitCountAtTile(world, x, y, except = null) {
 
 function unitAtTile(world, x, y) {
   for (const unit of world.units) {
+    if (unit.hidden) continue;
     const tile = unitTile(unit);
     if (tile.x === x && tile.y === y) return unit;
   }
@@ -724,7 +724,8 @@ function createBuilding(world, kind, tx, ty, owner, progress, prebuilt = false) 
   };
 
   world.buildings.push(building);
-  if (kind !== "mine") {
+  // Шахта строится на рудной клетке, ферма — это проходимое поле, остальные здания перекрывают клетки.
+  if (kind !== "mine" && kind !== "farm") {
     for (let y = ty; y < ty + def.h; y++) {
       for (let x = tx; x < tx + def.w; x++) {
         if (x >= 0 && y >= 0 && x < world.map.width && y < world.map.height) {
@@ -743,9 +744,20 @@ function createBuilding(world, kind, tx, ty, owner, progress, prebuilt = false) 
 
 function addFarmFood(world, building) {
   const index = indexOf(world.map, building.tx, building.ty);
-  if (world.resourceByTile.has(index)) return;
-  addResourceNode(world, "food", building.tx, building.ty, BUILDING_DEFS.farm.food, "farm", {
+  const existing = world.resourceByTile.get(index);
+  if (existing) {
+    if (existing.source === "farm") {
+      existing.infinite = true;
+      existing.depleted = false;
+      existing.amount = INFINITE_AMOUNT;
+      existing.maxAmount = INFINITE_AMOUNT;
+      existing.speedMultiplier = 1.5;
+    }
+    return;
+  }
+  addResourceNode(world, "food", building.tx, building.ty, INFINITE_AMOUNT, "farm", {
     tier: "farm",
+    infinite: true,
     speedMultiplier: 1.5,
     resource: "food"
   });
@@ -783,10 +795,12 @@ function depleteResourceNode(world, node) {
   if (node.infinite) return;
 
   if (node.source === "mine") {
-    node.depleted = true;
+    // Старые сохранения с конечной шахтой тоже переводим в бесконечную с бонусом.
     node.infinite = true;
-    node.amount = 0;
-    node.speedMultiplier = 1;
+    node.depleted = false;
+    node.amount = INFINITE_AMOUNT;
+    node.maxAmount = INFINITE_AMOUNT;
+    node.speedMultiplier = 1.5;
     return;
   }
 
@@ -1239,12 +1253,12 @@ export function placeBuilding(world, owner, kind, tx, ty) {
   if (kind === "mine") {
     const node = resourceAt(world, tx, ty);
     if (node) {
-      const amount = node.amount;
       const type = node.type;
+      building.mineReserve = node.amount;
       removeResourceNodeSilently(world, node);
-      addResourceNode(world, type, tx, ty, amount, "mine", {
+      addResourceNode(world, type, tx, ty, INFINITE_AMOUNT, "mine", {
         tier: "mine",
-        infinite: false,
+        infinite: true,
         speedMultiplier: 1.5,
         resource: type
       });
@@ -1344,7 +1358,30 @@ function pathToDropOff(world, unit, type) {
   return true;
 }
 
+// Свободная клетка внутри фермы для прохода/сбора: поле проходимо.
+function farmFieldTile(world, farm, unit, preferredIndex = 0, exclude = null) {
+  const candidates = [];
+  for (let y = farm.ty; y < farm.ty + farm.h; y++) {
+    for (let x = farm.tx; x < farm.tx + farm.w; x++) {
+      if (!isTileWalkable(world, x, y)) continue;
+      if (unitCountAtTile(world, x, y, unit) >= MAX_UNITS_PER_TILE) continue;
+      if (exclude && x === exclude.x && y === exclude.y) continue;
+      candidates.push({ x, y });
+    }
+  }
+  if (candidates.length === 0) return null;
+  return candidates[(unit.id * 3 + preferredIndex) % candidates.length];
+}
+
 function pathToResource(world, unit, node, preferredIndex = 0) {
+  if (node.source === "farm") {
+    const farm = buildingAtTile(world, node.tx, node.ty);
+    if (farm && farm.kind === "farm") {
+      const target = farmFieldTile(world, farm, unit, preferredIndex);
+      if (!target) return false;
+      return moveUnitTo(world, unit, target.x, target.y);
+    }
+  }
   const adjacent = findAdjacentTile(world, node.tx, node.ty, 1, 1, preferredIndex);
   if (!adjacent) return false;
   return moveUnitTo(world, unit, adjacent.x, adjacent.y);
@@ -1356,6 +1393,18 @@ function isAdjacentToResource(unit, node) {
     Math.abs(tile.x - node.tx) <= 1 &&
     Math.abs(tile.y - node.ty) <= 1 &&
     (tile.x !== node.tx || tile.y !== node.ty)
+  );
+}
+
+function isInsideFarm(world, unit, node) {
+  const farm = buildingAtTile(world, node.tx, node.ty);
+  if (!farm || farm.kind !== "farm") return false;
+  const tile = unitTile(unit);
+  return (
+    tile.x >= farm.tx &&
+    tile.x < farm.tx + farm.w &&
+    tile.y >= farm.ty &&
+    tile.y < farm.ty + farm.h
   );
 }
 
@@ -1526,7 +1575,6 @@ export function issueGather(world, unitIds, resourceId) {
     unit.carryType = resourceType;
 
     if (!active) {
-      const adjacent = findAdjacentTile(world, node.tx, node.ty, 1, 1, index);
       unit.task = {
         type: "gather",
         resourceId: node.id,
@@ -1536,9 +1584,10 @@ export function issueGather(world, unitIds, resourceId) {
         phase: "toResource",
         dropOffId: null,
         nextResourceId: null,
-        waitTile: null
+        waitTile: null,
+        slow: false
       };
-      if (!adjacent || !moveUnitTo(world, unit, adjacent.x, adjacent.y)) {
+      if (!pathToResource(world, unit, node, index)) {
         unit.task = null;
         return;
       }
@@ -2060,7 +2109,7 @@ function nearestEnemyUnit(world, unit, radius) {
   let bestDistance = Infinity;
 
   for (const other of world.units) {
-    if (other.team === unit.team) continue;
+    if (other.hidden || other.team === unit.team) continue;
     const otherTile = unitTile(other);
     const distance = Math.max(
       Math.abs(otherTile.x - tile.x),
@@ -2171,15 +2220,11 @@ function destroyBuilding(world, building) {
 
   let mineNode = null;
   let mineType = null;
-  let mineAmount = 0;
-  let mineDepleted = false;
 
   if (building.kind === "mine") {
     mineNode = world.resourceByTile.get(indexOf(world.map, building.tx, building.ty)) || null;
     if (mineNode && mineNode.source === "mine") {
-      mineType = mineNode.type;
-      mineAmount = mineNode.amount;
-      mineDepleted = Boolean(mineNode.infinite || mineNode.depleted);
+      mineType = mineNode.type || building.mineType;
       removeResourceNodeSilently(world, mineNode);
     }
   }
@@ -2195,16 +2240,10 @@ function destroyBuilding(world, building) {
   }
 
   if (building.kind === "mine" && mineNode) {
-    if (mineDepleted) {
-      const tileIndex = indexOf(world.map, building.tx, building.ty);
-      world.map.tiles[tileIndex] = mineType === "stone" ? TERRAIN.DIRT : TERRAIN.GRASS;
-      world.terrainVersion += 1;
-      if (Array.isArray(world.terrainChanges)) {
-        world.terrainChanges.push({ x: building.tx, y: building.ty });
-      }
-    } else {
-      addResourceNode(world, mineType, building.tx, building.ty, mineAmount, "map");
-    }
+    // После сноса шахты на клетке снова остаётся обычная рудная жила.
+    const type = mineType || building.mineType || "stone";
+    const reserve = building.mineReserve ?? NODE_AMOUNT[type] ?? 150;
+    addResourceNode(world, type, building.tx, building.ty, reserve, "map");
   }
 
   for (const unit of world.units) {
@@ -2339,7 +2378,7 @@ function towerTarget(world, tower, range) {
   let bestDistance = Infinity;
 
   for (const unit of world.units) {
-    if (unit.team === tower.team) continue;
+    if (unit.hidden || unit.team === tower.team) continue;
     const tile = unitTile(unit);
     const distance = Math.max(
       Math.abs(tile.x - towerTile.x),
@@ -2402,13 +2441,13 @@ function tickCombat(world) {  for (const unit of world.units) {
   }
 
   for (const unit of [...world.units]) {
-    if (!world.units.includes(unit)) continue;
+    if (!world.units.includes(unit) || unit.hidden) continue;
     const task = unit.task;
 
     if (task?.type === "attack") {
       let target =
         task.targetKind === "unit"
-          ? world.units.find((item) => item.id === task.targetId)
+          ? world.units.find((item) => item.id === task.targetId && !item.hidden)
           : buildingById(world, task.targetId);
 
       if (!target) {
@@ -2517,7 +2556,7 @@ function nearestEnemyTarget(world, ai, from) {
   }
 
   for (const unit of world.units) {
-    if (unit.team === ai.team) continue;
+    if (unit.hidden || unit.team === ai.team) continue;
     const tile = unitTile(unit);
     const distance = Math.abs(tile.x - from.x) + Math.abs(tile.y - from.y);
     if (distance < bestDistance) {
@@ -2637,9 +2676,13 @@ function startDropOff(world, unit) {
   const task = unit.task;
   if (!task || task.type !== "gather") return;
 
+  // Крестьянин выходит из шахты или с поля и идёт относить добычу.
+  unit.hidden = false;
+  task.slow = false;
+
   if (unit.carry <= 0) {
     const node = resourceById(world, task.resourceId);
-    if (node && node.amount > 0) {
+    if (node && (node.infinite || node.amount > 0)) {
       if (!queueForResource(world, unit, node)) unit.task = null;
     } else {
       unit.task = null;
@@ -2675,6 +2718,7 @@ function tickGatherTask(world, unit) {
     const node = resourceById(world, task.resourceId);
     if (!node || (!node.infinite && node.amount <= 0)) {
       unit.task = null;
+      unit.hidden = false;
       return;
     }
 
@@ -2690,6 +2734,36 @@ function tickGatherTask(world, unit) {
     const node = resourceById(world, task.resourceId);
     if (!node || (!node.infinite && node.amount <= 0)) {
       unit.task = null;
+      unit.hidden = false;
+      return;
+    }
+
+    if (node.source === "farm") {
+      if (isInsideFarm(world, unit, node)) {
+        task.phase = "gathering";
+        task.progress = 0;
+        task.slow = true;
+        task.wanderCount = 0;
+        unit.hidden = false;
+        return;
+      }
+      if (!pathToResource(world, unit, node)) unit.task = null;
+      return;
+    }
+
+    if (node.source === "mine") {
+      if (isAdjacentToResource(unit, node)) {
+        // Крестьянин заходит в шахту и скрывается внутри, пока набирает ресурс.
+        task.phase = "gathering";
+        task.progress = 0;
+        task.slow = false;
+        unit.path = [];
+        unit.pathIndex = 0;
+        unit.moveCharge = 0;
+        unit.hidden = true;
+        return;
+      }
+      if (!pathToResource(world, unit, node)) unit.task = null;
       return;
     }
 
@@ -2707,8 +2781,33 @@ function tickGatherTask(world, unit) {
     const node = resourceById(world, task.resourceId);
     if (!node || (!node.infinite && node.amount <= 0)) {
       if (node) depleteResourceNode(world, node);
+      unit.hidden = false;
       startDropOff(world, unit);
       return;
+    }
+
+    if (node.source === "farm") {
+      task.slow = true;
+      unit.hidden = false;
+      // Крестьянин неспешно обходит поле, собирая еду.
+      if (unit.path.length === 0) {
+        const farm = buildingAtTile(world, node.tx, node.ty);
+        if (farm && farm.kind === "farm") {
+          task.wanderCount = (task.wanderCount || 0) + 1;
+          const next = farmFieldTile(world, farm, unit, task.wanderCount, unitTile(unit));
+          if (next) moveUnitTo(world, unit, next.x, next.y);
+        }
+      }
+    } else if (node.source === "mine") {
+      task.slow = false;
+      unit.hidden = true;
+      if (unit.path.length > 0) {
+        unit.path = [];
+        unit.pathIndex = 0;
+        unit.moveCharge = 0;
+      }
+    } else {
+      task.slow = false;
     }
 
     const multiplier =
@@ -2771,15 +2870,18 @@ function tickGatherTask(world, unit) {
     unit.carry = 0;
     task.carry = 0;
     task.progress = 0;
+    unit.hidden = false;
+    task.slow = false;
 
     const next =
       resourceById(world, task.nextResourceId) || resourceById(world, task.resourceId);
     task.nextResourceId = null;
 
-    if (next && next.amount > 0) {
+    if (next && (next.infinite || next.amount > 0)) {
       task.resourceId = next.id;
       task.carryType = next.type;
       task.waitTile = null;
+      task.phase = "toResource";
       if (!queueForResource(world, unit, next)) unit.task = null;
     } else {
       unit.task = null;
@@ -2825,6 +2927,13 @@ function tickBuildTask(world, unit) {
 
 function tickUnitTasks(world) {
   for (const unit of world.units) {
+    if (unit.hidden) {
+      const task = unit.task;
+      const node = task?.type === "gather" ? resourceById(world, task.resourceId) : null;
+      if (!task || task.type !== "gather" || node?.source !== "mine") {
+        unit.hidden = false;
+      }
+    }
     if (!unit.task) continue;
     if (unit.task.type === "gather") {
       tickGatherTask(world, unit);
@@ -3021,8 +3130,10 @@ function separateUnits(world) {
 
   for (let firstIndex = 0; firstIndex < world.units.length; firstIndex++) {
     const first = world.units[firstIndex];
+    if (first.hidden) continue;
     for (let secondIndex = firstIndex + 1; secondIndex < world.units.length; secondIndex++) {
       const second = world.units[secondIndex];
+      if (second.hidden) continue;
       const dx = second.x - first.x;
       const dy = second.y - first.y;
 
@@ -3070,6 +3181,19 @@ function separateUnits(world) {
 
 function moveUnits(world) {
   for (const unit of world.units) {
+    if (unit.hidden) {
+      const task = unit.task;
+      const node = task?.type === "gather" ? resourceById(world, task.resourceId) : null;
+      if (!task || task.type !== "gather" || node?.source !== "mine") {
+        unit.hidden = false;
+      }
+    }
+    if (unit.hidden) {
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.moveCharge = 0;
+      continue;
+    }
     if (unit.path.length === 0) {
       unit.moveCharge = 0;
       continue;
@@ -3078,7 +3202,9 @@ function moveUnits(world) {
     const tile = unitTile(unit);
     const factor = terrainSpeedPercent(world, tile.x, tile.y);
     const speed = UNIT_DEFS[unit.type]?.speed ?? 20;
-    const gain = Math.max(0, Math.round((factor * speed) / 20));
+    // Крестьяне на ферме обходят поле медленным шагом.
+    const slowFactor = unit.task?.type === "gather" && unit.task.slow ? 0.5 : 1;
+    const gain = Math.max(0, Math.round((factor * speed * slowFactor) / 20));
 
     unit.moveCharge = Math.min(300, (unit.moveCharge || 0) + gain);
 
@@ -3152,8 +3278,29 @@ function moveUnits(world) {
   }
 }
 
+function normalizeInfiniteResourceNodes(world) {
+  for (const node of world.resourceNodes) {
+    if (node.source !== "farm" && node.source !== "mine") continue;
+    if (
+      !node.infinite ||
+      node.depleted ||
+      node.amount !== INFINITE_AMOUNT ||
+      node.maxAmount !== INFINITE_AMOUNT ||
+      node.speedMultiplier !== 1.5
+    ) {
+      node.infinite = true;
+      node.depleted = false;
+      node.amount = INFINITE_AMOUNT;
+      node.maxAmount = INFINITE_AMOUNT;
+      node.speedMultiplier = 1.5;
+    }
+  }
+}
+
 export function tickWorld(world) {
   if (world.result) return;
+
+  normalizeInfiniteResourceNodes(world);
 
   for (const player of world.players) {
     if ((player.marketCooldown || 0) > 0) player.marketCooldown -= 1;

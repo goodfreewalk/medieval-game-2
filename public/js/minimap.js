@@ -150,6 +150,7 @@ export class Minimap {
     }
 
     for (const unit of world.units) {
+      if (unit.hidden) continue;
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);
       const mini = this.worldToMini(point.x + this.offsetX, point.y);
       ctx.fillStyle = selected.has(unit.id) ? "#ffe08a" : ownerColor(world, unit.owner);

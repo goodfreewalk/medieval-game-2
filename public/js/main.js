@@ -355,7 +355,7 @@ const input = createInput(canvas, camera, () => view, {
     if (!additive) selected.clear();
 
     for (const unit of world.units) {
-      if (!canCommandUnit(world, localSeat, unit)) continue;
+      if (unit.hidden || !canCommandUnit(world, localSeat, unit)) continue;
       const screen = worldToScreen(unit.x, unit.y, camera, view, SUB);
       if (
         screen.x >= rectangle.x &&
@@ -432,7 +432,7 @@ function pickUnit(point) {
   let bestDistance = Infinity;
 
   for (const unit of world.units) {
-    if (!canCommandUnit(world, localSeat, unit)) continue;
+    if (unit.hidden || !canCommandUnit(world, localSeat, unit)) continue;
     const { hit, distance } = unitScreenHit(unit, point);
     if (hit && distance < bestDistance) {
       best = unit;
@@ -448,7 +448,7 @@ function pickEnemyUnitAtScreen(point) {
   let bestDistance = Infinity;
 
   for (const unit of world.units) {
-    if (unit.team === localTeam) continue;
+    if (unit.team === localTeam || unit.hidden) continue;
     const { hit, distance } = unitScreenHit(unit, point);
     if (hit && distance < bestDistance) {
       best = unit;
@@ -652,7 +652,11 @@ function resourceSummary(node) {
   }
   if (node.tier === "fish") parts.push(t("resource.summary.fish"));
   if (node.source === "mine") {
-    parts.push(node.depleted ? t("resource.summary.mine") : t("resource.summary.mineBoosted"));
+    parts.push(
+      (node.speedMultiplier ?? 1) > 1
+        ? t("resource.summary.mineBoosted")
+        : t("resource.summary.mine")
+    );
   }
   return parts.join(" · ");
 }
@@ -673,29 +677,21 @@ function buildingResourceInfo(building) {
   if (building.kind === "mine") {
     return {
       resource: activeNode?.resource || activeNode?.type || building.mineType || "iron",
-      amount: activeNode ? resourceAmount(activeNode) : "0",
-      infinite: Boolean(activeNode?.infinite),
-      depleted: !activeNode || Boolean(activeNode.infinite || activeNode.depleted),
+      amount: activeNode ? resourceAmount(activeNode) : "∞",
+      infinite: true,
+      depleted: false,
+      boosted: Boolean((activeNode?.speedMultiplier ?? 1.5) > 1),
       node: activeNode
     };
   }
 
-  const complete = isBuildingComplete(building);
-  if (activeNode) {
-    return {
-      resource: "food",
-      amount: resourceAmount(activeNode),
-      infinite: Boolean(activeNode.infinite),
-      depleted: Boolean(activeNode.depleted) || activeNode.amount <= 0,
-      node: activeNode
-    };
-  }
   return {
     resource: "food",
-    amount: complete ? "0" : String(BUILDING_DEFS.farm.food),
-    infinite: false,
-    depleted: complete,
-    node: null
+    amount: activeNode ? resourceAmount(activeNode) : "∞",
+    infinite: true,
+    depleted: false,
+    boosted: Boolean((activeNode?.speedMultiplier ?? 1.5) > 1),
+    node: activeNode
   };
 }
 
@@ -2458,7 +2454,7 @@ function panelKey() {
     units: [...selected].sort((first, second) => first - second),
     building: selectedBuildingId,
     buildingResource: buildingResource
-      ? `${buildingResource.resource}:${buildingResource.infinite}:${buildingResource.depleted}`
+      ? `${buildingResource.resource}:${buildingResource.boosted}`
       : null,
     complete: building ? isBuildingComplete(building) : null,
     queue: building ? building.queue.map((item) => item.type).join(",") : "",
@@ -2754,16 +2750,12 @@ function renderCommandPanel() {
       else html += `<div class="panel-note">${t("panel.buildingReady")}</div>`;
     } else if (building.kind === "mine") {
       html += `<div class="panel-note">${
-        buildingResource && (buildingResource.infinite || buildingResource.depleted)
+        buildingResource && !buildingResource.boosted
           ? t("panel.mineDepleted")
           : t("panel.mineBoosted")
       }</div>`;
     } else if (building.kind === "farm") {
-      html += `<div class="panel-note">${
-        buildingResource && buildingResource.depleted
-          ? t("panel.farmDepleted")
-          : t("panel.farm")
-      }</div>`;
+      html += `<div class="panel-note">${t("panel.farm")}</div>`;
     } else {
       html += `<div class="panel-note">${
         building.kind === "warehouse" ? t("panel.warehouse") : t("panel.buildingReady")

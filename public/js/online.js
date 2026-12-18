@@ -36,7 +36,7 @@ export class OnlineMatch {
     world.blocked.fill(0);
 
     for (const building of world.buildings) {
-      if (building.kind === "mine") continue;
+      if (building.kind === "mine" || building.kind === "farm") continue;
       for (let y = building.ty; y < building.ty + building.h; y++) {
         for (let x = building.tx; x < building.tx + building.w; x++) {
           if (x >= 0 && y >= 0 && x < this.map.width && y < this.map.height) {

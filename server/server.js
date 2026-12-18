@@ -160,12 +160,23 @@ function deserializeWorld(data) {
     const covered = world.buildings.some(
       (building) =>
         building.kind !== "mine" &&
+        building.kind !== "farm" &&
         node.tx >= building.tx &&
         node.tx < building.tx + building.w &&
         node.ty >= building.ty &&
         node.ty < building.ty + building.h
     );
     if (!covered) world.blocked[node.ty * map.width + node.tx] = 0;
+  }
+  // Поля ферм проходимы (в старых сохранениях клетки могли остаться закрытыми).
+  for (const building of world.buildings) {
+    if (building.kind !== "farm") continue;
+    for (let y = building.ty; y < building.ty + building.h; y++) {
+      for (let x = building.tx; x < building.tx + building.w; x++) {
+        if (x < 0 || y < 0 || x >= map.width || y >= map.height) continue;
+        world.blocked[y * map.width + x] = 0;
+      }
+    }
   }
   return world;
 }
@@ -507,6 +518,7 @@ function snapshotMessage(room, fullResources = false) {
       maxHp: unit.maxHp,
       carry: unit.carry,
       carryType: unit.carryType,
+      hidden: Boolean(unit.hidden),
       task: unit.task?.type || null,
       moving: unit.path.length > 0
     })),
