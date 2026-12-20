@@ -26,7 +26,8 @@ async function load() {
     };
     img.onerror = () => resolve();
     img.decoding = "async";
-    img.src = new URL(`${key}.png`, BASE).href;
+    const ext = meta.assets?.[key]?.ext || "png";
+    img.src = new URL(`${key}.${ext}`, BASE).href;
   })));
 
   ready = true;

@@ -86,26 +86,14 @@ function ownerColor(world, owner) {
 
 // Проверяет, относится ли пиксель одежды к перекрашиваемой области юнита.
 function unitClothPixel(unitType, hue, sat, val) {
-  if (unitType === "archer") {
-    return hue > 65 && hue < 170 && sat > 0.22 && val > 0.12;
+  if (unitType === "archer" || unitType === "militia" || unitType === "lightCavalry" || unitType === "horseArcher") {
+    return hue > 70 && hue < 190 && sat > 0.12 && val > 0.08;
   }
-  if (unitType === "swordsman") {
-    return hue > 5 && hue < 45 && sat > 0.45 && val > 0.30;
-  }
-  if (unitType === "horseArcher") {
-    return hue > 65 && hue < 170 && sat > 0.22 && val > 0.12;
-  }
-  if (unitType === "knight") {
-    return hue > 5 && hue < 42 && sat > 0.68 && val > 0.48;
-  }
-  if (unitType === "lightCavalry") {
-    return hue > 26 && hue < 52 && sat > 0.15 && sat < 0.55 && val > 0.40;
-  }
-  if (unitType === "militia") {
-    return hue > 25 && hue < 50 && sat > 0.14 && sat < 0.55 && val > 0.38;
+  if (unitType === "swordsman" || unitType === "knight") {
+    return hue > 185 && hue < 265 && sat > 0.30 && val > 0.25;
   }
   if (unitType === "villager") {
-    return hue > 24 && hue < 52 && sat > 0.16 && sat < 0.58 && val > 0.30;
+    return hue > 10 && hue < 48 && sat > 0.24 && sat < 0.68 && val > 0.18 && val < 0.60;
   }
   return false;
 }
