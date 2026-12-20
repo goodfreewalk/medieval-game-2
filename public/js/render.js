@@ -90,19 +90,22 @@ function unitClothPixel(unitType, hue, sat, val) {
     return hue > 65 && hue < 170 && sat > 0.22 && val > 0.12;
   }
   if (unitType === "swordsman") {
-    return hue > 5 && hue < 40 && sat > 0.42 && val > 0.30;
+    return hue > 5 && hue < 45 && sat > 0.45 && val > 0.30;
   }
-  if (unitType === "horseArcher" || unitType === "knight") {
-    return hue > 5 && hue < 40 && sat > 0.48 && val > 0.38;
+  if (unitType === "horseArcher") {
+    return hue > 65 && hue < 170 && sat > 0.22 && val > 0.12;
+  }
+  if (unitType === "knight") {
+    return hue > 5 && hue < 42 && sat > 0.68 && val > 0.48;
   }
   if (unitType === "lightCavalry") {
-    return (hue > 330 || hue < 8) && sat > 0.55 && val > 0.32;
+    return hue > 26 && hue < 52 && sat > 0.15 && sat < 0.55 && val > 0.40;
   }
   if (unitType === "militia") {
-    return hue > 2 && hue < 32 && sat > 0.28 && val > 0.14 && val < 0.50;
+    return hue > 25 && hue < 50 && sat > 0.14 && sat < 0.55 && val > 0.38;
   }
   if (unitType === "villager") {
-    return hue > 15 && hue < 50 && sat > 0.22 && sat < 0.55 && val > 0.40;
+    return hue > 24 && hue < 52 && sat > 0.16 && sat < 0.58 && val > 0.30;
   }
   return false;
 }
