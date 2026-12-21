@@ -1,0 +1,297 @@
+# Графика и анимации юнитов (вариант A — свободные CC0-модели)
+
+Этот файл — полная шпаргалка по пайплайну спрайтов/анимаций юнитов, чтобы
+продолжать работу над графикой даже после сжатия контекста или в новом чате.
+Читать вместе с `FEEDBACK.md` (замечания владельца) и `CREDITS.md` (авторы).
+
+## 1. Где что лежит
+
+### Внешние исходники и скрипты (вне git-репозитория игры)
+- Blender: `D:/AI/blender/blender-4.5.18-windows-x64/blender.exe`
+- Персонажи: `D:/AI/models_free/oga/modular_rpg/modular_rpg_characters/human_male.blend`
+  + текстуры в `.../modular_rpg_characters/textures/`
+  (автор System G6, OpenGameArt, лицензия CC0).
+- Лошадь: `D:/AI/models_free/poly/qvTrSG9pZF_Horse.glb`
+  (Quaternius, CC0; в GLB есть лишний белый `Icosphere` — скрывается в `free_scene.py`).
+- Пропсы: `D:/AI/units/v5/props/*.glb` — `axe`, `pickaxe`, `sickle` (не используется),
+  `fishing_rod`, `bag`, `spear`, `wood_shield`, `longbow`, `quiver`,
+  `knight_sword`, `knight_shield` (вершинные цвета импортируются как Color Attribute).
+- Скрипты пайплайна (рабочая копия, менять здесь):
+  - `D:/AI/units/free_scene.py` — открывает `human_male.blend`, чинит legacy-материалы
+    (Principled + Image Texture), добавляет Armature-модификаторы одежде, импортирует
+    пропсы и лошадь, ставит свет/камеру/EEVEE.
+  - `D:/AI/units/render_free_sprites.py` — главный скрипт: конфиги юнитов/действий,
+    запекание анимаций, поза всадника, привязка/ориентация пропсов, рендер PNG-кадров.
+  - `D:/AI/units/package_free_game.py` — собирает PNG-кадры в WebP-листы и обновляет
+    `public/assets/aoe1/meta.json`, `anim/<unit>/<action>.webp`, `unit/<unit>.png`.
+  - `D:/AI/units/check_free_frames.py` — проверка полноты/непустоты/обрезания всех
+    отрендеренных кадров (`total frames ... issues 0`).
+  - `D:/AI/units/make_sheet.py` — быстрые контактные листы для визуальной проверки.
+  - Прочие отладочные скрипты (`debug_*.py`, `inspect_*.py`, `test_tint_free.py`) —
+    можно использовать как примеры; на игру не влияют.
+- Сырые кадры рендера: `D:/AI/units/free_render/<unit>/<action>/d01..d08_f00...png`
+  и `_body_ref.png` (эталонный кадр для масштаба тела). Лог: `D:/AI/units/free_render.log`.
+
+### В репозитории игры `C:/AI/medieval-game-2` (рабочая ветка `test`, прод отдельно)
+- `public/assets/aoe1/anim/<unit>/<action>.webp` — листы 8 направлений × N кадров.
+- `public/assets/aoe1/unit/<unit>.png` — статичные спрайты (256×256).
+- `public/assets/aoe1/meta.json` — метаданные всех ассетов (`anim/...`, `unit/...`).
+- `public/js/render.js` — отрисовка юнитов, выбор действия (`attack` / `attack_walk`),
+  `unitClothPixel` (правила командного цвета), `drawTintedFrame`.
+- `public/js/art.js` — загрузка спрайтов/листов, поддерживает поле `ext` (`webp`/`png`).
+- `public/js/build.js` — версия сборки (сейчас `2026.12.21-m44`).
+- `server/server.js` — снимок состояния: у юнита в snapshot добавлено поле `cooldown`
+  (нужно для выбора `attack_walk` в онлайне).
+- `public/units-v5/anim/index.html` — страница крупного предпросмотра (НЕ в git,
+  лежит в рабочей копии и раздаётся локальным сервером `tools/variants-server.mjs`
+  на порту 8095: `http://192.168.1.139:8095/units-v5/anim/`). При правках ассетов
+  обновлять и её списки действий/подписи.
+- `FEEDBACK.md` — журнал замечаний владельца (последние пункты 128–135).
+- `CREDITS.md` — авторы и лицензии.
+
+## 2. Юниты и их действия (конфиг `UNITS` в `render_free_sprites.py`)
+
+Оси персонажа в Blender: `+X` — влево, `-Y` — вперёд (лицом к камере при d1),
+`+Z` — вверх. Рост персонажа ~4.4, масштаб старых пропсов `S = 4.67`.
+
+| Юнит | Одежда/голова | Особенности | Действия (файл действия: имя экшена, кадров, пропсы, лошадь) |
+|---|---|---|---|
+| `villager` | `human_male_light_armor_3`, light_boots, light_gloves, hair_1, head_default | — | walk: `walk_cycle` 8; attack: `baked_attack_melee` 10 [`axe_R`]; attack_walk: `baked_attack_melee_walk` 10 [`axe_R`]; fish: `baked_fish` 8 [`rod_R`]; harvest: `baked_gather` 8 [] (серпа нет); axe: `baked_swing8` 8 [`axe_R`]; pickaxe: `baked_swing8` 8 [`pickaxe_R`]; carry: `walk_cycle` 8 [`bag_back`]; death: `baked_death` 8 [] |
+| `militia` | medium_armor, medium_boots, medium_gloves, hide_hair | — | walk: `walk_cycle` 8 [`spear_R`,`wood_shield_L`]; attack: `baked_spear_thrust` 10; attack_walk: `baked_spear_thrust_walk` 10; death: `baked_death_militia` 8 (те же пропсы) |
+| `archer` | medium_armor/boots/gloves/helmet, hide_hair | — | walk: `walk_cycle` 8 [`bow_back`,`quiver_back`]; attack: `baked_attack_bow` 10 [`bow_L`,`quiver_back`]; attack_walk: `baked_attack_bow_walk` 10; death: `baked_death` 8 (те же пропсы) |
+| `swordsman` | heavy_armor/boots/gloves/helmet, hide_hair | — | walk: `walk_cycle` 8 [`sword_hip`,`knight_shield_L`]; attack: `baked_attack_melee` 10 [`sword_R`,`knight_shield_L`]; attack_walk: `baked_attack_melee_walk` 10; death: `baked_death` 8 (те же пропсы) |
+| `lightCavalry` | light_armor_4, light_boots, light_gloves, hair_1 | `horse_color: brown`; ткань `light_armor_4` тонируется в зелёный (0.50, 0.82, 0.46) | walk: `ride_idle_melee` 8 [`mounted_spear_shield`] + `horse_walk_8`; attack: `ride_spear_thrust` 10 [`spear_R`,`wood_shield_L`] + `horse_idle_10`; attack_walk: то же + `horse_walk_10`; death: `ride_idle_melee` 8 + `horse_death_8` |
+| `horseArcher` | medium_armor/boots/gloves/helmet, hide_hair | `horse_color: dark` | walk: `ride_idle_bow` 8 [`mounted_bow`] + `horse_walk_8`; attack: `ride_attack_bow` 10 [`bow_L`,`quiver_back`] + `horse_idle_10`; attack_walk: то же + `horse_walk_10`; death: `ride_idle_bow` 8 + `horse_death_8` |
+| `knight` | heavy_armor/boots/gloves/helmet, hide_hair | `horse_color: gray` | walk: `ride_idle_melee` 8 [`sword_hip`,`knight_shield_L`] + `horse_walk_8`; attack: `ride_attack_melee` 10 [`sword_R`,`knight_shield_L`] + `horse_idle_10`; attack_walk: то же + `horse_walk_10`; death: `ride_idle_melee` 8 + `horse_death_8` |
+
+`mounted_spear_shield` → `['spear_R','wood_shield_L']`, `mounted_bow` → `['bow_L','quiver_back']`,
+`mounted_sword_shield` → `['sword_R','knight_shield_L']`.
+
+## 3. Анимации: как запекаются (`prepare_actions`)
+
+Базовые экшены из `human_male.blend` (всего ~45) запекаются в новые действия
+с фиксированным числом кадров (ключи на кадрах 1..N, линейная интерполяция):
+- `walk_cycle` ← `human_male_run`, 8 кадров, `include_end=False`, `attenuate=True`
+  (ноги/руки 0.50, торс/голова 0.42, смещения 0.40). После запекания
+  `make_cyclic_action(..., 8)` добавляет ключ кадр 9 = кадр 1 (для выборки цикла
+  в комбинированных атаках).
+- `baked_attack_melee` ← `human_male_cast_main_hand_melee` 10 кадров.
+- `baked_spear_thrust` ← `human_male_cast_main_hand_melee_2` 10 кадров (выпад вперёд).
+- `baked_swing8` ← `human_male_cast_main_hand_melee` 8 кадров (топор/кирка).
+- `baked_attack_bow` ← `human_male_cast_two_handed_bow` 10 кадров.
+- `baked_attack_melee_walk` / `baked_spear_thrust_walk` / `baked_attack_bow_walk` —
+  `bake_walk_attack`: верх тела (все кости кроме `LEG_BONES`) из соответствующей
+  атаки (10 кадров), а `LEG_BONES` (`pelvis`, ноги, стопы, пальцы, пятки) — из
+  `walk_cycle`, выборка на кадрах `1 + i*8/10` (цикл замкнут ключом 9).
+- `baked_gather` ← `human_male_gathering` 8 (`include_end=False`).
+- `baked_fish` ← `human_male_idle_combat_main_hand_melee` 8.
+- `baked_death` ← `human_male_death` 8.
+- `baked_death_militia` — особая: кадр 1 = поза `walk_cycle` кадр 1 (копьё вверх,
+  как в ходьбе), кадры 2..8 = `baked_death` кадры 2..8 (падение).
+- Всадниковые (только верх тела, `upper_only=True`, `LEG_BONES` исключены):
+  `ride_idle_melee` ← `idle_combat_main_hand_melee` 8; `ride_attack_melee` ←
+  `cast_main_hand_melee` 10; `ride_spear_thrust` ← `cast_main_hand_melee_2` 10;
+  `ride_idle_bow` ← `idle_combat_two_handed_bow` 8; `ride_attack_bow` ←
+  `cast_two_handed_bow` 10.
+- Лошадь Quaternius: `horse_walk_8` (`AnimalArmature|Walk`, 8, без конца),
+  `horse_walk_10` (Walk, 10, без конца), `horse_idle_10` (`AnimalArmature|Idle`,
+  10, без конца), `horse_gallop_10` (Gallop, 10, запасной), `horse_death_8`
+  (`AnimalArmature|Death`, 8, с концом).
+
+### Всадник: посадка и ноги
+- `setup_mounted_rider` каждый кадр ставит `pelvis` в покой, а ноги — верхом:
+  `RIDER_LEG_TARGETS` (направления костей в осях персонажа):
+  - бёдра L/R: `(±0.43, -0.55, -0.70)` — вперёд, в стороны и вниз;
+  - голени L/R: `(∓0.04, +0.33, -0.99)` — вниз, чуть назад/внутрь;
+  - стопы L/R: `(±0.05, -0.93, -0.36)` — носками вперёд-вниз.
+  Повороты считаются через `rotation_difference` от rest-направления кости и
+  переводятся в локальный `rotation_quaternion`.
+- Посадка: `arm.matrix_world = (horse_arm.matrix_world @ hp.matrix) @ rider_offset`,
+  `hp` = кость `Torso` (fallback `Body`), `rider_offset = M_horse(frame1)^-1 @
+  Translation((0, 0.22, seat_z))`.
+- `mounted_seat_z(ctx, action)` подбирает высоту по спине лошади в кадре 1
+  (`horse_back_top`: max z вершин меша лошади при `|x|<0.35`, `-0.3<=y<=0.7`):
+  `seat_z = 1.25 + (top - 3.296)`; для `attack`/`attack_walk` дополнительно `+0.06`
+  (владелец просил в атаке посадить чуть выше, чтобы лошадь не перекрывала ноги
+  и низ спины). Ориентиры: Walk top≈3.296 → seat 1.25; Idle top≈3.588 → seat≈1.54
+  (+0.06 в атаке ≈1.60); Death top≈3.589 → seat≈1.54.
+
+## 4. Пропсы: привязка и ориентации
+
+`GRIPS` / `SCALES` — точка хвата и масштаб; `ROTS` — только для жёстких
+`fs.attach_prop` (`longbow`, `quiver`, `bag`).
+
+Локальные оси пропов (важно для поворотов):
+- `axe`: `+Z` — рукоять к голове, `+X` — лезвие (обух в `-X`);
+- `pickaxe`: `+Z` — рукоять к голове, кирка симметрична по `±X`;
+- `spear`: `+Z` — остриё, `-Z` — древко;
+- `knight_sword`: `+Z` — остриё, `±X` — перекрестье/ширина клинка, `Y` — плоскость;
+- `fishing_rod`: `+Z` — удилище к кончику, локальный `-Y` — сторона лески/поплавка;
+- `wood_shield`: плоскость XZ, лицевая сторона/босс — `-Y`;
+- `knight_shield`: плоскость XZ, узкий низ — `-Z`, лицевая сторона — `-Y`;
+- `longbow`: плечи `±Z`, рукоять в локальном `(-0.27, 0, 0)`.
+
+Типы привязки (`build_props` + `update_props(atts, arm, frame)`):
+- `rigid` (`fs.attach_prop` / `make_rigid_euler`) — жёстко к кости (лук в руке,
+  колчан/лук за спиной, мешок, `sword_hip`, щиты в смерти, копьё в смерти конницы).
+- `rigid_ref` (`make_rigid_ref`) — жёстко к руке, но ориентация в опорном кадре
+  задана `R_target` в осях персонажа: `R_rest = Q_ref^-1 @ R_target`, где
+  `Q_ref` — поворот кости в опорном кадре. Используется: топор/кирка
+  (`R_AXE_SAGITTAL`, ref 9 для `baked_attack_melee*`, 8 для `baked_swing8`);
+  меч (`R_SWORD_FORWARD`, ref 9).
+- `aimed` (`make_aimed`) — точка хвата следует за костью (`pb.head + offset`),
+  ориентация постоянна в осях персонажа (у конных — в локальных осях всадника,
+  т.к. умножается на `arm.matrix_world`). Используется: щиты в walk/attack/
+  attack_walk; копьё в walk/attack/attack_walk; удочка; меч рыцаря в walk (не исп.).
+- `aimed` + `anim` — `anim_militia_death_spear(frame)`: t = smoothstep((frame-1)/7);
+  `slerp(identity, R_SPEAR_DEATH)`, хват `GRIPS['spear']`→`SPEAR_DEATH_GRIP`,
+  смещение `(0,0,0)`→`(-0.12, 0, -0.16)`. Так смерть ополченца начинается с
+  вертикального копья (как в ходьбе) и заканчивается копьём в руке в стороне.
+
+Ключевые константы ориентации (оси персонажа `+X` влево, `-Y` вперёд, `+Z` вверх):
+- `R_TIP_FORWARD = Rx(88°)` — копьё остриём вперёд (пеший ополченец attack/attack_walk).
+- `R_SPEAR_MOUNT = mat_from_axes((1,0,0), (-0.38,-0.90,-0.20))` — конный выпад:
+  остриё вперёд-вправо-вниз, чтобы копьё было видно из-за корпуса лошади
+  (`lightCavalry` attack/attack_walk).
+- `R_SWORD_FORWARD = mat_from_axes((0,0,-1), (0,-1,0.09))` — меч остриём вперёд,
+  лезвием (узкой частью) вниз-вперёд (мечник и рыцарь attack/attack_walk).
+- `R_AXE_SAGITTAL = mat_from_axes((0,0.42,-0.91), (0,-0.91,-0.42))` — топор/кирка
+  в плоскости корпуса: рукоять вперёд-вниз, лезвие/острая часть внизу-назад
+  (крестьянин attack/attack_walk/axe/pickaxe). Раньше лезвие было вверху —
+  владелец указал, что бил обухом.
+- `R_ROD_FISH = Rx(70°)` — удилище вперёд-вверх, поплавок вниз.
+- `R_SHIELD_KNIGHT = Ry(+12°)` — щит вертикально, узкой стороной вниз, чуть более
+  90° по часовой (мечник/рыцарь walk/attack/attack_walk); смещение вперёд-влево:
+  `wood_shield` offset `(-0.12, -0.35, 0)`, `knight_shield` offset `(-0.20, -0.35, 0)`.
+- `R_SPEAR_DEATH = mat_from_axes((0,0,-1), (-1,0,0))`, `SPEAR_DEATH_GRIP=(0,0,-0.85)`.
+- Крестьянин `harvest` — пропсов нет (сбор руками). `rod_R` offset `(0,-0.10,0)`.
+- `lightCavalry` attack/attack_walk: копьё `R_SPEAR_MOUNT`, offset `(-0.05, 0, 0.05)`.
+
+Командный цвет в рендере: у `lightCavalry` материал `light_armor_4` умножается на
+зелёный (0.50, 0.82, 0.46), у остальных сбрасывается в (1,1,1) (см.
+`apply_material_tint`). В игре перекраска — `unitClothPixel` в `render.js`.
+
+## 5. Камера, разрешение, направления
+
+- Направления `DIRS = [0,45,90,135,180,225,270,315]`, камера `az = -yaw`,
+  `el_deg = 18`, ортографическая; `d1` — вид спереди (на камеру), далее по кругу.
+- Пешие: кадр 640×640, `center=(0,0,2.0)`, `ortho=8.0`; для `militia`
+  `attack`/`attack_walk` `center=(0,-0.25,2.0)` (чтобы копьё на выпаде не обрезалось).
+- Конные: 640×640, `center=(0,-0.2,2.6)`, `ortho=9.2`; смерть конных: 904×904,
+  `center=(0,0,2.0)`, `ortho=13.0`.
+- Фон прозрачный (`film_transparent=True`), PNG RGBA.
+- Быстрый тест (`--quick`): 420×420, только направления d1/d2 (yaw 0/90), кадры
+  `[1, nframes//2, nframes]`.
+
+## 6. Команды пайплайна
+
+Запускать из PowerShell; `$bl = 'D:\AI\blender\blender-4.5.18-windows-x64\blender.exe'`.
+
+Быстрый тест конкретных юнитов/действий (результат в temp):
+```powershell
+& $bl -b --python D:/AI/units/render_free_sprites.py -- --quick --only militia,lightCavalry --actions attack,attack_walk --out C:/Users/mihin/AppData/Local/Temp/opencode/free-test
+```
+Сборка контактного листа:
+```powershell
+& 'C:\AI\lora-train\venv\Scripts\python.exe' D:/AI/units/make_sheet.py <root> <out.jpg> "militia:attack:2:0,militia:attack:2:9,..."
+```
+
+Полный рендер (ВАЖНО: запускать каждый юнит отдельным процессом Blender —
+при рендере всех юнитов в одном процессе накапливается состояние сцены/арматуры
+и ранее ломалась посадка всадников; перед запуском удалить `free_render`):
+```powershell
+Remove-Item D:\AI\units\free_render -Recurse -Force -ErrorAction SilentlyContinue
+$bl='D:\AI\blender\blender-4.5.18-windows-x64\blender.exe'
+$units='villager','militia','archer','swordsman','lightCavalry','horseArcher','knight'
+foreach($u in $units){ & $bl -b --python D:/AI/units/render_free_sprites.py -- --only $u 2>&1 | Tee-Object -FilePath D:\AI\units\free_render.log -Append | Select-String -Pattern '^done |FREE RENDER|Error|Traceback' | ForEach-Object { $_.Line } }
+```
+Проверка кадров и упаковка в игру:
+```powershell
+& 'C:\AI\lora-train\venv\Scripts\python.exe' D:/AI/units/check_free_frames.py   # ждём issues 0
+& 'C:\AI\lora-train\venv\Scripts\python.exe' D:/AI/units/package_free_game.py
+```
+Упаковщик (`package_free_game.py`): цель по высоте тела `BODY_PX = foot 192 / mounted 256`
+(в игре тело 32/46 px, зум до 2.4×), масштаб каждого действия считается от высоты
+тела в `_body_ref.png`; кадры обрезаются по общему bbox действия и пакуются в
+WebP quality 92; статичные спрайты — 256×256. `ACTIONS` в упаковщике и в
+`check_free_frames.py` должны совпадать с `UNITS` (сейчас у всех 7 юнитов есть
+`attack_walk`, 10 кадров, fps 9).
+
+Проверка игры, деплой теста и майнинг:
+```powershell
+cd C:\AI\medieval-game-2
+npm run check
+npm test
+# ветка agent/<имя> -> commit -> push -> merge --ff-only в test -> push test
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-test.ps1
+# проверить http://bitva-zamkov.ru:8081/v2/health (build m44+)
+powershell -NoProfile -Command "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; & 'C:\AI\mine.ps1' -Action both; & 'C:\AI\mine.ps1' -Action status"
+```
+Тест: `http://bitva-zamkov.ru:8081/v2/`, предпросмотр:
+`http://192.168.1.139:8095/units-v5/anim/` (локальный сервер 8095 читает
+`public/assets/aoe1/meta.json` без кэша; если в браузере старые картинки — сброс кэша).
+
+## 7. Интеграция с игрой (важно при изменении протокола)
+
+- `render.js` → `drawUnit`: `moving` = `unit.moving` или непустой путь;
+  `taskType` = строка задачи (`unit.task` строка в онлайне или `unit.task.type`
+  локально); `attackTask = taskType === "attack" || (unit.cooldown || 0) > 0`;
+  - `attacking = !moving && attackTask` → лист `anim/<unit>/attack` (стоя);
+  - `attackingWalk = moving && taskType === "attack" && (unit.cooldown||0)>0` →
+    лист `anim/<unit>/attack_walk` (атака на ходу);
+  - иначе `walk` / `carry` / `work.action`; если листа нет — fallback
+    `attack_walk → walk`, затем `attack`, затем `walk`.
+- В `server/server.js` в snapshot юнита добавлено `cooldown: unit.cooldown || 0`
+  (иначе в онлайне `attackingWalk` не сработает). `online.js` прокидывает поле
+  через `...unit`. Контрольная сумма мира уже включала `cooldown`.
+- `render.js` масштабирует кадр по `bodyH` из meta: `targetH = (mounted ? 46 : 32) * (fh / bodyH)`.
+- При изменении протокола/полей сообщений поднимать версию в `public/js/build.js`
+  (сейчас m44; история: m41 — вариант A, m42 — пропсы/щиты/посадка, m43 — выпад
+  копьём/лезвия/ноги всадников, m44 — посадка выше в атаке + `attack_walk` + cooldown).
+
+## 8. Текущее состояние (m44) и известные вопросы
+
+Сделано и проверено:
+- 7 юнитов, 8 направлений, все действия, WebP-листы, `meta.json`, статичные спрайты.
+- Крестьянин: ходьба, атака/топор (лезвие внизу), рыбалка (поплавок вниз),
+  сбор урожая без серпа, кирка вдоль удара, переноска, смерть; + `attack_walk`.
+- Ополченец: щит впереди, копьё в ходьбе вверх, атака — колющий выпад, смерть
+  из позы ходьбы с копьём вверх; + `attack_walk`.
+- Лучник: без замечаний (ходьба/атака/смерть); + `attack_walk`.
+- Мечник: щит узкой стороной вниз и впереди, меч остриём вперёд лезвием вниз;
+  + `attack_walk`.
+- Конница: всадник в седле, ноги раздвинуты и обхватывают бока; атака стоя —
+  лошадь стоит (`horse_idle_10`), всадник бьёт/стреляет; `attack_walk` — лошадь
+  идёт шагом (`horse_walk_10`); смерть — как раньше (лошадь падает, всадник
+  привязан к `Torso`); посадка в атаке поднята на ~0.35–0.4 относительно m43
+  за счёт динамического `mounted_seat_z`.
+- `attack_walk` есть у всех 7 юнитов (10 кадров, fps 9).
+
+Возможные дальнейшие шаги / известные ограничения:
+- Стилевой разрыв: низкополигональная гранёная лошадь Quaternius на фоне
+  гладких персонажей; при желании — замена/сглаживание лошади (вариант C).
+- Пересвеченные белые головки топора/кирки/наконечников (свет EEVEE + Standard).
+- Безликие лица крестьянина/ополченца (можно добавить шлем/волосы/текстуру лица).
+- Круглый деревянный щит ополченца без командного цвета (в игре тонируется одежда).
+- Смерть конных: всадник остаётся в седловой позе и падает вместе с лошадью
+  (владелец ранее считал смерть нормальной; при желании можно сделать отдельную
+  анимацию падения всадника).
+- `attack_walk` в игре включается при `moving && task === "attack" && cooldown > 0`
+  (догоняет/двигается в бою). Если владелец захочет видеть атаку-на-ходу на всём
+  подходе к цели — поменять условие в `render.js`.
+- Внешние скрипты `D:/AI/units/*.py` не в git; при переносе на другую машину их
+  нужно скопировать/восстановить (они небольшие и описаны выше).
+
+## 9. Быстрый чек-лист после правок графики
+
+1. Внести правки в `D:/AI/units/render_free_sprites.py` (или `free_scene.py`).
+2. `--quick` на затронутых юнитах/действиях, посмотреть контактный лист.
+3. Полный рендер по юнитам отдельными процессами (удалить `free_render` заранее).
+4. `check_free_frames.py` → `issues 0`.
+5. `package_free_game.py` (обновляет `anim/`, `unit/`, `meta.json`).
+6. При новых действиях/подписях обновить `public/units-v5/anim/index.html`,
+   `ACTIONS` в упаковщике/чекере, при необходимости `render.js` и `server.js`.
+7. Поднять версию в `public/js/build.js`, дописать пункт в `FEEDBACK.md`.
+8. `npm run check`, `npm test`, ветка `agent/...` → commit → merge в `test` → push →
+   `scripts/deploy-test.ps1`, проверить `/v2/health` и совпадение WebP на тесте.
+9. В конце — `C:\AI\mine.ps1 -Action both` и `-Action status` (майнинг должен быть ok).

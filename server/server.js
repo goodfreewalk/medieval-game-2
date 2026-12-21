@@ -519,6 +519,7 @@ function snapshotMessage(room, fullResources = false) {
         y: unit.y,
         hp: unit.hp,
         maxHp: unit.maxHp,
+        cooldown: unit.cooldown || 0,
         carry: unit.carry,
         carryType: unit.carryType,
         hidden: Boolean(unit.hidden),

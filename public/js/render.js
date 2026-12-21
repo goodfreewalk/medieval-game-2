@@ -1298,8 +1298,11 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0, world = null) 
     (Array.isArray(unit.path) && unit.pathIndex < unit.path.length);
   const taskType =
     typeof unit.task === "string" ? unit.task : unit.task?.type || null;
-  const attacking =
-    !moving && (taskType === "attack" || (unit.cooldown || 0) > 0);
+  const attackTask = taskType === "attack" || (unit.cooldown || 0) > 0;
+  const attacking = !moving && attackTask;
+  // Атака на ходу: юнит уже в бою (идёт перезарядка) и догоняет/двигается к цели.
+  const attackingWalk =
+    moving && taskType === "attack" && (unit.cooldown || 0) > 0;
 
   // Направление по 8 ракурсам: 0 — к камере (вниз), далее по часовой стрелке.
   // Берём дельту интерполированных координат, а не только path (в online
@@ -1363,11 +1366,13 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0, world = null) 
   const carriage = unit.type === "villager" && (unit.carry || 0) > 0 && hasSheet("carry");
   let animKind = "walk";
   if (attacking) animKind = "attack";
+  else if (attackingWalk) animKind = "attack_walk";
   else if (moving) animKind = carriage ? "carry" : "walk";
   else if (work && hasSheet(work.action)) animKind = work.action;
   else if (carriage) animKind = "carry";
   if (!hasSheet(animKind)) {
-    if (hasSheet("attack")) animKind = "attack";
+    if (animKind === "attack_walk" && hasSheet("walk")) animKind = "walk";
+    else if (hasSheet("attack")) animKind = "attack";
     else animKind = "walk";
   }
   const key = `anim/${unit.type}/${animKind}`;
