@@ -14,7 +14,7 @@ const cards = {
 };
 
 const footerStatus = document.getElementById("footerStatus");
-const actions = { v1: "Играть", v2: "Открыть разработку" };
+const actions = { v1: "Играть", v2: "Играть" };
 
 async function checkGame(id) {
   const controller = new AbortController();
@@ -59,15 +59,8 @@ async function refresh() {
   if (v1) markOnline("v1", v1);
   else markOffline("v1");
 
-  if (v2) {
-    markOnline("v2", v2);
-    cards.v2.tag.textContent = "В разработке";
-    cards.v2.tag.className = "tag tag-dev";
-  } else {
-    markOffline("v2");
-    cards.v2.tag.textContent = "В разработке";
-    cards.v2.tag.className = "tag tag-dev";
-  }
+  if (v2) markOnline("v2", v2);
+  else markOffline("v2");
 
   const online = [v1, v2].filter(Boolean).length;
   footerStatus.textContent =

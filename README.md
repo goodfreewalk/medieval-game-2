@@ -186,9 +186,18 @@ VPS `bitva-zamkov.ru` — только nginx/TLS, статический пор�
 - Деплой второй игры: `powershell -File scripts/deploy-test.ps1`
   (триггерит SYSTEM-задачу `7100-deploy-v2`)
 - После изменений в `portal/`: `powershell -File scripts/deploy-portal.ps1`
-  (портал — статика на VPS, отдельно от игр)
+  (портал — статика на VPS, синхронизируется на прод и тест, отдельно от игр)
 - Полное описание сервера: `C:\AI\general\7100.md`, деплой: `C:\AI\general\DEPLOY.md`
 - Nginx-конфиг теста: `deploy/nginx/bitva-zamkov-test.conf`
+
+## Прод
+
+- Портал: <https://bitva-zamkov.ru/>
+- Первая игра: <https://bitva-zamkov.ru/v1/> (`C:\game\prod`, pm2 `game`, порт 8080)
+- Вторая игра: <https://bitva-zamkov.ru/v2/> (`C:\game\prod2`, ветка `main`, pm2 `game2`, порт 8082)
+- Деплой прода v2: `powershell -File scripts/deploy-prod.ps1`
+  (триггерит SYSTEM-задачу `7100-deploy-prod2`); общий прод v1+v2: `C:\AI\general\deploy-prod-home.ps1`
+- Nginx-конфиг прода: `deploy/nginx/bitva-zamkov.conf`
 
 ## Проверки
 

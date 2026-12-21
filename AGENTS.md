@@ -21,7 +21,7 @@
 |---|---|---|---|
 | Локально | `http://localhost:8090/` | 8091 (`../medieval-game`) | 8092 |
 | Тест (7100) | `http://bitva-zamkov.ru:8081/` | 8091 | 8083 |
-| Прод (7100) | `https://bitva-zamkov.ru/` | 8080 | 8082 (пока не выведен) |
+| Прод (7100) | `https://bitva-zamkov.ru/` | 8080 (`/v1/`) | 8082 (`/v2/`) |
 
 Пути: `/v1/` — первая игра, `/v2/` — вторая.
 
@@ -41,11 +41,12 @@
 пакетом после отдельной команды владельца.
 
 Серверы:
-- **7100** (`DESKTOP-Q0UNAJH`, Windows) — здесь работают игры: тест v2 `C:\game\v2` (ветка `test`, pm2 `game2-test`, порт 8083), тест v1 `C:\game\v1` (pm2 `game-test`, 8091), прод v1 `C:\game\prod` (pm2 `game`, 8080). Прод v2 пока не выведен.
+- **7100** (`DESKTOP-Q0UNAJH`, Windows) — здесь работают игры: тест v2 `C:\game\v2` (ветка `test`, pm2 `game2-test`, порт 8083), тест v1 `C:\game\v1` (pm2 `game-test`, 8091), прод v1 `C:\game\prod` (ветка `main`, pm2 `game`, 8080), прод v2 `C:\game\prod2` (ветка `main`, pm2 `game2`, 8082).
 - **VPS** `root@193.124.112.208` — только nginx/TLS и статический портал; до 7100 доходит по SSH-туннелю. Полное описание: `C:\AI\general\7100.md`, деплой: `C:\AI\general\DEPLOY.md`.
 - Деплой теста v2: `scripts/deploy-test.ps1` → SYSTEM-задача `7100-deploy-v2` (git fetch + merge --ff-only + pm2 restart `game2-test`).
-- Портал: статика из `portal/` на VPS (тестовый контур — `:8081`).
-  Изменения портала синхронизировать `scripts/deploy-portal.ps1`; игровой деплой его не трогает.
+- Деплой прода v2: `scripts/deploy-prod.ps1` → SYSTEM-задача `7100-deploy-prod2` (ветка `main`, `C:\game\prod2`, pm2 restart `game2`); общий прод (v1+v2): `C:\AI\general\deploy-prod-home.ps1`.
+- Портал: статика из `portal/` на VPS: прод — `/opt/medieval-game-2/portal` (корень `https://bitva-zamkov.ru/`), тест — `/opt/medieval-game-2-test/portal` (`:8081`).
+  Изменения портала синхронизировать `scripts/deploy-portal.ps1` (обновляет оба); игровой деплой его не трогает.
 - Nginx-конфиги — в `deploy/nginx/`. Правки nginx на проде — только после финального подтверждения.
 
 ## Майнинг и локальные модели
