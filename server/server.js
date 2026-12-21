@@ -2568,7 +2568,8 @@ setInterval(() => {
 }, 30_000);
 
 wss.on("connection", (socket) => {
-  socket.meta = { roomCode: null, buildOk: false };
+  socket.meta = { roomCode: null };
+  socket.buildOk = false;
   socket.rate = { window: Date.now(), count: 0 };
   socket.isAlive = true;
   socket.on("pong", () => {
@@ -2628,7 +2629,7 @@ wss.on("connection", (socket) => {
         }
         return;
       }
-      socket.meta.buildOk = true;
+      socket.buildOk = true;
       send(socket, {
         type: "welcome",
         build: BUILD,
@@ -2642,7 +2643,7 @@ wss.on("connection", (socket) => {
       return;
     }
 
-    if (!socket.meta.buildOk) {
+    if (!socket.buildOk) {
       send(socket, {
         type: "outdated",
         build: BUILD,
