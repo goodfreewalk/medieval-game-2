@@ -39,7 +39,7 @@
 - `public/js/render.js` — отрисовка юнитов, выбор действия (`attack` / `attack_walk`),
   `unitClothPixel` (правила командного цвета), `drawTintedFrame`.
 - `public/js/art.js` — загрузка спрайтов/листов, поддерживает поле `ext` (`webp`/`png`).
-- `public/js/build.js` — версия сборки (сейчас `2026.12.21-m44`).
+- `public/js/build.js` — версия сборки (сейчас `2026.12.21-m45`).
 - `server/server.js` — снимок состояния: у юнита в snapshot добавлено поле `cooldown`
   (нужно для выбора `attack_walk` в онлайне).
 - `public/units-v5/anim/index.html` — страница крупного предпросмотра (НЕ в git,
@@ -224,7 +224,7 @@ npm run check
 npm test
 # ветка agent/<имя> -> commit -> push -> merge --ff-only в test -> push test
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-test.ps1
-# проверить http://bitva-zamkov.ru:8081/v2/health (build m44+)
+# проверить http://bitva-zamkov.ru:8081/v2/health (build m45+)
 powershell -NoProfile -Command "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; & 'C:\AI\mine.ps1' -Action both; & 'C:\AI\mine.ps1' -Action status"
 ```
 Тест: `http://bitva-zamkov.ru:8081/v2/`, предпросмотр:
@@ -246,10 +246,11 @@ powershell -NoProfile -Command "[Console]::OutputEncoding=[System.Text.Encoding]
   через `...unit`. Контрольная сумма мира уже включала `cooldown`.
 - `render.js` масштабирует кадр по `bodyH` из meta: `targetH = (mounted ? 46 : 32) * (fh / bodyH)`.
 - При изменении протокола/полей сообщений поднимать версию в `public/js/build.js`
-  (сейчас m44; история: m41 — вариант A, m42 — пропсы/щиты/посадка, m43 — выпад
-  копьём/лезвия/ноги всадников, m44 — посадка выше в атаке + `attack_walk` + cooldown).
+  (сейчас m45; история: m41 — вариант A, m42 — пропсы/щиты/посадка, m43 — выпад
+  копьём/лезвия/ноги всадников, m44 — посадка выше в атаке + `attack_walk` + cooldown,
+  m45 — фиксы ревью: камера/hover по размеру карты, гейт BUILD, страховка сервера, кэш saves).
 
-## 8. Текущее состояние (m44) и известные вопросы
+## 8. Текущее состояние (m45) и известные вопросы
 
 Сделано и проверено:
 - 7 юнитов, 8 направлений, все действия, WebP-листы, `meta.json`, статичные спрайты.

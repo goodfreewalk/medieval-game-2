@@ -45,7 +45,11 @@ export function createInput(canvas, camera, getView, handlers = {}) {
     const x = Math.floor(tile.x);
     const y = Math.floor(tile.y);
 
-    state.hover = x >= 0 && y >= 0 && x < MAP_W && y < MAP_H ? { x, y } : null;
+    const inside =
+      typeof camera.containsTile === "function"
+        ? camera.containsTile(x, y)
+        : x >= 0 && y >= 0 && x < (camera.mapWidth ?? MAP_W) && y < (camera.mapHeight ?? MAP_H);
+    state.hover = inside ? { x, y } : null;
   }
 
   function pinchInfo() {

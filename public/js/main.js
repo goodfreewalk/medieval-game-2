@@ -53,7 +53,7 @@ import { Camera } from "./camera.js";
 import { WorldRenderer } from "./render.js";
 import { onArtReady } from "./art.js";
 import { createInput } from "./input.js";
-import { connectNetwork, sendMessage } from "./network.js";
+import { connectNetwork, sendMessage, stopNetwork } from "./network.js";
 import { OnlineMatch } from "./online.js";
 import { worldToScreen, screenToWorld } from "./view.js";
 import { tileToProjected } from "./shared/iso.js";
@@ -1326,6 +1326,7 @@ function resetMap(seed = 20261208, width = 64, height = 64, spawns = null) {
   map.maxPlayers = fresh.maxPlayers;
   map.fishSites = fresh.fishSites;
   map.ponds = fresh.ponds;
+  camera.setMapSize(fresh.width, fresh.height);
 }
 
 function helperState() {
@@ -1648,6 +1649,19 @@ function updateNetText(status) {
   }
   netDot.title = text;
   netDot.setAttribute("aria-label", text);
+}
+
+function handleGameOutdated(message) {
+  const serverVersion = message.build || message.serverBuild || "?";
+  const clientVersion = message.clientBuild || BUILD;
+  serverBuild = serverVersion;
+  const text = t("net.outdated", { server: serverVersion, client: clientVersion });
+  netDot.className = "dot offline";
+  netDot.title = text;
+  netDot.setAttribute("aria-label", text);
+  setMenuStatus(text);
+  showToast(text, 10000);
+  stopNetwork();
 }
 
 function refreshLanguageUI() {
@@ -2392,7 +2406,7 @@ setInterval(() => {
   if (!startMenu.classList.contains("hidden")) {
     sendMessage({ type: "listSaves" });
   }
-}, 3000);
+}, 5000);
 
 showModes();
 
@@ -3455,11 +3469,25 @@ connectNetwork({
   onMessage(message) {
     switch (message.type) {
       case "hello":
+        if (message.build && `${message.build}` !== BUILD) {
+          handleGameOutdated({ build: `${message.build}`, clientBuild: BUILD });
+          break;
+        }
         if (message.build) {
           serverBuild = `${message.build}`;
           updateNetText("online");
           sendMessage({ type: "listSaves" });
         }
+        break;
+
+      case "welcome":
+        if (message.build && `${message.build}` !== BUILD) {
+          handleGameOutdated({ build: `${message.build}`, clientBuild: BUILD });
+        }
+        break;
+
+      case "outdated":
+        handleGameOutdated(message);
         break;
 
       case "roomCreated":

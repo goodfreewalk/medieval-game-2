@@ -86,6 +86,7 @@ const DICTIONARIES = {
     "net.onlineShort": "онлайн",
     "net.connectingShort": "подключение…",
     "net.offlineShort": "нет связи",
+    "net.outdated": "Версия игры устарела — обновите страницу (сервер {server}, у вас {client})",
 
     "name.placeholder": "Ваше имя",
     "player.default": "Игрок",
@@ -432,6 +433,7 @@ const DICTIONARIES = {
     "net.onlineShort": "online",
     "net.connectingShort": "connecting…",
     "net.offlineShort": "offline",
+    "net.outdated": "Game version is outdated — reload the page (server {server}, yours {client})",
 
     "name.placeholder": "Your name",
     "player.default": "Player",

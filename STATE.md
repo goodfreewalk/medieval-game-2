@@ -1,8 +1,12 @@
 # STATE — medieval-game-2
 
 ## Milestone
-M8 (прод) выведен 2026-12-21: портал на `https://bitva-zamkov.ru/`, `/v1/` (v1) и `/v2/` (v2, сборка m44).
+M8 (прод) выведен 2026-12-21: портал на `https://bitva-zamkov.ru/`, `/v1/` (v1) и `/v2/` (v2, сборка m45).
 На тесте и проде онлайн 1v1/2v2 с лобби и переподключением.
+Исправления по ревью (m45): камера и hover используют реальный размер карты (quad 80×80,
+hex 96×96), гейт несовпадения BUILD при входе (сервер + клиент), обработчики
+`uncaughtException`/`unhandledRejection`, кэш `listSaves` с TTL и опрос раз в 5 с,
+`tickTowers` итерирует по копии зданий, README приведён к текущему состоянию.
 
 ## Сделано
 - Публичный репозиторий: https://github.com/goodfreewalk/medieval-game-2

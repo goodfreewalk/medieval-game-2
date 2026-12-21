@@ -2465,7 +2465,8 @@ function towerTarget(world, tower, range) {
 }
 
 function tickTowers(world) {
-  for (const tower of world.buildings) {
+  // Итерируем по копии: damageTarget может удалить здание из world.buildings.
+  for (const tower of [...world.buildings]) {
     if (tower.kind !== "tower" || !isBuildingComplete(tower)) continue;
     const def = BUILDING_DEFS.tower;
     if ((tower.towerCooldown || 0) > 0) {
@@ -2488,7 +2489,8 @@ function tickTowers(world) {
   }
 }
 
-function tickCombat(world) {  for (const unit of world.units) {
+function tickCombat(world) {
+  for (const unit of world.units) {
     if (unit.cooldown > 0) unit.cooldown--;
   }
 

@@ -50,6 +50,15 @@ const SAVES_DIR = process.env.SAVES_DIR
 
 fs.mkdirSync(SAVES_DIR, { recursive: true });
 
+// Последний страховочный обработчик: логируем необработанные ошибки, не роняя
+// процесс со всеми активными комнатами (pm2 всё равно перезапустит при падении).
+process.on("uncaughtException", (error) => {
+  console.error("[v2] uncaughtException:", error);
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("[v2] unhandledRejection:", reason);
+});
+
 const MAX_PLAYERS = 6;
 const MAX_SPECTATORS = 4;
 const MAX_ROOMS = 50;
@@ -193,7 +202,18 @@ function readSave(code) {
   }
 }
 
+const SAVES_CACHE_TTL_MS = 1500;
+let savesCache = { at: 0, saves: [] };
+
+function invalidateSavesCache() {
+  savesCache.at = 0;
+}
+
 function listSaves() {
+  const now = Date.now();
+  if (savesCache.at && now - savesCache.at < SAVES_CACHE_TTL_MS) {
+    return savesCache.saves;
+  }
   cleanOldSaves();
   try {
     const files = fs.readdirSync(SAVES_DIR).filter((file) => file.endsWith(".json"));
@@ -235,9 +255,11 @@ function listSaves() {
       }
     }
     saves.sort((first, second) => second.savedAt - first.savedAt);
-    return saves.slice(0, MAX_SAVES);
+    const result = saves.slice(0, MAX_SAVES);
+    savesCache = { at: now, saves: result };
+    return result;
   } catch {
-    return [];
+    return savesCache.saves;
   }
 }
 
@@ -1464,6 +1486,7 @@ function handleSaveGame(socket, room, player) {
 
   try {
     fs.writeFileSync(savePath(room.code), JSON.stringify(save));
+    invalidateSavesCache();
     cleanOldSaves();
     send(socket, {
       type: "saveOk",
@@ -1515,6 +1538,7 @@ function handleDeleteSave(socket, message) {
   }
   try {
     fs.unlinkSync(savePath(code));
+    invalidateSavesCache();
     send(socket, { type: "saveDeleted", roomCode: code });
   } catch (error) {
     send(socket, { type: "error", message: `Не удалось удалить сохранение: ${error.message}` });
@@ -2544,7 +2568,7 @@ setInterval(() => {
 }, 30_000);
 
 wss.on("connection", (socket) => {
-  socket.meta = { roomCode: null };
+  socket.meta = { roomCode: null, buildOk: false };
   socket.rate = { window: Date.now(), count: 0 };
   socket.isAlive = true;
   socket.on("pong", () => {
@@ -2590,6 +2614,21 @@ wss.on("connection", (socket) => {
     }
 
     if (message.type === "clientHello") {
+      if (message.build !== BUILD) {
+        send(socket, {
+          type: "outdated",
+          build: BUILD,
+          clientBuild: typeof message.build === "string" ? message.build : null,
+          message: "Версия игры устарела — обновите страницу"
+        });
+        try {
+          socket.close(4001, "build mismatch");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      socket.meta.buildOk = true;
       send(socket, {
         type: "welcome",
         build: BUILD,
@@ -2600,6 +2639,21 @@ wss.on("connection", (socket) => {
           maxPlayers: preset.maxPlayers
         }))
       });
+      return;
+    }
+
+    if (!socket.meta.buildOk) {
+      send(socket, {
+        type: "outdated",
+        build: BUILD,
+        clientBuild: null,
+        message: "Версия игры устарела — обновите страницу"
+      });
+      try {
+        socket.close(4001, "build mismatch");
+      } catch {
+        // ignore
+      }
       return;
     }
 
