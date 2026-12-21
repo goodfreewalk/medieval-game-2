@@ -1653,9 +1653,12 @@ function updateNetText(status) {
 
 function handleGameOutdated(message) {
   const serverVersion = message.build || message.serverBuild || "?";
-  const clientVersion = message.clientBuild || BUILD;
+  const clientVersion = message.clientBuild || null;
   serverBuild = serverVersion;
-  const text = t("net.outdated", { server: serverVersion, client: clientVersion });
+  const text =
+    clientVersion && clientVersion !== serverVersion
+      ? t("net.outdated", { server: serverVersion, client: clientVersion })
+      : t("net.outdatedUnknown");
   netDot.className = "dot offline";
   netDot.title = text;
   netDot.setAttribute("aria-label", text);

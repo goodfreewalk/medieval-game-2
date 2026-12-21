@@ -25,8 +25,10 @@ function connect() {
   socket.onopen = () => {
     reconnectAttempts = 0;
     awaitingPong = false;
-    handlers.onStatus("online", "сервер онлайн");
+    // Сначала подтверждаем версию сборки: сервер до clientHello не принимает
+    // остальные сообщения (rejoinRoom/listSaves и т.п.), иначе гейт BUILD их отклонит.
     socket.send(JSON.stringify({ type: "clientHello", build: BUILD }));
+    handlers.onStatus("online", "сервер онлайн");
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
