@@ -25,10 +25,11 @@ function hexSeats() {
 test("карты рассчитаны на 2, 4 и 6 мест", () => {
   assert.deepEqual(
     MAP_PRESETS.map((preset) => preset.maxPlayers),
-    [2, 4, 6]
+    [2, 4, 4, 6]
   );
   assert.equal(createPresetMap("duel").spawns.length, 2);
   assert.equal(createPresetMap("quad").spawns.length, 4);
+  assert.equal(createPresetMap("frontier").spawns.length, 4);
   assert.equal(createPresetMap("hex").spawns.length, 6);
 });
 

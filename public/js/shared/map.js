@@ -78,6 +78,19 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337, options = 
 
   for (const spawn of spawns) clearStart(spawn.x, spawn.y);
 
+  // Дополнительные центральные площадки (режим «Набеги» и карта «Приграничье»).
+  const camps = options.camps || [];
+  for (const camp of camps) clearStart(camp.x, camp.y);
+
+  // Гарантированно проходимые площадки у краёв карты (например, для волн набегов).
+  for (const area of options.clearAreas || []) {
+    for (let y = Math.max(0, area.y); y < Math.min(height, area.y + area.h); y++) {
+      for (let x = Math.max(0, area.x); x < Math.min(width, area.x + area.w); x++) {
+        tiles[indexOf(width, x, y)] = TERRAIN.GRASS;
+      }
+    }
+  }
+
   // Небольшие пруды рядом с каждой базой: рыбу можно ловить с первых минут.
   function pond(cx, cy, radius) {
     const span = Math.ceil(radius) + 1;
@@ -107,6 +120,11 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337, options = 
     ponds.push({ x: px, y: py });
   }
 
+  for (const pondDef of options.campPonds || []) {
+    pond(pondDef.x, pondDef.y, pondDef.radius || 2.6);
+    ponds.push({ x: pondDef.x, y: pondDef.y });
+  }
+
   function placeResource(type, count) {
     let placed = 0;
     let guard = 0;
@@ -129,6 +147,11 @@ export function createMap(width = MAP_W, height = MAP_H, seed = 1337, options = 
     blob(Math.min(width - 3, spawn.x + 7), spawn.y, 2, TERRAIN.FOREST, 90);
   }
   blob(Math.floor(width / 2), Math.floor(height / 2), 2, TERRAIN.BERRY, 70);
+
+  // Ресурсы вокруг дополнительных площадок.
+  for (const item of options.campBlobs || []) {
+    blob(item.x, item.y, item.radius || 2, item.type, item.chance ?? 100);
+  }
 
   // Рудные клетки — только обычные 1×1. Богатых месторождений 2×2 больше нет.
   placeResource(TERRAIN.GOLD, 4 + maxPlayers);

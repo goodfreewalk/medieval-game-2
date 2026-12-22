@@ -25,6 +25,8 @@
     <span class="res res-pop" data-i18n-title="res.population"><span class="res-icon population" data-icon="population"></span><b id="resPop">0/0</b><small data-i18n="res.short.population">чел.</small></span>
   </div>
 
+  <div id="raidHud" class="hud hud-raids hidden"></div>
+
   <div id="managerMenu" class="hud helper-menu hidden"></div>
   <div id="warlordMenu" class="hud helper-menu hidden"></div>
   <div id="organizerMenu" class="hud helper-menu organizer-menu hidden"></div>
@@ -109,6 +111,12 @@
       <div id="lobbyPanel" class="start-section hidden">
         <div class="lobby-code"><span data-icon="castle"></span><span data-i18n="room.label">Комната</span> <b id="lobbyCode">—</b></div>
         <div class="lobby-map">
+          <span data-icon="flag"></span>
+          <span data-i18n="mode.label">Режим:</span>
+          <b id="lobbyModeName">—</b>
+          <select id="lobbyModeSelect" class="hidden"></select>
+        </div>
+        <div class="lobby-map">
           <span data-icon="map"></span>
           <span data-i18n="map.label">Карта:</span>
           <b id="lobbyMapName">—</b>
@@ -133,6 +141,7 @@
     <div class="game-over-card">
       <h2 id="gameOverTitle"></h2>
       <p id="gameOverReason"></p>
+      <p id="gameOverStats" class="game-over-stats"></p>
       <button id="playAgainBtn"><span data-icon="play"></span><span data-i18n="playAgain">Играть снова</span></button>
     </div>
   </div>

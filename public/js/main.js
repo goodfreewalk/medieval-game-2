@@ -95,8 +95,14 @@ let onlineMatch = null;
 let onlineSession = null;
 let onlineMapName = "";
 let onlineMapId = null;
+let onlineMode = "standard";
 let serverBuild = "—";
 const mapChecksum = checksumBytes(map.tiles);
+let lastRaidHud = "";
+let lastRaidWarning = 0;
+let lastRaidWave = 0;
+let lastRaidBonusCount = 0;
+let raidNoticeReady = false;
 
 const camera = new Camera();
 camera.centerOn(10, 10);
@@ -132,8 +138,12 @@ const joinSpectatorBtn = document.getElementById("joinSpectatorBtn");
 const lobbyPanel = document.getElementById("lobbyPanel");
 const cardsPanel = document.getElementById("cardsPanel");
 const lobbyCode = document.getElementById("lobbyCode");
+const lobbyModeName = document.getElementById("lobbyModeName");
+const lobbyModeSelect = document.getElementById("lobbyModeSelect");
 const lobbyMapName = document.getElementById("lobbyMapName");
 const lobbyMapSelect = document.getElementById("lobbyMapSelect");
+const raidHud = document.getElementById("raidHud");
+const gameOverStats = document.getElementById("gameOverStats");
 const lobbyMapPreview = document.getElementById("lobbyMapPreview");
 const lobbyPlayers = document.getElementById("lobbyPlayers");
 const lobbySpectators = document.getElementById("lobbySpectators");
@@ -1344,11 +1354,14 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
-function resetMap(seed = 20261208, width = 64, height = 64, spawns = null) {
-  const fresh = createMap(width, height, seed, {
-    spawns: spawns || undefined,
-    maxPlayers: spawns ? spawns.length : 2
-  });
+function resetMap(seed = 20261208, width = 64, height = 64, spawns = null, mapId = null) {
+  const preset = mapId ? MAP_PRESETS.find((item) => item.id === mapId) : null;
+  const fresh = preset
+    ? createPresetMap(preset.id)
+    : createMap(width, height, seed, {
+        spawns: spawns || undefined,
+        maxPlayers: spawns ? spawns.length : 2
+      });
   map.tiles = fresh.tiles;
   map.width = fresh.width;
   map.height = fresh.height;
@@ -1357,6 +1370,8 @@ function resetMap(seed = 20261208, width = 64, height = 64, spawns = null) {
   map.maxPlayers = fresh.maxPlayers;
   map.fishSites = fresh.fishSites;
   map.ponds = fresh.ponds;
+  map.id = fresh.id || null;
+  map.raid = fresh.raid || null;
   camera.setMapSize(fresh.width, fresh.height);
 }
 
@@ -1907,7 +1922,13 @@ function enterOnlineMatch(message) {
     offlineMenuTimer = null;
   }
   if (message.map?.seed) {
-    resetMap(message.map.seed, message.map.width, message.map.height, message.map.spawns);
+    resetMap(
+      message.map.seed,
+      message.map.width,
+      message.map.height,
+      message.map.spawns,
+      message.map.id || null
+    );
   }
 
   isSpectator = Boolean(message.spectator);
@@ -1916,6 +1937,14 @@ function enterOnlineMatch(message) {
   hostSlot = Number.isInteger(message.hostSlot) ? message.hostSlot : 0;
   onlineMapName = message.map?.name || t("net.onlineShort");
   onlineMapId = message.map?.id || null;
+  onlineMode = message.mode === "raids" ? "raids" : "standard";
+  lastRaidHud = "";
+  raidNoticeReady = false;
+  lastRaidWarning = 0;
+  lastRaidWave = 0;
+  lastRaidBonusCount = 0;
+  raidHud.classList.add("hidden");
+  gameOverStats.textContent = "";
 
   onlineMatch = new OnlineMatch(map);
   onlineMatch.reset(localSeat);
@@ -1941,7 +1970,14 @@ function enterOnlineMatch(message) {
   gameOverOverlay.classList.add("hidden");
   startMenu.classList.add("hidden");
 
-  const spawn = message.map?.spawns?.[localSeat];
+  let spawn = message.map?.spawns?.[localSeat];
+  if (onlineMode === "raids" && map.raid) {
+    const raidSpawns = Array.isArray(map.raid.coop) ? map.raid.coop : null;
+    spawn =
+      raidSpawns && raidSpawns[localSeat]
+        ? raidSpawns[localSeat]
+        : map.raid.solo || { x: map.width / 2, y: map.height / 2 };
+  }
   camera.centerOn(
     spawn ? spawn.x : map.width / 2,
     spawn ? spawn.y : map.height / 2
@@ -1969,11 +2005,16 @@ function handleRoomJoined(message) {
   lobbyStatus.textContent = isSpectator ? t("lobby.watching") : t("lobby.connected");
 }
 
-function colorOptions(selected) {
-  return PLAYER_COLORS.map(
-    (color) =>
-      `<option value="${color.id}" ${color.id === selected ? "selected" : ""}>${colorName(color.id)}</option>`
-  ).join("");
+function colorOptions(selected, raidsMode = false) {
+  const palette = raidsMode
+    ? PLAYER_COLORS.filter((color) => color.id !== "red")
+    : PLAYER_COLORS;
+  return palette
+    .map(
+      (color) =>
+        `<option value="${color.id}" ${color.id === selected ? "selected" : ""}>${colorName(color.id)}</option>`
+    )
+    .join("");
 }
 
 function teamOptions(selected) {
@@ -2019,8 +2060,21 @@ function drawLobbyMapPreview(state) {
     }
   }
 
+  const lobbyMode = state.mode === "raids" ? "raids" : "standard";
+  const raidCoop =
+    lobbyMode === "raids" &&
+    (state.seats || []).some(
+      (seat) => seat.slot === 1 && (seat.kind === "human" || seat.kind === "open")
+    );
   for (const seat of state.seats || []) {
-    const spawn = map.spawns[seat.slot];
+    let spawn;
+    if (lobbyMode === "raids") {
+      if (seat.kind === "closed" || seat.slot > 1) continue;
+      if (raidCoop) spawn = map.raid?.coop?.[seat.slot];
+      else spawn = seat.slot === 0 ? map.raid?.solo : null;
+    } else {
+      spawn = map.spawns[seat.slot];
+    }
     if (!spawn) continue;
     if (seat.kind === "closed") continue;
     const px = originX + (spawn.x + 0.5) * cell;
@@ -2058,6 +2112,8 @@ function renderLobby(state) {
   lobbyCode.textContent = String(state.roomCode || "").toUpperCase();
 
   const seats = state.seats || [];
+  const lobbyMode = state.mode === "raids" ? "raids" : "standard";
+  const raidsMode = lobbyMode === "raids";
   hostSlot = Number.isInteger(state.hostSlot) ? state.hostSlot : 0;
   const isHost = localSeat === hostSlot;
   const me = seats.find((seat) => seat.slot === localSeat);
@@ -2069,6 +2125,17 @@ function renderLobby(state) {
     .filter((seat) => seat.slot !== hostSlot && seat.kind !== "human")
     .map((seat) => seat.slot);
 
+  lobbyModeName.textContent = t(raidsMode ? "mode.raids" : "mode.standard");
+  lobbyModeSelect.innerHTML = ["standard", "raids"]
+    .map(
+      (modeId) =>
+        `<option value="${modeId}">${t(`mode.option.${modeId}`)}</option>`
+    )
+    .join("");
+  lobbyModeSelect.value = lobbyMode;
+  lobbyModeSelect.disabled = !isHost;
+  lobbyModeSelect.classList.toggle("hidden", !isHost);
+
   lobbyMapName.textContent = mapName(state.mapId);
   lobbyMapSelect.innerHTML = MAP_PRESETS.map(
     (preset) =>
@@ -2078,8 +2145,8 @@ function renderLobby(state) {
       })}</option>`
   ).join("");
   lobbyMapSelect.value = state.mapId;
-  lobbyMapSelect.disabled = !isHost;
-  lobbyMapSelect.classList.toggle("hidden", !isHost);
+  lobbyMapSelect.disabled = !isHost || raidsMode;
+  lobbyMapSelect.classList.toggle("hidden", !isHost || raidsMode);
 
   lobbyPlayers.innerHTML = seats
     .map((seat) => {
@@ -2109,7 +2176,11 @@ function renderLobby(state) {
         kindControl = `
           <select data-seat-kind="${seat.slot}" title="${t("seat.kindTitle")}">
             <option value="open" ${seat.kind === "open" ? "selected" : ""}>${t("seat.kind.open")}</option>
-            <option value="bot" ${seat.kind === "bot" ? "selected" : ""}>${t("seat.kind.bot")}</option>
+            ${
+              raidsMode
+                ? ""
+                : `<option value="bot" ${seat.kind === "bot" ? "selected" : ""}>${t("seat.kind.bot")}</option>`
+            }
             <option value="closed" ${seat.kind === "closed" ? "selected" : ""}>${t("seat.kind.closed")}</option>
           </select>`;
       } else if (isHost && state.resumeMode && human && !seat.connected) {
@@ -2119,7 +2190,14 @@ function renderLobby(state) {
       }
 
       let moveControl = "";
-      if (isHost && !state.resumeMode && human && seat.slot !== hostSlot && freeSlots.length > 0) {
+      if (
+        isHost &&
+        !state.resumeMode &&
+        !raidsMode &&
+        human &&
+        seat.slot !== hostSlot &&
+        freeSlots.length > 0
+      ) {
         moveControl = `
           <select data-move-seat="${seat.slot}" title="${t("seat.moveTitle")}">
             <option value="">${t("seat.move")}</option>
@@ -2131,9 +2209,13 @@ function renderLobby(state) {
 
       let teamControl = "";
       if (occupied) {
-        teamControl = isHost
-          ? `<select data-seat-team="${seat.slot}" title="${t("seat.teamTitle")}">${teamOptions(seat.team)}</select>`
-          : `<span class="seat-meta">${t("seat.team", { n: seat.team })}</span>`;
+        if (raidsMode) {
+          teamControl = `<span class="seat-meta">${t("seat.teamAllies")}</span>`;
+        } else {
+          teamControl = isHost
+            ? `<select data-seat-team="${seat.slot}" title="${t("seat.teamTitle")}">${teamOptions(seat.team)}</select>`
+            : `<span class="seat-meta">${t("seat.team", { n: seat.team })}</span>`;
+        }
       }
 
       let colorControl = "";
@@ -2141,7 +2223,7 @@ function renderLobby(state) {
         const canEditColor =
           isHost || (seat.slot === localSeat && !seat.colorLocked);
         if (canEditColor) {
-          colorControl = `<select data-seat-color="${seat.slot}" title="${t("seat.colorTitle")}">${colorOptions(seat.color)}</select>`;
+          colorControl = `<select data-seat-color="${seat.slot}" title="${t("seat.colorTitle")}">${colorOptions(seat.color, raidsMode)}</select>`;
         } else {
           colorControl = `<span class="color-swatch" style="background:${playerColorValue(seat.color)}" title="${
             seat.colorLocked ? t("seat.colorLocked") : t("seat.colorTitle")
@@ -2219,11 +2301,10 @@ function renderLobby(state) {
     spectators.length > 0 ? spectators.join(", ") : t("spectators.none");
   drawLobbyMapPreview(state);
 
-  const canStart =
-    !hasOpen &&
-    active.length >= 2 &&
-    teams.size >= 2 &&
-    humans.every((seat) => seat.connected && seat.ready);
+  const allReady = humans.every((seat) => seat.connected && seat.ready);
+  const canStart = raidsMode
+    ? humans.length >= 1 && humans.length <= 2 && allReady
+    : !hasOpen && active.length >= 2 && teams.size >= 2 && allReady;
 
   readyBtnText.textContent = me?.ready ? t("notReady") : t("ready");
   readyBtnText.dataset.i18n = me?.ready ? "notReady" : "ready";
@@ -2233,13 +2314,21 @@ function renderLobby(state) {
 
   if (isSpectator) {
     lobbyStatus.textContent = t("lobby.spectator");
+  } else if (raidsMode) {
+    if (!allReady) {
+      lobbyStatus.textContent = t("lobby.waitingReady");
+    } else if (humans.length >= 2) {
+      lobbyStatus.textContent = t("lobby.raidsAllyReady");
+    } else {
+      lobbyStatus.textContent = t("lobby.raidsCanStart");
+    }
   } else if (hasOpen) {
     lobbyStatus.textContent = t("lobby.openSeats");
   } else if (active.length < 2) {
     lobbyStatus.textContent = t("lobby.needPlayers");
   } else if (teams.size < 2) {
     lobbyStatus.textContent = t("lobby.needTeams");
-  } else if (!humans.every((seat) => seat.connected && seat.ready)) {
+  } else if (!allReady) {
     lobbyStatus.textContent = t("lobby.waitingReady");
   } else {
     lobbyStatus.textContent = t("lobby.canStart");
@@ -2259,7 +2348,9 @@ function leaveOnline() {
   localTeam = null;
   isSpectator = false;
   gameStarted = false;
+  onlineMode = "standard";
   mode = "menu";
+  raidHud.classList.add("hidden");
   showModes();
 }
 
@@ -2275,7 +2366,10 @@ function handleRoomClosed(message) {
   localTeam = null;
   isSpectator = false;
   gameStarted = false;
+  onlineMode = "standard";
   mode = "menu";
+  raidHud.classList.add("hidden");
+  gameOverStats.textContent = "";
   gameOverShown = false;
   gameOverOverlay.classList.add("hidden");
   disconnectStates.clear();
@@ -2345,6 +2439,10 @@ startGameBtn.addEventListener("click", () => {
   if (!sendMessage({ type: "startGame" })) {
     setMenuStatus(t("toast.noConnection"));
   }
+});
+
+lobbyModeSelect.addEventListener("change", () => {
+  sendMessage({ type: "setMode", mode: lobbyModeSelect.value });
 });
 
 lobbyMapSelect.addEventListener("change", () => {
@@ -3408,6 +3506,115 @@ function updateResourceBar() {
   }
 }
 
+function formatRaidTime(ticks) {
+  const totalSeconds = Math.max(0, Math.ceil((ticks * TICK_MS) / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function raidSidesText(sides) {
+  const names = (sides || []).map((side) => t(`raids.side.${side}`));
+  if (names.length <= 1) return names[0] || "";
+  return t("raids.sidesJoin", { a: names[0], b: names.slice(1).join(", ") });
+}
+
+function formatRaidBonus(resources) {
+  return RESOURCE_KEYS.filter((key) => resources?.[key])
+    .map((key) => `${shortResource(key)} +${resources[key]}`)
+    .join(", ");
+}
+
+function updateRaidHud() {
+  const raids = world.raids;
+  if (!gameStarted || mode === "menu" || !raids) {
+    if (!raidHud.classList.contains("hidden")) raidHud.classList.add("hidden");
+    if (!raids) lastRaidHud = "";
+    return;
+  }
+  const next = raids.wave < raids.totalWaves ? raids.schedule[raids.wave] : null;
+  const timeLeft =
+    raids.nextWaveTick !== null && raids.nextWaveTick !== undefined
+      ? formatRaidTime(raids.nextWaveTick - world.tick)
+      : null;
+  let headline;
+  if (!next) {
+    headline = `${t("raids.title")} · ${t("raids.wave", {
+      wave: raids.wave,
+      total: raids.totalWaves
+    })}`;
+  } else if (raids.wave === 0) {
+    headline = t("raids.firstWave", { time: timeLeft || "00:00" });
+  } else {
+    headline = `${t("raids.wave", {
+      wave: raids.wave,
+      total: raids.totalWaves
+    })} · ${t("raids.nextWave", { wave: next.wave, time: timeLeft || "00:00" })}`;
+  }
+  const direction = next
+    ? t("raids.direction", { sides: raidSidesText(next.sides) })
+    : t("raids.allSpawned");
+  const statsLine = `${t("raids.yourArmy", {
+    n: raids.stats.playerArmy
+  })} · ${t("raids.attackers", { n: raids.stats.raidersAlive })}`;
+  const html = `<div class="raid-headline">${escapeHtml(
+    headline
+  )}</div><div class="raid-sub">${escapeHtml(
+    direction
+  )}</div><div class="raid-stats">${escapeHtml(statsLine)}</div>`;
+  if (html !== lastRaidHud) {
+    raidHud.innerHTML = html;
+    lastRaidHud = html;
+    raidHud.classList.remove("hidden");
+  }
+
+  if (!raidNoticeReady) {
+    raidNoticeReady = true;
+    lastRaidWarning = raids.warningWave || 0;
+    lastRaidWave = raids.wave || 0;
+    lastRaidBonusCount = (raids.bonusEvents || []).length;
+    return;
+  }
+  if (raids.warningWave && raids.warningWave !== lastRaidWarning) {
+    lastRaidWarning = raids.warningWave;
+    const plan = raids.schedule[raids.warningWave - 1];
+    showToast(
+      t("raids.warning", {
+        wave: raids.warningWave,
+        sides: raidSidesText(plan?.sides || [])
+      }),
+      4200
+    );
+  }
+  if (raids.wave > lastRaidWave) {
+    const plan = raids.schedule[raids.wave - 1];
+    lastRaidWave = raids.wave;
+    showToast(
+      t("raids.started", {
+        wave: raids.wave,
+        sides: raidSidesText(plan?.sides || [])
+      }),
+      3600
+    );
+  } else if (raids.wave < lastRaidWave) {
+    lastRaidWave = raids.wave;
+  }
+  const bonusEvents = raids.bonusEvents || [];
+  if (bonusEvents.length > lastRaidBonusCount) {
+    lastRaidBonusCount = bonusEvents.length;
+    const event = bonusEvents[bonusEvents.length - 1];
+    showToast(
+      t("raids.bonus", {
+        wave: event.wave,
+        resources: formatRaidBonus(event.resources)
+      }),
+      5200
+    );
+  } else if (bonusEvents.length < lastRaidBonusCount) {
+    lastRaidBonusCount = bonusEvents.length;
+  }
+}
+
 function updateHud(dt) {
   updateBuildLine();
   frames += 1;
@@ -3419,6 +3626,7 @@ function updateHud(dt) {
   }
 
   updateResourceBar();
+  updateRaidHud();
   updateHelperStatus(dt);
   renderDisconnectPanel();
   renderHostDialogs();
@@ -3558,16 +3766,37 @@ function updateGameOver() {
     : victory || isSpectator
       ? "game-over-victory"
       : "game-over-defeat";
-  gameOverReason.textContent = draw
-    ? reason || t("result.allTowns")
-    : isSpectator
+  if (world.raids) {
+    const raids = world.raids;
+    const stats = raids.stats;
+    gameOverReason.textContent = isSpectator
       ? t("gameover.winnerTeam", { team: world.result.winner })
       : victory
-        ? t("gameover.yourWin", {
-            reason: reason || t("gameover.win"),
-            team: world.result.winner
-          })
-        : reason || t("gameover.yourTown");
+        ? t("gameover.raidsCleared")
+        : t("gameover.raidsLost");
+    gameOverStats.textContent = t("gameover.raidsStats", {
+      cleared: stats.wavesCleared,
+      total: raids.totalWaves,
+      army: stats.playerArmy,
+      peak: stats.playerArmyPeak,
+      spawned: stats.raidersSpawned,
+      killed: stats.raidersKilled,
+      alive: stats.raidersAlive,
+      lost: stats.playerLosses
+    });
+  } else {
+    gameOverStats.textContent = "";
+    gameOverReason.textContent = draw
+      ? reason || t("result.allTowns")
+      : isSpectator
+        ? t("gameover.winnerTeam", { team: world.result.winner })
+        : victory
+          ? t("gameover.yourWin", {
+              reason: reason || t("gameover.win"),
+              team: world.result.winner
+            })
+          : reason || t("gameover.yourTown");
+  }
 }
 
 function frame(now) {

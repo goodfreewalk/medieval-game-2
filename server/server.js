@@ -70,6 +70,8 @@ const DISCONNECT_GRACE_MS = 60_000;
 const BOT_TRUCE_TICKS = 6000;
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const BOT_DIFFICULTIES = ["easy", "medium", "hard"];
+const RAID_MAP_ID = "frontier";
+const RAID_MAX_SEATS = 2;
 const SAVE_VERSION = 1;
 const MAX_SAVES = 50;
 const SAVE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
@@ -127,7 +129,9 @@ function serializeWorld(world) {
     nextResourceId: world.nextResourceId,
     terrainVersion: world.terrainVersion,
     tick: world.tick,
-    assistCursor: world.assistCursor || 0
+    assistCursor: world.assistCursor || 0,
+    mode: world.mode || "standard",
+    raids: world.raids ? JSON.parse(JSON.stringify(world.raids)) : null
   };
 }
 
@@ -164,7 +168,9 @@ function deserializeWorld(data) {
       research: player.research ? { ...player.research } : null
     })),
     effects: data.effects ? data.effects.map((effect) => ({ ...effect })) : [],
-    ai: Array.isArray(data.ai) ? data.ai.map((ai) => ({ ...ai })) : null
+    ai: Array.isArray(data.ai) ? data.ai.map((ai) => ({ ...ai })) : null,
+    mode: data.mode || "standard",
+    raids: data.raids || null
   };
   for (const node of world.resourceNodes) {
     world.resourceByTile.set(node.ty * map.width + node.tx, node);
@@ -409,8 +415,13 @@ function seatInfo(room, slot) {
   return {
     slot,
     kind,
-    team: human?.team ?? bot?.team ?? defaultTeam(slot),
-    color: human?.color ?? bot?.color ?? defaultColor(slot),
+    team: room.mode === "raids" ? 1 : human?.team ?? bot?.team ?? defaultTeam(slot),
+    color:
+      human?.color ??
+      bot?.color ??
+      (room.mode === "raids"
+        ? roomPalette(room)[slot % roomPalette(room).length].id
+        : defaultColor(slot)),
     colorLocked: human ? Boolean(human.colorLocked) : Boolean(bot?.colorLocked),
     name: human ? human.name : bot ? botName(slot) : null,
     ready: human ? human.ready : kind === "bot",
@@ -431,6 +442,7 @@ function lobbyMessage(room) {
     roomCode: room.code,
     hostSlot: room.hostSlot ?? 0,
     resumeMode: Boolean(room.resumeMode),
+    mode: room.mode || "standard",
     mapId: room.mapId,
     maxSeats: room.maxSeats,
     seats: lobbySeats(room),
@@ -457,6 +469,13 @@ function broadcastLobby(room) {
   for (const spectator of room.spectators) send(spectator.ws, message);
 }
 
+function roomPalette(room) {
+  // В «Набегах» красный закреплён за нападающими.
+  return room.mode === "raids"
+    ? PLAYER_COLORS.filter((color) => color.id !== "red")
+    : PLAYER_COLORS;
+}
+
 function nextFreeColor(room, excludeSlots = []) {
   const excluded = new Set(excludeSlots);
   const used = new Set();
@@ -466,16 +485,61 @@ function nextFreeColor(room, excludeSlots = []) {
   for (const [slot, bot] of room.bots) {
     if (!excluded.has(slot)) used.add(bot.color);
   }
-  return PLAYER_COLORS.find((color) => !used.has(color.id))?.id || PLAYER_COLORS[0].id;
+  const palette = roomPalette(room);
+  return palette.find((color) => !used.has(color.id))?.id || palette[0].id;
 }
 
 function firstFreeColor(room, slot) {
-  const preferred = defaultColor(slot);
+  const palette = roomPalette(room);
+  const preferred =
+    palette.find((color) => color.id === defaultColor(slot))?.id || palette[0].id;
   const used = new Set(
     [...room.players, ...room.bots.values()].map((item) => item.color)
   );
   if (!used.has(preferred)) return preferred;
-  return PLAYER_COLORS.find((color) => !used.has(color.id))?.id || preferred;
+  return palette.find((color) => !used.has(color.id))?.id || preferred;
+}
+
+function sanitizeRaidsColors(room) {
+  const palette = roomPalette(room);
+  const used = new Set();
+  for (const player of [...room.players].sort((first, second) => first.slot - second.slot)) {
+    let color = player.color;
+    if (!palette.some((item) => item.id === color) || used.has(color)) {
+      const preferred = palette[player.slot % palette.length].id;
+      color = !used.has(preferred)
+        ? preferred
+        : palette.find((item) => !used.has(item.id))?.id || preferred;
+      player.color = color;
+    }
+    used.add(color);
+  }
+}
+
+function applyRaidsRoom(room) {
+  room.mode = "raids";
+  room.mapId = RAID_MAP_ID;
+  room.maxSeats = RAID_MAX_SEATS;
+  room.bots.clear();
+  room.closed.clear();
+  for (const player of room.players) {
+    player.team = 1;
+    player.colorLocked = false;
+  }
+  sanitizeRaidsColors(room);
+}
+
+function applyStandardRoom(room) {
+  room.mode = "standard";
+  const preset = getMapPreset(room.mapId);
+  room.maxSeats = preset.maxPlayers;
+  room.bots.clear();
+  room.closed.clear();
+  for (const player of room.players) {
+    player.team = defaultTeam(player.slot);
+    player.color = defaultColor(player.slot);
+    player.colorLocked = false;
+  }
 }
 
 function snapshotMessage(room, fullResources = false) {
@@ -518,12 +582,15 @@ function snapshotMessage(room, fullResources = false) {
     type: "snapshot",
     tick: world.tick,
     hostSlot: room.hostSlot ?? 0,
+    mode: world.mode || "standard",
+    raids: world.raids || null,
     players: world.players.map((player) => ({
       id: player.id,
       team: player.team,
       color: player.color,
       name: player.name,
       bot: player.bot,
+      raider: Boolean(player.raider),
       difficulty: player.difficulty,
       allowAllyControl: player.allowAllyControl,
       resources: { ...player.resources },
@@ -915,6 +982,7 @@ function resolveReturnRequest(room, host, message) {
       hostSlot: room.hostSlot ?? 0,
       seatToken: player.seatToken,
       build: BUILD,
+      mode: room.mode || "standard",
       map: matchMapMessage(room.world.map)
     });
     send(player.ws, snapshotMessage(room, true));
@@ -947,7 +1015,8 @@ function matchMapMessage(map) {
     width: map.width,
     height: map.height,
     seed: map.seed,
-    spawns: map.spawns
+    spawns: map.spawns,
+    ...(map.raid ? { raid: map.raid } : {})
   };
 }
 
@@ -958,6 +1027,8 @@ function applyResumeSeats(room, world) {
   const active = new Set(seats.map((seat) => seat.slot));
 
   for (const player of [...world.players]) {
+    // Набегающие — служебная сторона режима, их не удаляем при возврате в матч.
+    if (player.raider) continue;
     if (!active.has(player.id)) removePlayerAssets(world, player.id);
   }
 
@@ -967,7 +1038,7 @@ function applyResumeSeats(room, world) {
   for (const seat of seats) {
     const player = world.players.find((item) => item.id === seat.slot);
     if (!player) continue;
-    player.team = seat.team;
+    player.team = room.mode === "raids" ? 1 : seat.team;
     player.color = seat.color;
     player.name = seat.name;
     player.bot = seat.kind === "bot";
@@ -996,22 +1067,46 @@ function applyResumeSeats(room, world) {
 function startMatch(room, resumeWorld = null) {
   if (room.world) return;
 
-  const seats = lobbySeats(room).filter(
-    (seat) => seat.kind === "human" || seat.kind === "bot"
+  const raidsMode = room.mode === "raids";
+  const seats = lobbySeats(room).filter((seat) =>
+    raidsMode ? seat.kind === "human" : seat.kind === "human" || seat.kind === "bot"
   );
   const activeTeams = new Set(seats.map((seat) => seat.team));
 
-  if (seats.length < 2) {
-    return;
-  }
-  if (activeTeams.size < 2) {
-    return;
+  if (raidsMode) {
+    if (seats.length < 1 || seats.length > RAID_MAX_SEATS) return;
+  } else {
+    if (seats.length < 2) {
+      return;
+    }
+    if (activeTeams.size < 2) {
+      return;
+    }
   }
 
   let world;
   if (resumeWorld) {
     world = resumeWorld;
     applyResumeSeats(room, world);
+    if (raidsMode) world.mode = "raids";
+  } else if (raidsMode) {
+    const map = createPresetMap(RAID_MAP_ID);
+    const specs = seats.map((seat) => ({
+      id: seat.slot,
+      team: 1,
+      color: seat.color,
+      name: seat.name,
+      bot: false,
+      difficulty: "medium",
+      allowAllyControl: seat.allowAllyControl
+    }));
+    world = prepareArena(
+      createDemoWorld(map, {
+        seats: specs,
+        ai: false,
+        raids: { playerCount: specs.length }
+      })
+    );
   } else {
     const map = createPresetMap(room.mapId);
     const specs = seats.map((seat) => ({
@@ -1051,9 +1146,9 @@ function startMatch(room, resumeWorld = null) {
     }
   }
 
-  room.gameBots = new Set(
-    seats.filter((seat) => seat.kind === "bot").map((seat) => seat.slot)
-  );
+  room.gameBots = raidsMode
+    ? new Set()
+    : new Set(seats.filter((seat) => seat.kind === "bot").map((seat) => seat.slot));
   room.savedWorld = null;
   room.resumeMode = false;
   room.world = world;
@@ -1074,6 +1169,7 @@ function startMatch(room, resumeWorld = null) {
       color: player.color,
       spectator: false,
       build: BUILD,
+      mode: room.mode || "standard",
       map: matchMapMessage(world.map)
     });
   }
@@ -1089,6 +1185,7 @@ function startMatch(room, resumeWorld = null) {
       color: null,
       spectator: true,
       build: BUILD,
+      mode: room.mode || "standard",
       map: matchMapMessage(world.map)
     });
   }
@@ -1347,11 +1444,12 @@ function handleCreateRoom(socket, message) {
     return;
   }
 
-  const preset = getMapPreset(message.mapId);
+  const wantedMode = message.mode === "raids" ? "raids" : "standard";
+  const preset = getMapPreset(wantedMode === "raids" ? RAID_MAP_ID : message.mapId);
   const code = makeRoomCode();
   const player = {
     slot: 0,
-    team: defaultTeam(0),
+    team: wantedMode === "raids" ? 1 : defaultTeam(0),
     color: defaultColor(0),
     colorLocked: false,
     allowAllyControl: false,
@@ -1369,8 +1467,9 @@ function handleCreateRoom(socket, message) {
     code,
     originalCode: code,
     hostSlot: 0,
-    mapId: preset.id,
-    maxSeats: preset.maxPlayers,
+    mode: wantedMode,
+    mapId: wantedMode === "raids" ? RAID_MAP_ID : preset.id,
+    maxSeats: wantedMode === "raids" ? RAID_MAX_SEATS : preset.maxPlayers,
     players: [player],
     bots: new Map(),
     closed: new Set(),
@@ -1391,6 +1490,10 @@ function handleCreateRoom(socket, message) {
     resultSent: false,
     cleanupTimer: null
   };
+
+  if (wantedMode === "raids") {
+    applyRaidsRoom(room);
+  }
 
   rooms.set(code, room);
   socket.meta = { roomCode: code, slot: 0 };
@@ -1447,6 +1550,7 @@ function handleJoinSpectator(socket, room, message) {
       color: null,
       spectator: true,
       build: BUILD,
+      mode: room.mode || "standard",
       map: matchMapMessage(room.world.map)
     });
     send(socket, snapshotMessage(room, true));
@@ -1501,6 +1605,7 @@ function handleSaveGame(socket, room, player) {
     hostSlot: room.hostSlot ?? 0,
     hostName: player.name,
     hostToken: player.seatToken,
+    mode: room.mode || "standard",
     seats,
     world: serializeWorld(room.world)
   };
@@ -1592,13 +1697,16 @@ function handleLoadSave(socket, message) {
     }
   }
 
-  const preset = getMapPreset(save.mapId);
+  const savedMode = save.mode === "raids" ? "raids" : "standard";
+  const preset = getMapPreset(savedMode === "raids" ? RAID_MAP_ID : save.mapId);
   const room = {
     code,
     originalCode: save.originalCode || code,
     hostSlot: save.hostSlot ?? 0,
-    mapId: save.mapId,
-    maxSeats: save.maxSeats ?? preset.maxPlayers,
+    mode: savedMode,
+    mapId: savedMode === "raids" ? RAID_MAP_ID : preset.id,
+    maxSeats:
+      savedMode === "raids" ? RAID_MAX_SEATS : save.maxSeats ?? preset.maxPlayers,
     players: [],
     bots: new Map(),
     closed: new Set(),
@@ -1672,6 +1780,14 @@ function handleLoadSave(socket, message) {
         connected: false
       });
     }
+  }
+
+  if (savedMode === "raids") {
+    room.maxSeats = RAID_MAX_SEATS;
+    room.bots.clear();
+    for (const player of room.players) player.team = 1;
+    sanitizeRaidsColors(room);
+    if (room.savedWorld) room.savedWorld.mode = "raids";
   }
 
   rooms.set(code, room);
@@ -1820,6 +1936,7 @@ function resolveJoinRequest(room, host, message) {
       color: null,
       spectator: true,
       build: BUILD,
+      mode: room.mode || "standard",
       map: matchMapMessage(room.world.map)
     });
     send(pending.socket, snapshotMessage(room, true));
@@ -1900,6 +2017,7 @@ function resolveJoinRequest(room, host, message) {
     color: player.color,
     spectator: false,
     build: BUILD,
+    mode: room.mode || "standard",
     map: matchMapMessage(room.world.map)
   });
   send(pending.socket, snapshotMessage(room, true));
@@ -2008,7 +2126,7 @@ function handleJoinRoom(socket, message) {
   const slot = pickJoinSlot(room, openSlots);
   const player = {
     slot,
-    team: defaultTeam(slot),
+    team: room.mode === "raids" ? 1 : defaultTeam(slot),
     color: firstFreeColor(room, slot),
     colorLocked: false,
     allowAllyControl: false,
@@ -2164,6 +2282,7 @@ function handleRejoinRoom(socket, message) {
         color: player.color,
         spectator: false,
         build: BUILD,
+        mode: room.mode || "standard",
         map: matchMapMessage(room.world.map)
       });
       send(socket, snapshotMessage(room, true));
@@ -2221,6 +2340,7 @@ function handleRejoinRoom(socket, message) {
       color: null,
       spectator: true,
       build: BUILD,
+      mode: room.mode || "standard",
       map: matchMapMessage(room.world.map)
     });
     send(socket, snapshotMessage(room, true));
@@ -2230,12 +2350,43 @@ function handleRejoinRoom(socket, message) {
   }
 }
 
+function handleSetMode(socket, room, player, message) {
+  if (player.slot !== (room.hostSlot ?? 0)) {
+    send(socket, { type: "error", message: "Режим выбирает хозяин комнаты" });
+    return;
+  }
+  if (room.world) return;
+  const nextMode = message.mode === "raids" ? "raids" : "standard";
+  const currentMode = room.mode || "standard";
+  if (nextMode === currentMode) {
+    broadcastLobby(room);
+    return;
+  }
+  if (nextMode === "raids") {
+    if (room.players.some((item) => item.slot >= RAID_MAX_SEATS)) {
+      send(socket, {
+        type: "error",
+        message: "В «Набегах» могут участвовать не больше двух игроков — освободите места 3–4"
+      });
+      return;
+    }
+    applyRaidsRoom(room);
+  } else {
+    applyStandardRoom(room);
+  }
+  broadcastLobby(room);
+}
+
 function handleSetMap(socket, room, player, message) {
   if (player.slot !== (room.hostSlot ?? 0)) {
     send(socket, { type: "error", message: "Карту выбирает хозяин комнаты" });
     return;
   }
   if (room.world) return;
+  if (room.mode === "raids") {
+    send(socket, { type: "error", message: "В режиме «Набеги» карта фиксирована — Приграничье" });
+    return;
+  }
 
   const preset = getMapPreset(message.mapId);
   const occupied = [...room.players.map((item) => item.slot), ...room.bots.keys()];
@@ -2270,6 +2421,7 @@ function handleSetSeatKind(socket, room, player, message) {
   if (!Number.isInteger(slot) || slot < 0 || slot === (room.hostSlot ?? 0)) return;
   if (slot >= room.maxSeats) return;
   if (!["open", "bot", "closed"].includes(kind)) return;
+  if (room.mode === "raids" && kind === "bot") return;
 
   const existing = room.players.find((item) => item.slot === slot);
   if (existing) {
@@ -2315,6 +2467,7 @@ function handleMoveSeat(socket, room, player, message) {
     return;
   }
   if (room.world) return;
+  if (room.mode === "raids") return;
 
   const from = Number(message.from);
   const to = Number(message.to);
@@ -2352,6 +2505,7 @@ function handleSetSeatTeam(socket, room, player, message) {
     return;
   }
   if (room.world) return;
+  if (room.mode === "raids") return;
 
   const slot = Number(message.slot);
   const team = Number(message.team);
@@ -2375,6 +2529,7 @@ function handleSetSeatColor(socket, room, player, message) {
   if (!Number.isInteger(slot) || slot < 0 || slot >= room.maxSeats) return;
   if (player.slot !== hostSlot && player.slot !== slot) return;
   if (!PLAYER_COLORS.some((color) => color.id === message.color)) return;
+  if (room.mode === "raids" && message.color === "red") return;
 
   const human = room.players.find((item) => item.slot === slot);
   const bot = room.bots.get(slot);
@@ -2473,6 +2628,33 @@ function handleStartGame(socket, room, player) {
     return;
   }
   if (room.world) return;
+
+  if (room.mode === "raids") {
+    const seats = lobbySeats(room);
+    const humans = seats.filter((seat) => seat.kind === "human");
+    if (room.mapId !== RAID_MAP_ID) {
+      send(socket, { type: "error", message: "В «Набегах» доступна только карта Приграничье" });
+      return;
+    }
+    if (room.bots.size > 0 || seats.some((seat) => seat.kind === "bot")) {
+      send(socket, { type: "error", message: "В «Набегах» нельзя играть с ботами" });
+      return;
+    }
+    if (humans.length < 1 || humans.length > RAID_MAX_SEATS) {
+      send(socket, { type: "error", message: "В «Набегах» играет один игрок или двое союзников" });
+      return;
+    }
+    if (
+      !humans.every((seat) => seat.connected && seat.ready) ||
+      !room.players.every((item) => item.slot < RAID_MAX_SEATS && item.connected && item.ready)
+    ) {
+      send(socket, { type: "error", message: "Все игроки должны быть готовы" });
+      return;
+    }
+    for (const item of room.players) item.team = 1;
+    startMatch(room, room.savedWorld || null);
+    return;
+  }
 
   const seats = lobbySeats(room);
   if (seats.some((seat) => seat.kind === "open")) {
@@ -2727,6 +2909,11 @@ wss.on("connection", (socket) => {
 
     const { room, player } = found;
     if (!player.connected) return;
+
+    if (message.type === "setMode") {
+      handleSetMode(socket, room, player, message);
+      return;
+    }
 
     if (message.type === "setMap") {
       handleSetMap(socket, room, player, message);

@@ -33,6 +33,33 @@ export const MARKET_PRICES = Object.freeze({
   iron: { sell: 5, buy: 9 }
 });
 
+// Режим «Набеги»: один игрок или два союзника против трёх волн с краёв карты.
+export const RAID_OWNER = 100;
+export const RAID_TEAM = 2;
+export const RAID_HUMAN_TEAM = 1;
+export const RAID_FIRST_WAVE_TICK = 2400; // 120 секунд до первой волны
+export const RAID_WAVE_INTERVAL_TICK = 2400; // далее волна каждые 120 секунд
+export const RAID_WARNING_TICKS = 400; // предупреждение за 20 секунд
+export const RAID_COOP_SCALE = 1.5; // в кооперативе вдвое не умножаем — играть легче
+export const RAID_WAVE_PLAN = Object.freeze([
+  {
+    sides: ["north"],
+    units: { militia: 4, archer: 2 }
+  },
+  {
+    sides: ["east", "south"],
+    units: { militia: 4, archer: 4, swordsman: 2 }
+  },
+  {
+    sides: ["west", "north"],
+    units: { swordsman: 4, archer: 4, lightCavalry: 2, horseArcher: 2 }
+  }
+]);
+export const RAID_WAVE_BONUSES = Object.freeze({
+  1: Object.freeze({ food: 200, wood: 150, gold: 100, stone: 50, iron: 25 }),
+  2: Object.freeze({ food: 250, wood: 200, gold: 150, stone: 75, iron: 25 })
+});
+
 export const RESOURCE_KEYS = ["food", "wood", "gold", "stone", "iron"];
 
 export const RESOURCE_NAMES = Object.freeze({
@@ -581,6 +608,364 @@ function normalizeSeats(options) {
   ];
 }
 
+function createRaiderPlayer() {
+  return {
+    id: RAID_OWNER,
+    team: RAID_TEAM,
+    color: "red",
+    name: "Набеги",
+    bot: true,
+    raider: true,
+    difficulty: "medium",
+    allowAllyControl: false,
+    resources: { food: 0, wood: 0, gold: 0, stone: 0, iron: 0 },
+    techs: Object.fromEntries(Object.keys(TECH_DEFS).map((tech) => [tech, false])),
+    research: null,
+    marketCooldown: 0,
+    age: 0,
+    helpers: null
+  };
+}
+
+// Стартовая площадка «Набегов»: соло — центр карты, кооп — две симметричные
+// центральные площадки из метаданных карты.
+export function raidSpawnForSeat(map, seatId, playerCount) {
+  const center = { x: Math.floor(map.width / 2), y: Math.floor(map.height / 2) };
+  const raid = map.raid || {};
+  if (playerCount <= 1) return raid.solo || center;
+  if (Array.isArray(raid.coop) && raid.coop.length > 0) {
+    return raid.coop[seatId] || raid.coop[raid.coop.length - 1] || center;
+  }
+  if (raid.solo) return raid.solo;
+  return center;
+}
+
+export function initRaids(world, options = {}) {
+  if (!world.players.some((player) => player.id === RAID_OWNER)) {
+    world.players.push(createRaiderPlayer());
+  }
+  const humanCount =
+    Number.isInteger(options.playerCount) && options.playerCount > 0
+      ? options.playerCount
+      : world.players.filter((player) => !player.bot && !player.raider).length || 1;
+  const schedule = RAID_WAVE_PLAN.map((plan, index) => ({
+    wave: index + 1,
+    tick: RAID_FIRST_WAVE_TICK + index * RAID_WAVE_INTERVAL_TICK,
+    sides: [...plan.sides]
+  }));
+  world.mode = "raids";
+  world.raids = {
+    owner: RAID_OWNER,
+    team: RAID_TEAM,
+    humanTeam: RAID_HUMAN_TEAM,
+    players: humanCount,
+    coopScale: humanCount > 1 ? RAID_COOP_SCALE : 1,
+    totalWaves: schedule.length,
+    schedule,
+    nextWaveTick: schedule[0]?.tick ?? null,
+    wave: 0,
+    warningWave: 0,
+    phase: "prep",
+    waves: schedule.map((entry) => ({
+      wave: entry.wave,
+      spawnTick: entry.tick,
+      sides: [...entry.sides],
+      spawned: false,
+      cleared: false,
+      bonusGranted: false,
+      total: 0
+    })),
+    bonusEvents: [],
+    stats: {
+      playerArmy: 0,
+      playerArmyPeak: 0,
+      raidersAlive: 0,
+      raidersSpawned: 0,
+      raidersKilled: 0,
+      playerLosses: 0,
+      wavesCleared: 0
+    }
+  };
+  for (const player of world.players) {
+    if (player.id === RAID_OWNER || player.raider) continue;
+    player.team = RAID_HUMAN_TEAM;
+    player.age = 1;
+    if (!player.techs) player.techs = {};
+    player.techs.castleAge = true;
+    player.techs.mining = true;
+    player.techs.farming = true;
+    player.research = null;
+  }
+  return world.raids;
+}
+
+function raidSideTile(world, side, depth, spread) {
+  const map = world.map;
+  const cx = Math.floor(map.width / 2);
+  const cy = Math.floor(map.height / 2);
+  if (side === "north") return { x: cx + spread, y: 2 + depth };
+  if (side === "south") return { x: cx + spread, y: map.height - 3 - depth };
+  if (side === "west") return { x: 2 + depth, y: cy + spread };
+  return { x: map.width - 3 - depth, y: cy + spread };
+}
+
+function raidSpawnTiles(world, side, count) {
+  const tiles = [];
+  const used = new Set();
+  const offsets = [0];
+  for (let distance = 1; distance <= 8; distance++) {
+    offsets.push(-distance, distance);
+  }
+  const tryAdd = (x, y) => {
+    if (tiles.length >= count) return;
+    if (x < 0 || y < 0 || x >= world.map.width || y >= world.map.height) return;
+    const key = y * world.map.width + x;
+    if (used.has(key)) return;
+    if (!isTileWalkable(world, x, y)) return;
+    used.add(key);
+    tiles.push({ x, y });
+  };
+  for (let depth = 0; depth < 12 && tiles.length < count; depth++) {
+    for (const spread of offsets) {
+      if (tiles.length >= count) break;
+      const tile = raidSideTile(world, side, depth, spread);
+      tryAdd(tile.x, tile.y);
+    }
+  }
+  // Если край перекрыт постройками или рельефом — ищем ближайшие проходимые клетки.
+  if (tiles.length < count) {
+    const anchor = raidSideTile(world, side, 0, 0);
+    for (let radius = 1; radius < 24 && tiles.length < count; radius++) {
+      for (let dy = -radius; dy <= radius && tiles.length < count; dy++) {
+        for (let dx = -radius; dx <= radius && tiles.length < count; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+          tryAdd(anchor.x + dx, anchor.y + dy);
+        }
+      }
+    }
+  }
+  return tiles;
+}
+
+function spawnRaidWave(world) {
+  const raids = world.raids;
+  const index = raids.wave;
+  const plan = RAID_WAVE_PLAN[index];
+  const waveState = raids.waves[index];
+  if (!plan || !waveState) return;
+  const sides = [...plan.sides];
+  const buckets = sides.map(() => []);
+  let cursor = 0;
+  for (const [type, baseCount] of Object.entries(plan.units)) {
+    const count = Math.max(1, Math.ceil(baseCount * (raids.coopScale || 1)));
+    for (let i = 0; i < count; i++) {
+      buckets[cursor % sides.length].push(type);
+      cursor++;
+    }
+  }
+  let total = 0;
+  for (let sideIndex = 0; sideIndex < sides.length; sideIndex++) {
+    const side = sides[sideIndex];
+    const unitTypes = buckets[sideIndex];
+    if (unitTypes.length === 0) continue;
+    const tiles = raidSpawnTiles(world, side, unitTypes.length);
+    for (let i = 0; i < unitTypes.length; i++) {
+      const tile = tiles[i] || tiles[tiles.length - 1] || {
+        x: Math.floor(world.map.width / 2),
+        y: Math.floor(world.map.height / 2)
+      };
+      const unit = spawnUnit(world, unitTypes[i], raids.owner, tile.x, tile.y);
+      unit.raidWave = waveState.wave;
+      unit.raidSide = side;
+      total++;
+    }
+  }
+  waveState.spawned = true;
+  waveState.total = total;
+  raids.wave = waveState.wave;
+  raids.stats.raidersSpawned += total;
+}
+
+function raidWaveAlive(world, waveNumber) {
+  let count = 0;
+  for (const unit of world.units) {
+    if (unit.owner === RAID_OWNER && unit.raidWave === waveNumber) count++;
+  }
+  return count;
+}
+
+function grantRaidBonus(world, waveState) {
+  const raids = world.raids;
+  const bonus = RAID_WAVE_BONUSES[waveState.wave];
+  waveState.bonusGranted = true;
+  if (!bonus) return;
+  let granted = false;
+  for (const player of world.players) {
+    if (player.id === raids.owner || player.raider || player.bot) continue;
+    for (const [key, amount] of Object.entries(bonus)) {
+      player.resources[key] = (player.resources[key] || 0) + amount;
+    }
+    celebrateTransfer(world, player.id);
+    granted = true;
+  }
+  raids.bonusEvents.push({
+    wave: waveState.wave,
+    tick: world.tick,
+    resources: { ...bonus },
+    granted
+  });
+}
+
+function tileDistanceToBuilding(tile, building) {
+  const dx = Math.max(building.tx - tile.x, 0, tile.x - (building.tx + building.w - 1));
+  const dy = Math.max(building.ty - tile.y, 0, tile.y - (building.ty + building.h - 1));
+  return Math.max(dx, dy);
+}
+
+function raidAssignTargets(world, raids) {
+  for (const unit of world.units) {
+    if (unit.owner !== raids.owner) continue;
+    const aggro = UNIT_DEFS[unit.type]?.aggro ?? 7;
+    const task = unit.task;
+    if (task?.type === "attack" && task.targetKind === "unit") {
+      const current = world.units.find((item) => item.id === task.targetId && !item.hidden);
+      if (!current) {
+        unit.task = null;
+      } else {
+        const tile = unitTile(unit);
+        const targetTile = unitTile(current);
+        const distance = Math.max(
+          Math.abs(tile.x - targetTile.x),
+          Math.abs(tile.y - targetTile.y)
+        );
+        if (distance > aggro + 3) {
+          unit.task = null;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.moveCharge = 0;
+        }
+      }
+    }
+
+    // Враги в радиусе агрессии по пути важнее похода к ратуше.
+    const nearby = nearestEnemyUnit(world, unit, aggro);
+    if (nearby) {
+      if (
+        !(
+          unit.task?.type === "attack" &&
+          unit.task.targetKind === "unit" &&
+          unit.task.targetId === nearby.id
+        )
+      ) {
+        issueAttack(world, [unit.id], "unit", nearby.id);
+      }
+      continue;
+    }
+
+    if (unit.task?.type === "attack") {
+      const stillValid =
+        unit.task.targetKind === "unit"
+          ? world.units.some((item) => item.id === unit.task.targetId && !item.hidden)
+          : Boolean(buildingById(world, unit.task.targetId));
+      if (stillValid) continue;
+      unit.task = null;
+    }
+
+    const tile = unitTile(unit);
+    const enemyBuildings = world.buildings
+      .filter((building) => building.owner !== raids.owner && building.team !== raids.team)
+      .sort(
+        (first, second) =>
+          tileDistanceToBuilding(tile, first) - tileDistanceToBuilding(tile, second) ||
+          first.id - second.id
+      );
+    const towns = enemyBuildings.filter((building) => building.kind === "town");
+    let assigned = false;
+    for (const town of towns) {
+      if (issueAttack(world, [unit.id], "building", town.id)) {
+        assigned = true;
+        break;
+      }
+    }
+    if (assigned) continue;
+    for (const building of enemyBuildings) {
+      if (issueAttack(world, [unit.id], "building", building.id)) {
+        assigned = true;
+        break;
+      }
+    }
+    if (assigned) continue;
+
+    let bestUnit = null;
+    let bestDistance = Infinity;
+    for (const other of world.units) {
+      if (other.hidden || other.team === unit.team) continue;
+      const otherTile = unitTile(other);
+      const distance = Math.max(
+        Math.abs(otherTile.x - tile.x),
+        Math.abs(otherTile.y - tile.y)
+      );
+      if (distance < bestDistance) {
+        bestUnit = other;
+        bestDistance = distance;
+      }
+    }
+    if (bestUnit) issueAttack(world, [unit.id], "unit", bestUnit.id);
+  }
+}
+
+function tickRaids(world) {
+  const raids = world.raids;
+  if (!raids) return;
+  let spawnedNow = false;
+  while (raids.wave < raids.totalWaves) {
+    const next = raids.schedule[raids.wave];
+    if (!next || world.tick < next.tick) break;
+    spawnRaidWave(world);
+    spawnedNow = true;
+  }
+  const next = raids.wave < raids.totalWaves ? raids.schedule[raids.wave] : null;
+  raids.nextWaveTick = next ? next.tick : null;
+  raids.warningWave =
+    next && world.tick >= next.tick - RAID_WARNING_TICKS ? next.wave : 0;
+
+  for (const waveState of raids.waves) {
+    if (!waveState.spawned || waveState.cleared) continue;
+    if (raidWaveAlive(world, waveState.wave) === 0) {
+      waveState.cleared = true;
+      raids.stats.wavesCleared += 1;
+      if (waveState.wave < raids.totalWaves) grantRaidBonus(world, waveState);
+    }
+  }
+
+  let playerArmy = 0;
+  let raidersAlive = 0;
+  for (const unit of world.units) {
+    if (unit.owner === raids.owner) {
+      raidersAlive++;
+    } else if (UNIT_DEFS[unit.type]?.military) {
+      playerArmy++;
+    }
+  }
+  raids.stats.playerArmy = playerArmy;
+  if (playerArmy > raids.stats.playerArmyPeak) {
+    raids.stats.playerArmyPeak = playerArmy;
+  }
+  raids.stats.raidersAlive = raidersAlive;
+  raids.stats.raidersKilled = Math.max(0, raids.stats.raidersSpawned - raidersAlive);
+  raids.phase = raids.warningWave
+    ? "warning"
+    : raidersAlive > 0
+      ? "battle"
+      : raids.wave > 0
+        ? "cleared"
+        : "prep";
+
+  if (spawnedNow || world.tick % 4 === 0) {
+    raidAssignTargets(world, raids);
+  }
+}
+
 export function createDemoWorld(map, options = {}) {
   const playerMultiplier = options.playerResourceMultiplier ?? 1;
   const seats = normalizeSeats(options);
@@ -608,10 +993,21 @@ export function createDemoWorld(map, options = {}) {
     assistCursor: 0
   };
 
+  const raidMode = Boolean(options.raids);
+  const seatSpawns = new Map();
+  for (const seat of seats) {
+    seatSpawns.set(
+      seat.id,
+      raidMode
+        ? raidSpawnForSeat(map, seat.id, seats.length)
+        : defaultSpawnForSeat(map, seat.id)
+    );
+  }
+
   for (const seat of seats) {
     world.players.push({
       id: seat.id,
-      team: seat.team,
+      team: raidMode ? RAID_HUMAN_TEAM : seat.team,
       color: seat.color,
       name: seat.name,
       bot: seat.bot,
@@ -631,7 +1027,7 @@ export function createDemoWorld(map, options = {}) {
       helpers: createHelperSettings()
     });
 
-    if (seat.bot) {
+    if (seat.bot && !raidMode) {
       aiStates.push({
         owner: seat.id,
         team: seat.team,
@@ -652,7 +1048,7 @@ export function createDemoWorld(map, options = {}) {
   }
 
   for (const seat of seats) {
-    const spawn = defaultSpawnForSeat(map, seat.id);
+    const spawn = seatSpawns.get(seat.id) || defaultSpawnForSeat(map, seat.id);
     addPrebuilt("town", spawn.x - 3, spawn.y - 3, seat.id);
     addPrebuilt("house", spawn.x + 3, spawn.y - 2, seat.id);
     addPrebuilt("barracks", spawn.x + 2, spawn.y + 4, seat.id);
@@ -702,10 +1098,15 @@ export function createDemoWorld(map, options = {}) {
   ];
 
   for (const seat of seats) {
-    const spawn = defaultSpawnForSeat(map, seat.id);
+    const spawn = seatSpawns.get(seat.id) || defaultSpawnForSeat(map, seat.id);
     for (const [type, dx, dy] of startingUnits) {
       addStartingUnit(type, spawn.x + dx, spawn.y + dy, seat.id);
     }
+  }
+
+  if (raidMode) {
+    const raidOptions = typeof options.raids === "object" ? options.raids : {};
+    initRaids(world, { playerCount: seats.length, ...raidOptions });
   }
 
   return world;
@@ -1131,6 +1532,8 @@ function distanceToBuilding(x, y, building) {
 
 function respectsTowerSpacing(world, tx, ty, def) {
   if (def !== BUILDING_DEFS.tower) return true;
+  // В «Набегах» башни можно ставить рядом друг с другом (остаётся общий зазор 1 клетка).
+  if (world.mode === "raids") return true;
   for (const building of world.buildings) {
     if (building.kind !== "tower") continue;
     const dx = Math.max(
@@ -2591,6 +2994,13 @@ export function celebrateTransfer(world, owner) {
 function destroyUnit(world, unit) {
   const index = world.units.indexOf(unit);
   if (index >= 0) world.units.splice(index, 1);
+  if (
+    world.raids &&
+    unit.owner !== RAID_OWNER &&
+    UNIT_DEFS[unit.type]?.military
+  ) {
+    world.raids.stats.playerLosses = (world.raids.stats.playerLosses || 0) + 1;
+  }
   // Эффект смерти: лист анимации проигрывается один раз поверх мира.
   world.effects.push({
     type: "unitDeath",
@@ -3509,6 +3919,26 @@ function tickEffects(world) {
 function checkResult(world) {
   if (world.result) return;
 
+  if (world.mode === "raids" && world.raids) {
+    const raids = world.raids;
+    const humanTownAlive = world.buildings.some(
+      (building) =>
+        building.kind === "town" &&
+        building.owner !== raids.owner &&
+        building.team !== raids.team
+    );
+    if (!humanTownAlive) {
+      world.result = { winner: raids.team, reason: "result.raidsLost" };
+      return;
+    }
+    const allWavesSpawned = raids.wave >= raids.totalWaves;
+    const raidersAlive = world.units.some((unit) => unit.owner === raids.owner);
+    if (allWavesSpawned && !raidersAlive) {
+      world.result = { winner: raids.humanTeam, reason: "result.raidsCleared" };
+    }
+    return;
+  }
+
   const townsByTeam = new Map();
   for (const building of world.buildings) {
     if (building.kind !== "town") continue;
@@ -4279,6 +4709,7 @@ export function tickWorld(world) {
   tickResearch(world);
   tickAI(world);
   tickHelpers(world);
+  if (world.mode === "raids") tickRaids(world);
   tickEffects(world);
   separateUnits(world);
   checkResult(world);
@@ -4327,6 +4758,13 @@ export function worldChecksum(world) {
         `ai${ai.owner}:${ai.team}:${ai.difficulty}:${ai.attackTimer}:${ai.decisionTimer}:${ai.unitToggle}:${ai.truceUntil}:${ai.attacks || 0}`
       );
     }
+  }
+
+  if (world.mode === "raids" && world.raids) {
+    const raids = world.raids;
+    parts.push(
+      `raids:${raids.wave}:${raids.nextWaveTick ?? "-"}:${raids.stats.raidersSpawned}:${raids.stats.raidersKilled}:${raids.stats.wavesCleared}:${raids.bonusEvents.length}`
+    );
   }
 
   if (world.result) {

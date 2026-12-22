@@ -26,6 +26,8 @@ export class OnlineMatch {
   reset(team) {
     this.localTeam = team;
     this.world = createEmptyWorld(this.map);
+    this.world.mode = "standard";
+    this.world.raids = null;
     this.snapshots = [];
     this.lastChecksum = null;
     this.blockedSignature = "";
@@ -116,6 +118,8 @@ export class OnlineMatch {
     world.tick = message.tick;
     world.result = message.result;
     world.effects = message.effects || [];
+    world.mode = message.mode || "standard";
+    world.raids = message.raids || null;
     this.lastChecksum = message.checksum || null;
     world.players = (message.players || []).map((player) => ({
       id: player.id,
@@ -123,6 +127,7 @@ export class OnlineMatch {
       color: player.color,
       name: player.name,
       bot: Boolean(player.bot),
+      raider: Boolean(player.raider),
       difficulty: player.difficulty || "medium",
       allowAllyControl: Boolean(player.allowAllyControl),
       resources: { ...player.resources },
