@@ -81,7 +81,7 @@ test("лес уменьшает урон дальнего выстрела на 
   assert.equal(target.hp, before - 3);
 });
 
-test("к ресурсу идёт один крестьянин, остальные ждут рядом", () => {
+test("крестьяне распределяются по свободным ягодникам параллельно", () => {
   const map = createMap(48, 48, 7);
   const world = createDemoWorld(map);
   const node = world.resourceNodes.find((item) => item.type === "food" && item.source === "map");
@@ -91,6 +91,31 @@ test("к ресурсу идёт один крестьянин, остальны
 
   assert.ok(node);
   assert.equal(villagers.length, 3);
+
+  const issued = issueGather(world, villagers.map((unit) => unit.id), node.id);
+  assert.ok(issued);
+
+  const tasks = villagers.map((unit) => unit.task);
+  const active = tasks.filter(
+    (task) => task && (task.phase === "toResource" || task.phase === "gathering")
+  );
+  const waiting = tasks.filter((task) => task && task.phase === "waiting");
+
+  assert.equal(active.length, 3);
+  assert.equal(waiting.length, 0);
+  assert.equal(new Set(active.map((task) => task.resourceId)).size, 3);
+});
+
+test("сверх ёмкости узла остальные крестьяне ждут рядом на разных клетках", () => {
+  const map = createMap(48, 48, 7);
+  const world = createDemoWorld(map);
+  const node = world.resourceNodes.find((item) => item.type === "food" && item.source === "map");
+  // Оставляем единственный узел, чтобы проверить именно очередь сверх ёмкости.
+  world.resourceNodes = world.resourceNodes.filter((item) => item.id === node.id);
+  world.resourceByTile = new Map([[node.ty * world.map.width + node.tx, node]]);
+  const villagers = world.units
+    .filter((unit) => unit.owner === 0 && unit.type === "villager")
+    .slice(0, 3);
 
   const issued = issueGather(world, villagers.map((unit) => unit.id), node.id);
   assert.ok(issued);

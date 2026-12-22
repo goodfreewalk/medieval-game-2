@@ -32,12 +32,15 @@ import {
   transferResources,
   removePlayerAssets,
   applyHelperCommand,
+  applyManualControl,
+  ensureHelpers,
   celebrateTransfer,
   tradeAtMarket,
   removeOwnUnit,
   removeOwnBuilding,
   SUB,
   getUnitWork,
+  getUnitGatherType,
   worldChecksum
 } from "../public/js/shared/world.js";
 
@@ -528,7 +531,7 @@ function snapshotMessage(room, fullResources = false) {
       research: player.research ? { ...player.research } : null,
       marketCooldown: player.marketCooldown || 0,
       age: player.age || 0,
-      helpers: player.helpers || null
+      helpers: player.bot ? player.helpers || null : ensureHelpers(player)
     })),
     units: world.units.map((unit) => {
       const work = getUnitWork(world, unit);
@@ -545,7 +548,11 @@ function snapshotMessage(room, fullResources = false) {
         carry: unit.carry,
         carryType: unit.carryType,
         hidden: Boolean(unit.hidden),
+        manual: Boolean(unit.manual),
         task: unit.task?.type || null,
+        taskPhase: unit.task?.phase || null,
+        gatherNodeId: unit.task?.type === "gather" ? unit.task.resourceId : null,
+        gatherType: getUnitGatherType(world, unit),
         work: work?.action || null,
         workX: work?.x ?? null,
         workY: work?.y ?? null,
@@ -1189,8 +1196,21 @@ function applyCommand(room, player, command) {
     return;
   }
 
+  if (command.action === "manual") {
+    if (!Array.isArray(command.unitIds)) return;
+    const units = commandableUnits(world, player, command.unitIds);
+    if (units.length === 0) return;
+    applyManualControl(
+      world,
+      player.slot,
+      units.map((unit) => unit.id),
+      Boolean(command.manual)
+    );
+    return;
+  }
+
   if (command.action === "helper") {
-    if (!["manager", "warlord"].includes(command.helper)) return;
+    if (!["manager", "warlord", "organizer"].includes(command.helper)) return;
     applyHelperCommand(
       world,
       player.slot,
@@ -1279,6 +1299,7 @@ function applyCommand(room, player, command) {
           (unit) =>
             unit.owner === player.slot &&
             unit.type === "villager" &&
+            !unit.manual &&
             !unit.task &&
             unit.path.length === 0
         )

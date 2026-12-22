@@ -136,7 +136,8 @@ export class OnlineMatch {
               ...player.helpers.manager,
               priorities: { ...player.helpers.manager.priorities }
             },
-            warlord: { ...player.helpers.warlord }
+            warlord: { ...player.helpers.warlord },
+            organizer: { ...(player.helpers.organizer || {}) }
           }
         : null
     }));

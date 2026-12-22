@@ -25,16 +25,9 @@
     <span class="res res-pop" data-i18n-title="res.population"><span class="res-icon population" data-icon="population"></span><b id="resPop">0/0</b><small data-i18n="res.short.population">чел.</small></span>
   </div>
 
-  <div class="hud hud-helpers">
-    <button id="managerBtn" class="helper-btn" aria-label="Управляющий">
-      <span data-icon="manager" data-icon-size="22"></span>
-    </button>
-    <button id="warlordBtn" class="helper-btn" aria-label="Военачальник">
-      <span data-icon="warlord" data-icon-size="22"></span>
-    </button>
-  </div>
   <div id="managerMenu" class="hud helper-menu hidden"></div>
   <div id="warlordMenu" class="hud helper-menu hidden"></div>
+  <div id="organizerMenu" class="hud helper-menu organizer-menu hidden"></div>
 
   <div class="hud hud-hint">
     <span data-i18n="hud.hint.select">ЛКМ — выбор и рамка</span>
@@ -44,16 +37,27 @@
     <span data-i18n="hud.hint.debug">F3 — отладка</span>
   </div>
 
-  <canvas id="minimap" class="hud hud-minimap" width="190" height="190" data-i18n-aria="hud.minimap"></canvas>
+  <div id="minimapCluster" class="hud hud-minimap-cluster">
+    <canvas id="minimap" class="minimap-canvas" width="190" height="190" data-i18n-aria="hud.minimap"></canvas>
+    <button id="managerBtn" class="helper-btn minimap-corner corner-tl" aria-label="Управляющий">
+      <span data-icon="manager" data-icon-size="20"></span>
+    </button>
+    <button id="warlordBtn" class="helper-btn minimap-corner corner-tr" aria-label="Военачальник">
+      <span data-icon="warlord" data-icon-size="20"></span>
+    </button>
+    <button id="organizerBtn" class="helper-btn minimap-corner corner-bl" aria-label="Органайзер">
+      <span data-icon="organizer" data-icon-size="20"></span>
+    </button>
+    <button id="menuToggle" class="hud-menu-toggle minimap-corner corner-br" aria-label="Меню">
+      <span data-icon="menu" data-icon-size="22"></span>
+    </button>
+  </div>
   <div id="commandPanel" class="hud hud-commands hidden"></div>
   <div id="toast" class="hud toast hidden"></div>
   <div id="tileInfo" class="hud hud-tile"></div>
   <div id="debug" class="hud hud-debug hidden"></div>
 
-  <div class="hud hud-menu-cluster">
-    <button id="menuToggle" class="hud-menu-toggle" aria-label="Меню">
-      <span data-icon="menu" data-icon-size="26"></span>
-    </button>
+  <div class="hud hud-net-dot">
     <span id="netDot" class="dot" role="status"></span>
   </div>
   <div id="gameMenu" class="hud game-menu hidden">

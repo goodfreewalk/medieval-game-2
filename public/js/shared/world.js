@@ -1,5 +1,10 @@
 import { TERRAIN, TERRAIN_INFO, PLAYER_COLORS } from "./constants.js";
-import { findPath, findNearestWalkable, simplifyPath } from "./pathfinding.js";
+import {
+  findPath,
+  findNearestWalkable,
+  simplifyPath,
+  hasLineOfSight
+} from "./pathfinding.js";
 import { checksumBytes } from "./checksum.js";
 
 // Сетка движения: 16 подтайлов на тайл. Целочисленные координаты
@@ -8,7 +13,9 @@ export const SUB = 16;
 export const TICK_MS = 50;
 
 export const CARRY_CAPACITY = 10;
-export const GATHER_PER_TICK = 2; // 0.4 ресурса в секунду
+// Скорость добычи: 3 за тик = 0.6 ресурса в секунду (было 2 — экономика
+// не успевала за стройкой и исследованиями, боты и игроки застревали без ресурсов).
+export const GATHER_PER_TICK = 3;
 export const BUILD_PROGRESS_MAX = 10000;
 export const BUILD_PER_BUILDER_TICK = 10; // 2% в секунду на строителя
 export const REPAIR_PER_BUILDER_TICK = 3; // ремонт медленнее строительства
@@ -875,6 +882,7 @@ export const HELPER_RESOURCES = ["food", "wood", "gold", "stone", "iron"];
 export function createHelperSettings() {
   return {
     manager: {
+      enabled: false,
       autoBalance: false,
       autoRepair: false,
       autoHouse: false,
@@ -891,27 +899,55 @@ export function createHelperSettings() {
       retreat: true,
       replenish: true,
       defenderIds: []
+    },
+    organizer: {
+      override: false
     }
   };
 }
 
 export function ensureHelpers(player) {
+  const existing = player.helpers;
+  // Быстрый путь: настройки уже приведены к актуальному виду.
+  if (
+    existing?.manager &&
+    typeof existing.manager.enabled === "boolean" &&
+    existing.manager.priorities &&
+    existing.warlord &&
+    existing.organizer
+  ) {
+    return existing;
+  }
   const defaults = createHelperSettings();
   if (!player.helpers) player.helpers = defaults;
 
+  const rawManager = player.helpers.manager || {};
+  const managerEnabled =
+    typeof rawManager.enabled === "boolean"
+      ? rawManager.enabled
+      : Boolean(rawManager.autoBalance || rawManager.autoRepair || rawManager.autoHouse);
   player.helpers.manager = {
     ...defaults.manager,
-    ...(player.helpers.manager || {}),
+    ...rawManager,
+    enabled: managerEnabled,
     priorities: {
       ...defaults.manager.priorities,
-      ...(player.helpers.manager?.priorities || {})
+      ...(rawManager.priorities || {})
     }
   };
   player.helpers.warlord = {
     ...defaults.warlord,
     ...(player.helpers.warlord || {})
   };
+  player.helpers.organizer = {
+    ...defaults.organizer,
+    ...(player.helpers.organizer || {})
+  };
   return player.helpers;
+}
+
+function managerEnabled(settings) {
+  return Boolean(settings?.manager?.enabled);
 }
 
 export function getResources(world, owner) {
@@ -1249,6 +1285,7 @@ export function placeBuilding(world, owner, kind, tx, ty) {
   applyUnitRelocation(relocation);
 
   const building = createBuilding(world, kind, tx, ty, owner, 0, false);
+  refreshPathsAfterBlocked(world);
 
   if (kind === "mine") {
     const node = resourceAt(world, tx, ty);
@@ -1287,10 +1324,79 @@ export function spawnUnit(world, type, owner, tx, ty) {
     moveCharge: 0,
     task: null,
     carryType: null,
-    carry: 0
+    carry: 0,
+    manual: false
   };
   world.units.push(unit);
   return unit;
+}
+
+function refreshPathsAfterBlocked(world) {
+  const walkable = (x, y) => isTileWalkable(world, x, y);
+  for (const unit of world.units) {
+    if (unit.hidden || !unit.path || unit.path.length === 0) continue;
+    const blocked = unit.path
+      .slice(unit.pathIndex)
+      .some(
+        (point) =>
+          !isTileWalkable(
+            world,
+            Math.floor(point.x / SUB),
+            Math.floor(point.y / SUB)
+          )
+      );
+    // Путь упрощён до поворотных точек: проверяем и отрезок до ближайшей из них,
+    // чтобы крестьянин обходил новое здание, не упираясь в него.
+    let segmentBlocked = false;
+    if (!blocked) {
+      const nextPoint = unit.path[unit.pathIndex];
+      const start = unitTile(unit);
+      const nextTile = {
+        x: Math.floor(nextPoint.x / SUB),
+        y: Math.floor(nextPoint.y / SUB)
+      };
+      if (
+        nextTile.x !== start.x ||
+        nextTile.y !== start.y
+      ) {
+        segmentBlocked = !hasLineOfSight(
+          world.map.width,
+          world.map.height,
+          walkable,
+          start.x,
+          start.y,
+          nextTile.x,
+          nextTile.y
+        );
+      }
+    }
+    if (!blocked && !segmentBlocked) continue;
+    const finalPoint = unit.path[unit.path.length - 1];
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+    if (unit.task?.type === "gather") {
+      if (unit.task.phase === "waiting" && unit.task.waitTile) {
+        moveUnitTo(world, unit, unit.task.waitTile.x, unit.task.waitTile.y);
+      }
+    } else if (unit.task?.type === "build") {
+      unit.task.phase = "toBuild";
+    } else if (finalPoint) {
+      const tx = Math.floor(finalPoint.x / SUB);
+      const ty = Math.floor(finalPoint.y / SUB);
+      if (!moveUnitTo(world, unit, tx, ty)) {
+        const goal = findNearestWalkable(
+          world.map.width,
+          world.map.height,
+          (x, y) => isTileWalkable(world, x, y),
+          tx,
+          ty,
+          10
+        );
+        if (goal) moveUnitTo(world, unit, goal.x, goal.y);
+      }
+    }
+  }
 }
 
 function moveUnitTo(world, unit, tx, ty) {
@@ -1408,16 +1514,74 @@ function isInsideFarm(world, unit, node) {
   );
 }
 
+function resourceTypeOfNode(node) {
+  if (!node) return null;
+  return node.resource || (node.type === "fish" ? "food" : node.type);
+}
+
+function gatherCapacity(node) {
+  if (!node) return 1;
+  // На ферме и в шахте могут работать несколько крестьян параллельно.
+  if (node.source === "farm") return 4;
+  if (node.source === "mine") return 4;
+  return 1;
+}
+
+function activeGathererCount(world, resourceId, exceptId = null) {
+  let count = 0;
+  for (const unit of world.units) {
+    if (unit.id === exceptId) continue;
+    const task = unit.task;
+    if (
+      task?.type === "gather" &&
+      task.resourceId === resourceId &&
+      (task.phase === "toResource" || task.phase === "gathering")
+    ) {
+      count++;
+    }
+  }
+  return count;
+}
+
 function activeGatherer(world, resourceId, exceptId = null) {
-  return (
-    world.units.find(
-      (unit) =>
-        unit.id !== exceptId &&
-        unit.task?.type === "gather" &&
-        unit.task.resourceId === resourceId &&
-        (unit.task.phase === "toResource" || unit.task.phase === "gathering")
-    ) || null
-  );
+  const node = world.resourceNodes.find((item) => item.id === resourceId);
+  return activeGathererCount(world, resourceId, exceptId) >= gatherCapacity(node);
+}
+
+// Подбирает лучший свободный ресурс нужного типа: ближайший к крестьянину,
+// с учётом занятости (распределяем по разным ягодникам/деревьям параллельно).
+function chooseGatherNode(world, unit, resourceType, preferredNode = null, planned = null) {
+  const tile = unitTile(unit);
+  const fixed = preferredNode && (preferredNode.source === "farm" || preferredNode.source === "mine");
+  const candidates = fixed
+    ? [preferredNode]
+    : world.resourceNodes.filter(
+        (node) =>
+          (node.infinite || node.amount > 0) && resourceTypeOfNode(node) === resourceType
+      );
+  if (candidates.length === 0) return preferredNode;
+  // Уже назначенные в этом же вызове крестьяне сразу получают задачу,
+  // поэтому activeGathererCount их учитывает; planned нужен только для оценки.
+  const withUsage = candidates.map((node) => ({
+    node,
+    used: activeGathererCount(world, node.id, unit.id)
+  }));
+  const free = withUsage.filter((entry) => entry.used < gatherCapacity(entry.node));
+  const pool = free.length > 0 ? free : withUsage;
+  let best = null;
+  let bestScore = Infinity;
+  for (const entry of pool) {
+    const node = entry.node;
+    const distance = Math.abs(node.tx - tile.x) + Math.abs(node.ty - tile.y);
+    const speed = node.speedMultiplier ?? 1;
+    let score = distance + entry.used * 2 + (1 - speed) * 5;
+    if (preferredNode && node.id === preferredNode.id) score -= 3;
+    if (score < bestScore || (score === bestScore && best && node.id < best.id)) {
+      best = node;
+      bestScore = score;
+    }
+  }
+  return best;
 }
 
 // Ищет свободное место рядом с ресурсом для ожидающего крестьянина.
@@ -1530,29 +1694,31 @@ export function issueMove(world, unitIds, targetTx, targetTy) {
 }
 
 export function issueGather(world, unitIds, resourceId) {
-  const node = resourceById(world, resourceId);
-  if (!node || (!node.infinite && node.amount <= 0)) return false;
+  const requested = resourceById(world, resourceId);
+  if (!requested || (!requested.infinite && requested.amount <= 0)) return false;
 
-  const resourceType = node.resource || node.type;
+  const resourceType = resourceTypeOfNode(requested);
   const villagers = world.units
     .filter((unit) => unitIds.includes(unit.id) && unit.type === "villager")
     .sort((first, second) => first.id - second.id);
 
   let issued = 0;
-  let active = activeGatherer(world, node.id);
 
   villagers.forEach((unit, index) => {
     if (
       unit.task?.type === "gather" &&
-      unit.task.resourceId === node.id &&
+      unit.task.resourceId === requested.id &&
       (unit.task.phase === "toResource" || unit.task.phase === "gathering")
     ) {
-      active = active || unit;
       issued++;
       return;
     }
 
-    if (unit.carry > 0 && unit.carryType && unit.carryType !== resourceType) {
+    const node = chooseGatherNode(world, unit, resourceType, requested);
+    if (!node) return;
+    const targetType = resourceTypeOfNode(node);
+
+    if (unit.carry > 0 && unit.carryType && unit.carryType !== targetType) {
       unit.task = {
         type: "gather",
         resourceId: node.id,
@@ -1572,13 +1738,14 @@ export function issueGather(world, unitIds, resourceId) {
       return;
     }
 
-    unit.carryType = resourceType;
+    const used = activeGathererCount(world, node.id, unit.id);
+    unit.carryType = targetType;
 
-    if (!active) {
+    if (used < gatherCapacity(node)) {
       unit.task = {
         type: "gather",
         resourceId: node.id,
-        carryType: resourceType,
+        carryType: targetType,
         carry: unit.carry,
         progress: 0,
         phase: "toResource",
@@ -1591,7 +1758,6 @@ export function issueGather(world, unitIds, resourceId) {
         unit.task = null;
         return;
       }
-      active = unit;
       issued++;
       return;
     }
@@ -1600,7 +1766,7 @@ export function issueGather(world, unitIds, resourceId) {
     unit.task = {
       type: "gather",
       resourceId: node.id,
-      carryType: resourceType,
+      carryType: targetType,
       carry: unit.carry,
       progress: 0,
       phase: "waiting",
@@ -1669,6 +1835,7 @@ function freeUnits(world, owner, military = null) {
     .filter(
       (unit) =>
         unit.owner === owner &&
+        !unit.manual &&
         !unit.task &&
         unit.path.length === 0 &&
         (military === null ||
@@ -1677,17 +1844,20 @@ function freeUnits(world, owner, military = null) {
     .sort((first, second) => first.id - second.id);
 }
 
-function nearestResourceNode(world, owner, type) {
-  const villagers = world.units.filter(
-    (unit) => unit.owner === owner && unit.type === "villager"
-  );
-  const origin = villagers[0] ? unitTile(villagers[0]) : { x: 0, y: 0 };
+function nearestResourceNode(world, ownerOrUnit, type) {
+  const unit =
+    ownerOrUnit && typeof ownerOrUnit === "object"
+      ? ownerOrUnit
+      : world.units.find(
+          (item) => item.owner === ownerOrUnit && item.type === "villager"
+        );
+  const origin = unit ? unitTile(unit) : { x: 0, y: 0 };
   let best = null;
   let bestDistance = Infinity;
 
   for (const node of world.resourceNodes) {
     if (!node.infinite && node.amount <= 0) continue;
-    if ((node.resource || node.type) !== type) continue;
+    if (resourceTypeOfNode(node) !== type) continue;
     const distance = Math.max(Math.abs(node.tx - origin.x), Math.abs(node.ty - origin.y));
     if (distance < bestDistance) {
       best = node;
@@ -1704,16 +1874,20 @@ function plannedResourceType(world, owner, priorities, planned) {
   let bestScore = -Infinity;
 
   for (const type of HELPER_RESOURCES) {
+    const hasNode = world.resourceNodes.some(
+      (node) =>
+        (node.infinite || node.amount > 0) && resourceTypeOfNode(node) === type
+    );
+    if (!hasNode) continue;
     const amount = resources[type] || 0;
     const target = targets[type] || 200;
     const shortage = Math.max(0, target - amount) / target;
-    const workers =
-      world.units.filter(
-        (unit) =>
-          unit.owner === owner &&
-          unit.task?.type === "gather" &&
-          (unit.task.carryType || unit.task.resourceType) === type
-      ).length + (planned[type] || 0);
+    const workers = world.units.filter(
+      (unit) =>
+        unit.owner === owner &&
+        unit.task?.type === "gather" &&
+        unitGatherType(world, unit) === type
+    ).length;
     const score = (priorities[type] ?? 1) * (0.2 + shortage) - workers * 0.18;
     if (score > bestScore) {
       bestScore = score;
@@ -1734,7 +1908,7 @@ export function managerDistributeFree(world, owner, maxCount = Infinity) {
   for (const unit of free) {
     const type = plannedResourceType(world, owner, settings.priorities, planned);
     if (!type) break;
-    const node = nearestResourceNode(world, owner, type);
+    const node = nearestResourceNode(world, unit, type);
     if (!node) continue;
     if (issueGather(world, [unit.id], node.id)) {
       planned[type] = (planned[type] || 0) + 1;
@@ -1778,6 +1952,180 @@ export function managerSendToConstruction(world, owner, maxCount = Infinity, dam
           Math.max(Math.abs(second.tx - tile.x), Math.abs(second.ty - tile.y))
       )[0];
     if (target && issueBuild(world, [unit.id], target.id)) issued++;
+  }
+  return issued;
+}
+
+function unitGatherType(world, unit) {
+  const task = unit?.task;
+  if (!task || task.type !== "gather") return null;
+  const node = resourceById(world, task.resourceId);
+  const type = resourceTypeOfNode(node) || task.carryType || task.resourceType || null;
+  return HELPER_RESOURCES.includes(type) ? type : null;
+}
+
+export function applyManualControl(world, owner, unitIds, manual) {
+  const ids = new Set((Array.isArray(unitIds) ? unitIds : []).map(Number));
+  const flag = Boolean(manual);
+  let changed = 0;
+  for (const unit of world.units) {
+    if (unit.owner !== owner || !ids.has(unit.id)) continue;
+    if (unit.manual === flag) continue;
+    unit.manual = flag;
+    if (!flag) {
+      unit.task = null;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.moveCharge = 0;
+      unit.hidden = false;
+    }
+    changed++;
+  }
+  return changed;
+}
+
+export function getUnitGatherType(world, unit) {
+  return unitGatherType(world, unit);
+}
+
+export function organizerCounts(world, owner) {
+  const counts = {
+    food: 0,
+    wood: 0,
+    gold: 0,
+    stone: 0,
+    iron: 0,
+    builders: 0,
+    free: 0,
+    manual: 0,
+    total: 0
+  };
+  for (const unit of world.units) {
+    if (unit.owner !== owner || unit.type !== "villager") continue;
+    counts.total++;
+    if (unit.manual) {
+      counts.manual++;
+      continue;
+    }
+    const taskType = unit.task && typeof unit.task === "object" ? unit.task.type : unit.task;
+    if (taskType === "gather") {
+      const type =
+        unit.task && typeof unit.task === "object"
+          ? unitGatherType(world, unit)
+          : unit.gatherType || unit.carryType || null;
+      if (type && counts[type] !== undefined) counts[type]++;
+    } else if (taskType === "build") {
+      counts.builders++;
+    } else if (!taskType) {
+      const idle = Array.isArray(unit.path)
+        ? unit.path.length === 0 && !unit.moving
+        : !unit.moving;
+      if (idle) counts.free++;
+    }
+  }
+  return counts;
+}
+
+function assignVillagerToResource(world, unit, type) {
+  const node = nearestResourceNode(world, unit, type);
+  if (!node) return false;
+  return issueGather(world, [unit.id], node.id);
+}
+
+export function organizerSetCount(world, owner, type, target) {
+  const player = getPlayer(world, owner);
+  if (!player || !HELPER_RESOURCES.includes(type)) return false;
+  const goal = Math.max(0, Math.min(200, Math.floor(Number(target) || 0)));
+  const villagers = world.units
+    .filter((unit) => unit.owner === owner && unit.type === "villager" && !unit.manual)
+    .sort((first, second) => first.id - second.id);
+  const workers = villagers.filter((unit) => unitGatherType(world, unit) === type);
+  let delta = goal - workers.length;
+
+  if (delta < 0) {
+    const ordered = [...workers].sort((first, second) => {
+      const firstWaiting = first.task?.phase === "waiting" ? 0 : 1;
+      const secondWaiting = second.task?.phase === "waiting" ? 0 : 1;
+      return firstWaiting - secondWaiting || second.id - first.id;
+    });
+    let changed = 0;
+    for (const unit of ordered) {
+      if (delta >= 0) break;
+      unit.task = null;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.moveCharge = 0;
+      unit.hidden = false;
+      delta++;
+      changed++;
+    }
+    return changed > 0;
+  }
+
+  if (delta > 0) {
+    const counts = organizerCounts(world, owner);
+    const pool = villagers
+      .filter((unit) => unit.task?.type !== "build" && unitGatherType(world, unit) !== type)
+      .sort((first, second) => {
+        const firstFree = !first.task && first.path.length === 0 ? 0 : 1;
+        const secondFree = !second.task && second.path.length === 0 ? 0 : 1;
+        if (firstFree !== secondFree) return firstFree - secondFree;
+        if (firstFree === 1) {
+          const firstCount = counts[unitGatherType(world, first)] || 0;
+          const secondCount = counts[unitGatherType(world, second)] || 0;
+          if (firstCount !== secondCount) return secondCount - firstCount;
+        }
+        return first.id - second.id;
+      });
+    let changed = 0;
+    for (const unit of pool) {
+      if (delta <= 0) break;
+      unit.task = null;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.moveCharge = 0;
+      unit.hidden = false;
+      if (!assignVillagerToResource(world, unit, type)) continue;
+      delta--;
+      changed++;
+    }
+    return changed > 0;
+  }
+
+  return true;
+}
+
+export function organizerDistributeAll(world, owner) {
+  const player = getPlayer(world, owner);
+  if (!player) return 0;
+  const settings = ensureHelpers(player);
+  const units = world.units
+    .filter(
+      (unit) =>
+        unit.owner === owner &&
+        unit.type === "villager" &&
+        !unit.manual &&
+        unit.task?.type !== "build"
+    )
+    .sort((first, second) => first.id - second.id);
+  for (const unit of units) {
+    unit.task = null;
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+    unit.hidden = false;
+  }
+  const planned = {};
+  let issued = 0;
+  for (const unit of units) {
+    const type = plannedResourceType(world, owner, settings.manager.priorities, planned);
+    if (!type) break;
+    const node = nearestResourceNode(world, unit, type);
+    if (!node) continue;
+    if (issueGather(world, [unit.id], node.id)) {
+      planned[type] = (planned[type] || 0) + 1;
+      issued++;
+    }
   }
   return issued;
 }
@@ -1910,7 +2258,7 @@ function tickWarlord(world, player) {
   };
 
   const army = world.units
-    .filter((unit) => unit.owner === player.id && isMilitaryUnit(unit))
+    .filter((unit) => unit.owner === player.id && isMilitaryUnit(unit) && !unit.manual)
     .sort((first, second) => first.id - second.id);
   if (army.length === 0) return;
 
@@ -2037,8 +2385,28 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
     }
     if (action === "settings") {
       const manager = payload || {};
+      if (typeof manager.enabled === "boolean") settings.manager.enabled = manager.enabled;
       for (const key of ["autoBalance", "autoRepair", "autoHouse"]) {
         if (typeof manager[key] === "boolean") settings.manager[key] = manager[key];
+      }
+      // Согласованность: управляющий включён ровно тогда, когда включён хотя бы
+      // один его авто-режим; явное выключение сбрасывает и авто-флаги.
+      const anyAuto =
+        settings.manager.autoBalance ||
+        settings.manager.autoRepair ||
+        settings.manager.autoHouse;
+      if (manager.enabled === false) {
+        settings.manager.autoBalance = false;
+        settings.manager.autoRepair = false;
+        settings.manager.autoHouse = false;
+        settings.manager.enabled = false;
+      } else if (anyAuto) {
+        settings.manager.enabled = true;
+      } else if (manager.enabled === true) {
+        settings.manager.autoBalance = true;
+        settings.manager.enabled = true;
+      } else {
+        settings.manager.enabled = false;
       }
       if (Number.isInteger(manager.reserveBuilders)) {
         settings.manager.reserveBuilders = Math.max(0, Math.min(6, manager.reserveBuilders));
@@ -2063,6 +2431,9 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
       settings.warlord.enabled = warlord.mode !== "hold";
       settings.warlord.defenderIds = [];
     }
+    if (warlord.enabled === true && settings.warlord.mode === "hold") {
+      settings.warlord.mode = "defend";
+    }
     if (warlord.targetPlayer === null || Number.isInteger(warlord.targetPlayer)) {
       settings.warlord.targetPlayer = warlord.targetPlayer;
     }
@@ -2072,6 +2443,23 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
       settings.warlord.accumulate = Math.max(1, Math.min(30, warlord.accumulate));
     }
     return true;
+  }
+
+  if (helper === "organizer") {
+    if (action === "setCount") {
+      const type = payload?.resource;
+      const count = Number(payload?.count);
+      if (!HELPER_RESOURCES.includes(type) || !Number.isFinite(count)) return false;
+      const changed = organizerSetCount(world, owner, type, count);
+      settings.organizer.override = true;
+      return changed;
+    }
+    if (action === "auto") {
+      settings.organizer.override = false;
+      organizerDistributeAll(world, owner);
+      return true;
+    }
+    return false;
   }
 
   return false;
@@ -2084,8 +2472,10 @@ export function tickHelpers(world) {
     if (player.bot || world.passiveOwners?.has?.(player.id)) continue;
     const settings = ensureHelpers(player);
     const manager = settings.manager;
+    // Ручное распределение органайзера приоритетнее управляющего.
+    const activeManager = managerEnabled(settings) && !settings.organizer.override;
 
-    if (world.tick % 30 === 0) {
+    if (activeManager && world.tick % 30 === 0) {
       if (manager.autoRepair) {
         managerSendToConstruction(world, player.id, Infinity, true);
       }
@@ -2095,7 +2485,7 @@ export function tickHelpers(world) {
         managerDistributeFree(world, player.id, Math.max(0, free - reserve));
       }
     }
-    if (manager.autoHouse && world.tick % 60 === 0) {
+    if (activeManager && manager.autoHouse && world.tick % 60 === 0) {
       tryAutoHouse(world, player.id);
     }
 
@@ -2572,26 +2962,267 @@ function nearestResourceFor(world, unit, types) {
 const AI_DIFFICULTY = {
   easy: {
     decisionTicks: 60,
-    maxVillagers: 4,
+    maxVillagers: 9,
     armySize: 6,
     attackCooldown: 900,
-    unitCycle: ["militia", "militia", "archer"]
+    unitCycle: ["militia", "militia", "archer"],
+    priorities: { food: 1.3, wood: 1.1, gold: 0.8, stone: 0.5, iron: 0.4 }
   },
   medium: {
-    decisionTicks: 40,
-    maxVillagers: 6,
+    decisionTicks: 35,
+    maxVillagers: 12,
     armySize: 4,
     attackCooldown: 600,
-    unitCycle: ["militia", "archer"]
+    unitCycle: ["militia", "archer"],
+    priorities: { food: 1.25, wood: 1.35, gold: 0.95, stone: 0.75, iron: 0.65 }
   },
   hard: {
-    decisionTicks: 26,
-    maxVillagers: 9,
+    decisionTicks: 22,
+    maxVillagers: 14,
     armySize: 3,
     attackCooldown: 420,
-    unitCycle: ["archer", "militia", "archer"]
+    unitCycle: ["archer", "militia", "archer"],
+    priorities: { food: 1.25, wood: 1.3, gold: 1, stone: 0.85, iron: 0.8 }
   }
 };
+
+function aiNearestNode(world, owner, type, anchor, maxRadius = Infinity) {
+  let best = null;
+  let bestDistance = Infinity;
+  for (const node of world.resourceNodes) {
+    if (!node.infinite && node.amount <= 0) continue;
+    if (type && resourceTypeOfNode(node) !== type) continue;
+    const distance = Math.max(Math.abs(node.tx - anchor.x), Math.abs(node.ty - anchor.y));
+    if (distance > maxRadius) continue;
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && best && node.id < best.id)
+    ) {
+      best = node;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function aiNearestOre(world, owner, anchor) {
+  let best = null;
+  let bestDistance = Infinity;
+  for (const node of world.resourceNodes) {
+    if (node.source !== "map") continue;
+    if (!["gold", "iron", "stone"].includes(node.type)) continue;
+    if (!node.infinite && node.amount <= 0) continue;
+    const distance = Math.max(Math.abs(node.tx - anchor.x), Math.abs(node.ty - anchor.y));
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && best && node.id < best.id)
+    ) {
+      best = node;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function aiFindBuildSpot(world, owner, kind, anchorX, anchorY, maxRadius = 10) {
+  const def = BUILDING_DEFS[kind];
+  if (!def) return null;
+  const centerX = Math.floor((def.w - 1) / 2);
+  const centerY = Math.floor((def.h - 1) / 2);
+  for (let radius = 0; radius <= maxRadius; radius++) {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+        const tx = anchorX + dx - centerX;
+        const ty = anchorY + dy - centerY;
+        if (tx < 0 || ty < 0) continue;
+        if (tx + def.w > world.map.width || ty + def.h > world.map.height) continue;
+        if (canPlaceBuilding(world, kind, tx, ty, owner)) return { tx, ty };
+      }
+    }
+  }
+  return null;
+}
+
+function aiPickBuilders(world, owner, tx, ty, count = 2) {
+  return world.units
+    .filter(
+      (unit) =>
+        unit.owner === owner &&
+        unit.type === "villager" &&
+        !unit.manual &&
+        unit.task?.type !== "build"
+    )
+    .sort((first, second) => {
+      const firstFree = !first.task && first.path.length === 0 ? 0 : 1;
+      const secondFree = !second.task && second.path.length === 0 ? 0 : 1;
+      if (firstFree !== secondFree) return firstFree - secondFree;
+      const firstTile = unitTile(first);
+      const secondTile = unitTile(second);
+      const firstDistance = Math.abs(firstTile.x - tx) + Math.abs(firstTile.y - ty);
+      const secondDistance = Math.abs(secondTile.x - tx) + Math.abs(secondTile.y - ty);
+      return firstDistance - secondDistance || first.id - second.id;
+    })
+    .slice(0, count)
+    .map((unit) => unit.id);
+}
+
+function aiTryBuild(world, ai, player, town, config, saveMode = false) {
+  const center = { x: town.tx + Math.floor(town.w / 2), y: town.ty + Math.floor(town.h / 2) };
+  const count = (kind) =>
+    world.buildings.filter((building) => building.owner === ai.owner && building.kind === kind).length;
+  const complete = (kind) =>
+    world.buildings.some(
+      (building) =>
+        building.owner === ai.owner &&
+        building.kind === kind &&
+        isBuildingComplete(building)
+    );
+  const villagers = world.units.filter(
+    (unit) => unit.owner === ai.owner && unit.type === "villager"
+  ).length;
+  const population = getPopulation(world, ai.owner);
+  const cap = getPopulationCap(world, ai.owner);
+  const queued = getQueuedPopulation(world, ai.owner);
+  const farming = hasTech(world, ai.owner, "farming");
+  const mining = hasTech(world, ai.owner, "mining");
+  const age = player.age || 0;
+
+  const plans = [];
+  // Второй дом нужен, чтобы достичь 20 населения для эпохи замков;
+  // дальше дома строим только по мере реального заполнения лимита.
+  if (age < 1 ? count("house") < 2 : population + queued + 2 >= cap) {
+    plans.push({ kind: "house", anchor: center, radius: 8 });
+  }
+  const woodNode = aiNearestNode(world, ai.owner, "wood", center);
+  if (count("lumberCamp") === 0) {
+    plans.push({
+      kind: "lumberCamp",
+      anchor: woodNode ? { x: woodNode.tx, y: woodNode.ty } : center,
+      radius: 7
+    });
+  }
+  const foodNode = aiNearestNode(world, ai.owner, "food", center);
+  if (count("mill") === 0) {
+    plans.push({
+      kind: "mill",
+      anchor: foodNode ? { x: foodNode.tx, y: foodNode.ty } : center,
+      radius: 7
+    });
+  }
+  // Склад — только после лесопилки и мельницы, чтобы не сорвать базовую экономику.
+  if (villagers >= 5 && count("lumberCamp") > 0 && count("mill") > 0 && count("warehouse") === 0) {
+    plans.push({ kind: "warehouse", anchor: center, radius: 8 });
+  }
+  if (farming && count("farm") === 0) {
+    plans.push({ kind: "farm", anchor: center, radius: 9 });
+  }
+  if (mining && count("mine") === 0) {
+    const ore = aiNearestOre(world, ai.owner, center);
+    if (ore) plans.push({ kind: "mine", mineNode: ore });
+  }
+  if (age >= 1 && count("stable") === 0) {
+    plans.push({ kind: "stable", anchor: center, radius: 10 });
+  }
+  if (age >= 1 && count("tower") === 0 && villagers >= 6) {
+    plans.push({ kind: "tower", anchor: center, radius: 6 });
+  }
+  if (villagers >= 7 && count("lumberCamp") < 2) {
+    plans.push({
+      kind: "lumberCamp",
+      anchor: woodNode ? { x: woodNode.tx, y: woodNode.ty } : center,
+      radius: 10
+    });
+  }
+  if (villagers >= 8 && farming && count("farm") < 2) {
+    plans.push({ kind: "farm", anchor: center, radius: 11 });
+  }
+  if (villagers >= 9 && mining && count("mine") < 2) {
+    const ore = aiNearestOre(world, ai.owner, center);
+    if (ore) plans.push({ kind: "mine", mineNode: ore });
+  }
+  if (villagers >= 7 && count("house") < 2 && population + queued + 1 >= cap) {
+    plans.push({ kind: "house", anchor: center, radius: 8 });
+  }
+
+  for (const plan of plans) {
+    // Копим на исследование: не тратим ресурсы на необязательные постройки.
+    if (saveMode && plan.kind !== "house") continue;
+    if (!canAfford(world, ai.owner, BUILDING_DEFS[plan.kind]?.cost || {})) continue;
+    let spot = null;
+    if (plan.kind === "mine") {
+      const node = plan.mineNode;
+      if (!node || !resourceAt(world, node.tx, node.ty)) continue;
+      if (!canPlaceBuilding(world, "mine", node.tx, node.ty, ai.owner)) continue;
+      spot = { tx: node.tx, ty: node.ty };
+    } else {
+      spot = aiFindBuildSpot(
+        world,
+        ai.owner,
+        plan.kind,
+        plan.anchor.x,
+        plan.anchor.y,
+        plan.radius
+      );
+    }
+    if (!spot) continue;
+    const builders = aiPickBuilders(
+      world,
+      ai.owner,
+      spot.tx + Math.floor((BUILDING_DEFS[plan.kind].w - 1) / 2),
+      spot.ty + Math.floor((BUILDING_DEFS[plan.kind].h - 1) / 2),
+      2
+    );
+    if (builders.length === 0) continue;
+    const building = placeBuilding(world, ai.owner, plan.kind, spot.tx, spot.ty);
+    if (!building) continue;
+    issueBuild(world, builders, building.id);
+    return true;
+  }
+  return false;
+}
+
+// Следующая цель исследований бота: сначала экономика и эпоха, затем бонусы.
+function aiNextTech(world, ai, player) {
+  if (!player || player.research) return null;
+  const hasEconomy =
+    world.buildings.some(
+      (building) => building.owner === ai.owner && building.kind === "lumberCamp"
+    ) &&
+    world.buildings.some(
+      (building) => building.owner === ai.owner && building.kind === "mill"
+    );
+  const complete = (kind) =>
+    world.buildings.some(
+      (building) =>
+        building.owner === ai.owner &&
+        building.kind === kind &&
+        isBuildingComplete(building)
+    );
+  if ((player.age || 0) < 1) {
+    if (hasEconomy && !player.techs?.mining) return "mining";
+    if (hasEconomy && !player.techs?.farming) return "farming";
+    if (!player.techs?.castleAge && techRequirementsMet(world, ai.owner, "castleAge")) {
+      return "castleAge";
+    }
+    return null;
+  }
+  if (complete("stable") && !player.techs?.knighthood) return "knighthood";
+  if (complete("lumberCamp") && !player.techs?.hardenedAxes) return "hardenedAxes";
+  if (complete("lumberCamp") && !player.techs?.sawmill) return "sawmill";
+  if (complete("mill") && !player.techs?.millstones) return "millstones";
+  if (complete("mill") && !player.techs?.cropRotation) return "cropRotation";
+  return null;
+}
+
+function aiTryResearch(world, ai, player) {
+  const tech = aiNextTech(world, ai, player);
+  const def = tech ? TECH_DEFS[tech] : null;
+  if (!def || player.techs?.[tech]) return false;
+  if (!techRequirementsMet(world, ai.owner, tech)) return false;
+  if (!canAfford(world, ai.owner, def.cost)) return false;
+  return queueResearch(world, ai.owner, tech);
+}
 
 function nearestEnemyTarget(world, ai, from) {
   let best = null;
@@ -2622,6 +3253,82 @@ function nearestEnemyTarget(world, ai, from) {
   return best;
 }
 
+function aiNextResourceType(world, owner, priorities, planned) {
+  const resources = getResources(world, owner) || {};
+  const targets = { food: 350, wood: 320, gold: 200, stone: 150, iron: 100 };
+  let best = null;
+  let bestScore = -Infinity;
+  for (const type of HELPER_RESOURCES) {
+    const hasNode = world.resourceNodes.some(
+      (node) =>
+        (node.infinite || node.amount > 0) && resourceTypeOfNode(node) === type
+    );
+    if (!hasNode) continue;
+    const shortage = Math.max(0, (targets[type] || 200) - (resources[type] || 0)) / (targets[type] || 200);
+    const score = (priorities[type] ?? 1) * (0.15 + shortage * 1.5) - (planned[type] || 0) * 0.24;
+    if (score > bestScore) {
+      bestScore = score;
+      best = type;
+    }
+  }
+  return best;
+}
+
+function rebalanceAIWorkers(world, ai, player, config) {
+  const villagers = world.units
+    .filter(
+      (unit) =>
+        unit.owner === ai.owner &&
+        unit.type === "villager" &&
+        !unit.manual &&
+        unit.task?.type !== "build"
+    )
+    .sort((first, second) => first.id - second.id);
+  if (villagers.length === 0) return;
+  const desired = {};
+  const planned = {};
+  for (let index = 0; index < villagers.length; index++) {
+    const type = aiNextResourceType(world, ai.owner, config.priorities, planned);
+    if (!type) break;
+    planned[type] = (planned[type] || 0) + 1;
+    desired[type] = (desired[type] || 0) + 1;
+  }
+  const counts = {};
+  for (const unit of villagers) {
+    const type = unitGatherType(world, unit);
+    if (type) counts[type] = (counts[type] || 0) + 1;
+  }
+  for (const type of HELPER_RESOURCES) {
+    let need = (desired[type] || 0) - (counts[type] || 0);
+    while (need > 0) {
+      let donorType = null;
+      let donorExcess = 0;
+      for (const other of HELPER_RESOURCES) {
+        if (other === type) continue;
+        const excess = (counts[other] || 0) - (desired[other] || 0);
+        if (excess > donorExcess) {
+          donorExcess = excess;
+          donorType = other;
+        }
+      }
+      if (!donorType) break;
+      const donor = [...villagers]
+        .reverse()
+        .find((unit) => unitGatherType(world, unit) === donorType);
+      if (!donor) break;
+      donor.task = null;
+      donor.path = [];
+      donor.pathIndex = 0;
+      donor.moveCharge = 0;
+      donor.hidden = false;
+      if (!assignVillagerToResource(world, donor, type)) break;
+      counts[donorType]--;
+      counts[type] = (counts[type] || 0) + 1;
+      need--;
+    }
+  }
+}
+
 function tickAI(world) {
   if (!Array.isArray(world.ai) || world.ai.length === 0 || world.result) return;
 
@@ -2633,6 +3340,8 @@ function tickAI(world) {
     if (ai.decisionTimer < config.decisionTicks) continue;
     ai.decisionTimer = 0;
 
+    const player = getPlayer(world, ai.owner);
+    if (!player) continue;
     const town = world.buildings.find(
       (building) =>
         building.owner === ai.owner &&
@@ -2647,21 +3356,35 @@ function tickAI(world) {
         building.kind === "barracks" &&
         isBuildingComplete(building)
     );
+    const stable = world.buildings.find(
+      (building) =>
+        building.owner === ai.owner &&
+        building.kind === "stable" &&
+        isBuildingComplete(building)
+    );
 
     const idleVillagers = world.units.filter(
       (unit) =>
         unit.owner === ai.owner &&
         unit.type === "villager" &&
+        !unit.manual &&
         !unit.task &&
         unit.path.length === 0
     );
     if (idleVillagers.length > 0) {
       const start = (ai.villagerCursor || 0) % idleVillagers.length;
-      const batch = Math.min(3, idleVillagers.length);
+      const batch = Math.min(5, idleVillagers.length);
+      const planned = {};
       for (let index = 0; index < batch; index++) {
         const unit = idleVillagers[(start + index) % idleVillagers.length];
-        const node = nearestResourceFor(world, unit, ["food", "wood", "gold"]);
-        if (node) issueGather(world, [unit.id], node.id);
+        if (unit.task) continue;
+        const type = plannedResourceType(world, ai.owner, config.priorities, planned);
+        if (!type) break;
+        const node = nearestResourceNode(world, unit, type);
+        if (!node) continue;
+        if (issueGather(world, [unit.id], node.id)) {
+          planned[type] = (planned[type] || 0) + 1;
+        }
       }
       ai.villagerCursor = start + batch;
     }
@@ -2673,17 +3396,92 @@ function tickAI(world) {
       queueUnit(world, town.id, "villager");
     }
 
-    if (barracks && barracks.queue.length === 0) {
-      const type = config.unitCycle[ai.unitToggle % config.unitCycle.length];
-      ai.unitToggle++;
-      queueUnit(world, barracks.id, type);
+    // Перераспределяем крестьян редко: частая смена задач сбрасывает путь и сбор.
+    ai.rebalanceTimer = (ai.rebalanceTimer || 0) - 1;
+    if (ai.rebalanceTimer <= 0) {
+      rebalanceAIWorkers(world, ai, player, config);
+      ai.rebalanceTimer = 18;
     }
+    const aiBuildingCount = (kind) =>
+      world.buildings.filter(
+        (building) => building.owner === ai.owner && building.kind === kind
+      ).length;
+    const hasWoodEconomy = aiBuildingCount("lumberCamp") >= 1;
+    const hasBasicEconomy =
+      hasWoodEconomy &&
+      aiBuildingCount("mill") >= 1 &&
+      aiBuildingCount("warehouse") >= 1;
+    // Пока базовая экономика не заложена, строим её; затем копим на исследования.
+    const nextTech = aiNextTech(world, ai, player);
+    const savingForTech = Boolean(
+      nextTech &&
+        aiBuildingCount("mill") >= 1 &&
+        !canAfford(world, ai.owner, TECH_DEFS[nextTech]?.cost || {})
+    );
+    aiTryResearch(world, ai, player);
+    const holdForTech = savingForTech && !player.research;
+    aiTryBuild(world, ai, player, town, config, holdForTech);
 
     const army = world.units.filter(
-      (unit) => unit.owner === ai.owner && UNIT_DEFS[unit.type]?.military
+      (unit) =>
+        unit.owner === ai.owner &&
+        UNIT_DEFS[unit.type]?.military &&
+        !unit.manual
     );
+    const aiAge = player.age || 0;
+    const resources = player.resources || {};
+    const canSpendOnArmy =
+      aiAge >= 1 &&
+      (resources.food || 0) >= 150 &&
+      (resources.wood || 0) >= 100 &&
+      (resources.gold || 0) >= 50;
+    const population = getPopulation(world, ai.owner);
+    const queued = getQueuedPopulation(world, ai.owner);
+    const militaryQueued = Math.max(0, queued - town.queue.length);
+    // Сначала горное дело и земледелие, и только потом набор армии под эпоху замков.
+    const economyTechsReady = Boolean(player.techs?.mining && player.techs?.farming);
+    const growingTowardAge =
+      aiAge < 1 &&
+      hasBasicEconomy &&
+      economyTechsReady &&
+      population + queued < Math.min(getPopulationCap(world, ai.owner), 20);
+    if (
+      barracks &&
+      barracks.queue.length === 0 &&
+      ((hasWoodEconomy && army.length + militaryQueued < config.armySize) ||
+        growingTowardAge ||
+        (aiAge >= 1 && army.length + militaryQueued < config.armySize + 4 && canSpendOnArmy))
+    ) {
+      for (let attempt = 0; attempt < config.unitCycle.length; attempt++) {
+        const type = config.unitCycle[ai.unitToggle % config.unitCycle.length];
+        ai.unitToggle++;
+        if (queueUnit(world, barracks.id, type)) break;
+      }
+    }
+    if (
+      stable &&
+      stable.queue.length === 0 &&
+      aiAge >= 1 &&
+      army.length < config.armySize + 5 &&
+      canSpendOnArmy
+    ) {
+      const stableCycle = ["lightCavalry", "horseArcher", "knight"];
+      for (let attempt = 0; attempt < stableCycle.length; attempt++) {
+        const type = stableCycle[(ai.unitToggle || 0) % stableCycle.length];
+        ai.unitToggle++;
+        if (queueUnit(world, stable.id, type)) break;
+      }
+    }
 
-    if (world.tick >= ai.truceUntil && army.length >= config.armySize && ai.attackTimer <= 0) {
+    // До эпохи замков бот делает только один пробный набег, чтобы не терять
+    // армию в постоянных атаках и успевать развиваться.
+    const canAttack = aiAge >= 1 || (ai.attacks || 0) === 0;
+    if (
+      canAttack &&
+      world.tick >= ai.truceUntil &&
+      army.length >= config.armySize &&
+      ai.attackTimer <= 0
+    ) {
       const target = nearestEnemyTarget(world, ai, {
         x: town.tx + town.w / 2,
         y: town.ty + town.h / 2
@@ -2695,6 +3493,7 @@ function tickAI(world) {
           target.kind,
           target.entity.id
         );
+        ai.attacks = (ai.attacks || 0) + 1;
         ai.attackTimer = config.attackCooldown;
       }
     }
@@ -2735,7 +3534,11 @@ function startDropOff(world, unit) {
   task.slow = false;
 
   if (unit.carry <= 0) {
-    const node = resourceById(world, task.resourceId);
+    let node = resourceById(world, task.resourceId);
+    if (!node || (!node.infinite && node.amount <= 0)) {
+      node = chooseGatherNode(world, unit, task.carryType || unit.carryType, null);
+      task.resourceId = node?.id ?? task.resourceId;
+    }
     if (node && (node.infinite || node.amount > 0)) {
       if (!queueForResource(world, unit, node)) unit.task = null;
     } else {
@@ -2834,8 +3637,13 @@ function tickGatherTask(world, unit) {
   if (task.phase === "gathering") {
     const node = resourceById(world, task.resourceId);
     if (!node || (!node.infinite && node.amount <= 0)) {
+      const carryType = task.carryType || unit.carryType || resourceTypeOfNode(node);
       if (node) depleteResourceNode(world, node);
       unit.hidden = false;
+      if (!task.nextResourceId && carryType) {
+        const alt = chooseGatherNode(world, unit, carryType, null);
+        if (alt) task.nextResourceId = alt.id;
+      }
       startDropOff(world, unit);
       return;
     }
@@ -2943,11 +3751,16 @@ function tickGatherTask(world, unit) {
     task.nextResourceId = null;
 
     if (next && (next.infinite || next.amount > 0)) {
-      task.resourceId = next.id;
-      task.carryType = next.type;
+      const nextType = resourceTypeOfNode(next);
+      const replacement =
+        next.source === "farm" || next.source === "mine"
+          ? next
+          : chooseGatherNode(world, unit, nextType, next);
+      task.resourceId = (replacement || next).id;
+      task.carryType = nextType;
       task.waitTile = null;
       task.phase = "toResource";
-      if (!queueForResource(world, unit, next)) unit.task = null;
+      if (!queueForResource(world, unit, replacement || next)) unit.task = null;
     } else {
       unit.task = null;
     }
@@ -3008,6 +3821,68 @@ function tickUnitTasks(world) {
   }
 }
 
+function nearestNodeNearTile(world, type, tx, ty, maxRadius = Infinity) {
+  let best = null;
+  let bestDistance = Infinity;
+  for (const node of world.resourceNodes) {
+    if (!node.infinite && node.amount <= 0) continue;
+    if (type && resourceTypeOfNode(node) !== type) continue;
+    const distance = Math.max(Math.abs(node.tx - tx), Math.abs(node.ty - ty));
+    if (distance > maxRadius) continue;
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && best && node.id < best.id)
+    ) {
+      best = node;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function autoAssignBuilders(world, building, builders) {
+  const player = getPlayer(world, building.owner);
+  if (!player) return;
+  const settings = ensureHelpers(player);
+  // Если авто-балансировка управляющего включена — он сам распределит освободившихся.
+  if (managerEnabled(settings) && settings.manager.autoBalance && !settings.organizer.override) {
+    return;
+  }
+
+  const workers = builders
+    .filter(
+      (unit) =>
+        unit.type === "villager" &&
+        !unit.manual &&
+        !unit.task &&
+        unit.path.length === 0 &&
+        !unit.hidden
+    )
+    .sort((first, second) => first.id - second.id);
+  if (workers.length === 0) return;
+
+  for (const unit of workers) {
+    let node = null;
+    if (building.kind === "mine" || building.kind === "farm") {
+      const nodeAtBuilding = resourceAt(world, building.tx, building.ty);
+      if (
+        nodeAtBuilding &&
+        ((building.kind === "mine" && nodeAtBuilding.source === "mine") ||
+          (building.kind === "farm" && nodeAtBuilding.source === "farm"))
+      ) {
+        node = nodeAtBuilding;
+      }
+    } else if (building.kind === "lumberCamp") {
+      node = nearestNodeNearTile(world, "wood", building.tx, building.ty, 12);
+    } else if (building.kind === "mill") {
+      node = nearestNodeNearTile(world, "food", building.tx, building.ty, 12);
+    } else if (building.kind === "warehouse") {
+      node = nearestNodeNearTile(world, null, building.tx, building.ty, 10);
+    }
+    if (node) issueGather(world, [unit.id], node.id);
+  }
+}
+
 function tickConstruction(world) {
   for (const building of world.buildings) {
     const wasComplete = isBuildingComplete(building);
@@ -3015,7 +3890,11 @@ function tickConstruction(world) {
     if (wasComplete && !damaged) continue;
 
     let builders = 0;
+    const builderUnits = [];
     for (const unit of world.units) {
+      if (unit.task?.type === "build" && unit.task.buildingId === building.id) {
+        builderUnits.push(unit);
+      }
       if (
         unit.task?.type === "build" &&
         unit.task.buildingId === building.id &&
@@ -3047,10 +3926,13 @@ function tickConstruction(world) {
     }
 
     if ((complete && !wasComplete) || (complete && repaired)) {
-      for (const unit of world.units) {
+      for (const unit of builderUnits) {
         if (unit.task?.type === "build" && unit.task.buildingId === building.id) {
           unit.task = null;
         }
+      }
+      if (complete && !wasComplete) {
+        autoAssignBuilders(world, building, builderUnits);
       }
     }
   }
@@ -3062,6 +3944,7 @@ function tickAutoAssist(world) {
   const idle = world.units.filter(
     (unit) =>
       unit.type === "villager" &&
+      !unit.manual &&
       !unit.task &&
       unit.path.length === 0 &&
       !(world.passiveOwners?.has?.(unit.owner))
@@ -3305,33 +4188,48 @@ function moveUnits(world) {
         continue;
       }
 
-      if (canStand(world, unit.x + stepX, unit.y, unit)) {
+      if (stepX !== 0 && canStand(world, unit.x + stepX, unit.y, unit)) {
         unit.x += stepX;
         unit.moveCharge -= 100;
         continue;
       }
 
-      if (canStand(world, unit.x, unit.y + stepY, unit)) {
+      if (stepY !== 0 && canStand(world, unit.x, unit.y + stepY, unit)) {
         unit.y += stepY;
         unit.moveCharge -= 100;
         continue;
       }
 
-      // Клетки проходимы, но заняты юнитами: ждём, путь не сбрасываем.
+      // Клетка проходима, но занята юнитами: ждём, путь не сбрасываем.
       const nextX = Math.floor((unit.x + stepX) / SUB);
       const nextY = Math.floor((unit.y + stepY) / SUB);
-      if (
-        isTileWalkable(world, nextX, nextY) ||
-        isTileWalkable(world, nextX, Math.floor(unit.y / SUB)) ||
-        isTileWalkable(world, Math.floor(unit.x / SUB), nextY)
-      ) {
+      if (isTileWalkable(world, nextX, nextY)) {
         unit.moveCharge = 0;
         break;
       }
 
+      // Препятствие (новое здание/рельеф): путь недействителен — перестраиваем.
+      const finalPoint = unit.path[unit.path.length - 1];
       unit.path = [];
       unit.pathIndex = 0;
       unit.moveCharge = 0;
+      if (unit.task?.type === "build") {
+        unit.task.phase = "toBuild";
+      } else if (!unit.task?.type && finalPoint) {
+        const tx = Math.floor(finalPoint.x / SUB);
+        const ty = Math.floor(finalPoint.y / SUB);
+        if (!moveUnitTo(world, unit, tx, ty)) {
+          const goal = findNearestWalkable(
+            world.map.width,
+            world.map.height,
+            (x, y) => isTileWalkable(world, x, y),
+            tx,
+            ty,
+            10
+          );
+          if (goal) moveUnitTo(world, unit, goal.x, goal.y);
+        }
+      }
       break;
     }
 
@@ -3404,7 +4302,7 @@ export function worldChecksum(world) {
 
   for (const unit of world.units) {
     parts.push(
-      `u${unit.id}:${unit.type}:${unit.owner}:${unit.team}:${unit.x}:${unit.y}:${unit.hp}:${unit.cooldown}:${unit.carry}:${unit.moveCharge}:${unit.task?.type || "-"}:${unit.task?.phase || "-"}:${unit.task?.targetId || "-"}`
+      `u${unit.id}:${unit.type}:${unit.owner}:${unit.team}:${unit.x}:${unit.y}:${unit.hp}:${unit.cooldown}:${unit.carry}:${unit.moveCharge}:${unit.manual ? 1 : 0}:${unit.task?.type || "-"}:${unit.task?.phase || "-"}:${unit.task?.targetId || "-"}`
     );
   }
 
@@ -3426,7 +4324,7 @@ export function worldChecksum(world) {
   if (Array.isArray(world.ai)) {
     for (const ai of world.ai) {
       parts.push(
-        `ai${ai.owner}:${ai.team}:${ai.difficulty}:${ai.attackTimer}:${ai.decisionTimer}:${ai.unitToggle}:${ai.truceUntil}`
+        `ai${ai.owner}:${ai.team}:${ai.difficulty}:${ai.attackTimer}:${ai.decisionTimer}:${ai.unitToggle}:${ai.truceUntil}:${ai.attacks || 0}`
       );
     }
   }
