@@ -370,6 +370,13 @@ test("бонусы за волны, статистика и победа пос�
   assert.equal(world.raids.bonusEvents.length, 1);
   assert.equal(world.raids.bonusEvents[0].wave, 1);
   assert.equal(world.raids.bonusEvents[0].granted, true);
+  assert.deepEqual(world.raids.bonusEvents[0].resources, {
+    food: 400,
+    wood: 300,
+    gold: 200,
+    stone: 100,
+    iron: 50
+  });
 
   while (world.tick <= RAID_FIRST_WAVE_TICK + RAID_WAVE_INTERVAL_TICK) tickWorld(world);
   assert.equal(world.raids.wave, 2);
@@ -378,6 +385,13 @@ test("бонусы за волны, статистика и победа пос�
   tickWorld(world);
   assert.equal(world.raids.stats.wavesCleared, 2);
   assert.deepEqual(world.raids.bonusEvents.map((event) => event.wave), [1, 2]);
+  assert.deepEqual(world.raids.bonusEvents[1].resources, {
+    food: 500,
+    wood: 400,
+    gold: 300,
+    stone: 150,
+    iron: 50
+  });
   assert.equal(world.result, null, "до третьей волны победа не наступает");
 
   while (world.tick <= RAID_FIRST_WAVE_TICK + RAID_WAVE_INTERVAL_TICK * 2) tickWorld(world);

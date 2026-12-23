@@ -55,9 +55,10 @@ export const RAID_WAVE_PLAN = Object.freeze([
     units: { swordsman: 4, archer: 4, lightCavalry: 2, horseArcher: 2 }
   }
 ]);
+// Награда за отбитую волну удвоена по просьбе владельца (m50).
 export const RAID_WAVE_BONUSES = Object.freeze({
-  1: Object.freeze({ food: 200, wood: 150, gold: 100, stone: 50, iron: 25 }),
-  2: Object.freeze({ food: 250, wood: 200, gold: 150, stone: 75, iron: 25 })
+  1: Object.freeze({ food: 400, wood: 300, gold: 200, stone: 100, iron: 50 }),
+  2: Object.freeze({ food: 500, wood: 400, gold: 300, stone: 150, iron: 50 })
 });
 
 export const RESOURCE_KEYS = ["food", "wood", "gold", "stone", "iron"];
