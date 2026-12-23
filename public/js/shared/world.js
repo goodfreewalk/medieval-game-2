@@ -1288,6 +1288,7 @@ export function createHelperSettings() {
       autoBalance: false,
       autoRepair: false,
       autoHouse: false,
+      autoEconomy: false,
       reserveBuilders: 1,
       priorities: { food: 1.4, wood: 1.2, gold: 1, stone: 0.8, iron: 0.8 }
     },
@@ -1314,6 +1315,7 @@ export function ensureHelpers(player) {
   if (
     existing?.manager &&
     typeof existing.manager.enabled === "boolean" &&
+    typeof existing.manager.autoEconomy === "boolean" &&
     existing.manager.priorities &&
     existing.warlord &&
     existing.organizer
@@ -1327,7 +1329,12 @@ export function ensureHelpers(player) {
   const managerEnabled =
     typeof rawManager.enabled === "boolean"
       ? rawManager.enabled
-      : Boolean(rawManager.autoBalance || rawManager.autoRepair || rawManager.autoHouse);
+      : Boolean(
+          rawManager.autoBalance ||
+            rawManager.autoRepair ||
+            rawManager.autoHouse ||
+            rawManager.autoEconomy
+        );
   player.helpers.manager = {
     ...defaults.manager,
     ...rawManager,
@@ -2588,6 +2595,221 @@ function tryAutoHouse(world, owner) {
   return placed;
 }
 
+function managerPickBuilders(world, owner, tx, ty, count = 2) {
+  return world.units
+    .filter(
+      (unit) =>
+        unit.owner === owner &&
+        unit.type === "villager" &&
+        !unit.manual &&
+        unit.task?.type !== "build"
+    )
+    .sort((first, second) => {
+      const firstFree = !first.task && first.path.length === 0 ? 0 : 1;
+      const secondFree = !second.task && second.path.length === 0 ? 0 : 1;
+      if (firstFree !== secondFree) return firstFree - secondFree;
+      const firstTile = unitTile(first);
+      const secondTile = unitTile(second);
+      const firstDistance = Math.max(
+        Math.abs(firstTile.x - tx),
+        Math.abs(firstTile.y - ty)
+      );
+      const secondDistance = Math.max(
+        Math.abs(secondTile.x - tx),
+        Math.abs(secondTile.y - ty)
+      );
+      return firstDistance - secondDistance || first.id - second.id;
+    })
+    .slice(0, count)
+    .map((unit) => unit.id);
+}
+
+function managerFindBuildSpot(world, owner, kind, anchorX, anchorY, maxRadius = 6) {
+  const def = BUILDING_DEFS[kind];
+  if (!def) return null;
+  const centerX = Math.floor((def.w - 1) / 2);
+  const centerY = Math.floor((def.h - 1) / 2);
+  for (let radius = 0; radius <= maxRadius; radius++) {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (radius > 0 && Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+        const tx = anchorX + dx - centerX;
+        const ty = anchorY + dy - centerY;
+        if (tx < 0 || ty < 0) continue;
+        if (tx + def.w > world.map.width || ty + def.h > world.map.height) continue;
+        if (canPlaceBuilding(world, kind, tx, ty, owner)) return { tx, ty };
+      }
+    }
+  }
+  return null;
+}
+
+// Подбирает ресурс рядом с базой (с учётом уже построенных зданий того же типа,
+// чтобы новая лесопилка/мельница/склад появлялись у ещё не охваченных ресурсов).
+function managerPickResourceAnchor(world, owner, kind, anchor, accept) {
+  const existing = world.buildings.filter(
+    (building) => building.owner === owner && building.kind === kind
+  );
+  let best = null;
+  let bestScore = Infinity;
+  for (const node of world.resourceNodes) {
+    if (!node.infinite && node.amount <= 0) continue;
+    if (!accept(node)) continue;
+    if (buildingAtTile(world, node.tx, node.ty)) continue;
+    const distance = Math.max(
+      Math.abs(node.tx - anchor.x),
+      Math.abs(node.ty - anchor.y)
+    );
+    let score = distance;
+    for (const building of existing) {
+      const bx = building.tx + (building.w - 1) / 2;
+      const by = building.ty + (building.h - 1) / 2;
+      const near = Math.max(Math.abs(node.tx - bx), Math.abs(node.ty - by));
+      if (near < 9) score += (9 - near) * 2;
+    }
+    if (score < bestScore || (score === bestScore && best && node.id < best.id)) {
+      best = node;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+function managerPickMineSpot(world, owner, anchor) {
+  let best = null;
+  let bestDistance = Infinity;
+  for (const node of world.resourceNodes) {
+    if (node.source !== "map") continue;
+    if (!["gold", "iron", "stone"].includes(node.type)) continue;
+    if (!node.infinite && node.amount <= 0) continue;
+    if (buildingAtTile(world, node.tx, node.ty)) continue;
+    if (!canPlaceBuilding(world, "mine", node.tx, node.ty, owner)) continue;
+    const distance = Math.max(
+      Math.abs(node.tx - anchor.x),
+      Math.abs(node.ty - anchor.y)
+    );
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && best && node.id < best.id)
+    ) {
+      best = node;
+      bestDistance = distance;
+    }
+  }
+  return best ? { tx: best.tx, ty: best.ty } : null;
+}
+
+// «Строить другие хоз. постройки»: лесопилка, мельница, склад, ферма и шахта
+// рядом с ресурсами. Военные постройки (казарма, конюшня, башня) не строятся.
+function tryManagerEconomy(world, owner) {
+  const player = getPlayer(world, owner);
+  if (!player) return false;
+  const town = world.buildings.find(
+    (building) => building.owner === owner && building.kind === "town"
+  );
+  if (!town) return false;
+  const villagers = world.units.filter(
+    (unit) => unit.owner === owner && unit.type === "villager"
+  ).length;
+  if (villagers < 4) return false;
+
+  const anchor = {
+    x: town.tx + Math.floor(town.w / 2),
+    y: town.ty + Math.floor(town.h / 2)
+  };
+  const countKind = (kind) =>
+    world.buildings.filter(
+      (building) => building.owner === owner && building.kind === kind
+    ).length;
+  const foodAnchor = (node) =>
+    resourceTypeOfNode(node) === "food" &&
+    node.source !== "farm" &&
+    node.source !== "mine";
+
+  const plans = [
+    {
+      kind: "lumberCamp",
+      target: 1 + (villagers >= 7 ? 1 : 0) + (villagers >= 12 ? 1 : 0),
+      anchor: () =>
+        managerPickResourceAnchor(
+          world,
+          owner,
+          "lumberCamp",
+          anchor,
+          (node) => node.type === "wood" && node.source === "map"
+        )
+    },
+    {
+      kind: "mill",
+      target: 1,
+      anchor: () => managerPickResourceAnchor(world, owner, "mill", anchor, foodAnchor)
+    },
+    {
+      kind: "warehouse",
+      target: villagers >= 5 ? 1 + (villagers >= 10 ? 1 : 0) : 0,
+      anchor: () =>
+        managerPickResourceAnchor(
+          world,
+          owner,
+          "warehouse",
+          anchor,
+          (node) =>
+            node.source !== "farm" &&
+            node.source !== "mine" &&
+            isTileWalkable(world, node.tx, node.ty)
+        )
+    },
+    {
+      kind: "farm",
+      target: hasTech(world, owner, "farming")
+        ? 1 + (villagers >= 8 ? 1 : 0) + (villagers >= 14 ? 1 : 0)
+        : 0,
+      anchor: () =>
+        managerPickResourceAnchor(world, owner, "farm", anchor, foodAnchor)
+    },
+    {
+      kind: "mine",
+      target: hasTech(world, owner, "mining")
+        ? 1 + (villagers >= 9 ? 1 : 0)
+        : 0,
+      anchor: () => null
+    }
+  ];
+
+  for (const plan of plans) {
+    if (countKind(plan.kind) >= plan.target) continue;
+    const def = BUILDING_DEFS[plan.kind];
+    if (!def || !canAfford(world, owner, def.cost || {})) continue;
+    let spot = null;
+    if (plan.kind === "mine") {
+      spot = managerPickMineSpot(world, owner, anchor);
+    } else {
+      const node = plan.anchor();
+      if (node) {
+        spot = managerFindBuildSpot(world, owner, plan.kind, node.tx, node.ty, 6);
+      }
+      if (!spot) {
+        spot = managerFindBuildSpot(
+          world,
+          owner,
+          plan.kind,
+          anchor.x,
+          anchor.y,
+          9
+        );
+      }
+    }
+    if (!spot) continue;
+    const builders = managerPickBuilders(world, owner, spot.tx, spot.ty, 2);
+    if (builders.length === 0) continue;
+    const building = placeBuilding(world, owner, plan.kind, spot.tx, spot.ty);
+    if (!building) continue;
+    issueBuild(world, builders, building.id);
+    return true;
+  }
+  return false;
+}
+
 function nearestEnemy(world, team, tx, ty, maxRadius = Infinity) {
   let best = null;
   let bestDistance = Infinity;
@@ -2790,7 +3012,7 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
     if (action === "settings") {
       const manager = payload || {};
       if (typeof manager.enabled === "boolean") settings.manager.enabled = manager.enabled;
-      for (const key of ["autoBalance", "autoRepair", "autoHouse"]) {
+      for (const key of ["autoBalance", "autoRepair", "autoHouse", "autoEconomy"]) {
         if (typeof manager[key] === "boolean") settings.manager[key] = manager[key];
       }
       // Согласованность: управляющий включён ровно тогда, когда включён хотя бы
@@ -2798,11 +3020,13 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
       const anyAuto =
         settings.manager.autoBalance ||
         settings.manager.autoRepair ||
-        settings.manager.autoHouse;
+        settings.manager.autoHouse ||
+        settings.manager.autoEconomy;
       if (manager.enabled === false) {
         settings.manager.autoBalance = false;
         settings.manager.autoRepair = false;
         settings.manager.autoHouse = false;
+        settings.manager.autoEconomy = false;
         settings.manager.enabled = false;
       } else if (anyAuto) {
         settings.manager.enabled = true;
@@ -2891,6 +3115,9 @@ export function tickHelpers(world) {
     }
     if (activeManager && manager.autoHouse && world.tick % 60 === 0) {
       tryAutoHouse(world, player.id);
+    }
+    if (activeManager && manager.autoEconomy && world.tick % 90 === 0) {
+      tryManagerEconomy(world, player.id);
     }
 
     if (settings.warlord.enabled) tickWarlord(world, player);

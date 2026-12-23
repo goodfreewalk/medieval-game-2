@@ -190,6 +190,8 @@ let pendingReturn = null;
 let offlineMenuTimer = null;
 let helperMenuOpen = null;
 let lastHelperHtml = "";
+let organizerAutoFeedbackUntil = 0;
+let organizerAutoFeedbackTimer = null;
 
 onlineSession = loadOnlineSession();
 playerNameInput.value = localStorage.getItem(PLAYER_NAME_KEY) || "";
@@ -1417,6 +1419,26 @@ function freeOwnVillagers() {
   );
 }
 
+// Свободные крестьяне для органайзера: не ручные, без задачи и в пути.
+function freeOrganizerVillagers() {
+  return world.units.filter((unit) => {
+    if (unit.owner !== localSeat || unit.type !== "villager" || unit.manual) return false;
+    if (unit.task || unit.moving) return false;
+    return !Array.isArray(unit.path) || unit.path.length === 0;
+  });
+}
+
+function triggerOrganizerAutoFeedback() {
+  organizerAutoFeedbackUntil = performance.now() + 900;
+  if (organizerAutoFeedbackTimer) clearTimeout(organizerAutoFeedbackTimer);
+  organizerAutoFeedbackTimer = setTimeout(() => {
+    organizerAutoFeedbackUntil = 0;
+    organizerAutoFeedbackTimer = null;
+    lastHelperHtml = "";
+    if (helperMenuOpen === "organizer") renderHelperMenus();
+  }, 920);
+}
+
 function setSelectedUnits(units) {
   selected.clear();
   for (const unit of units) selected.add(unit.id);
@@ -1491,6 +1513,9 @@ function renderHelperMenus() {
       <label class="helper-toggle"><input type="checkbox" data-manager-toggle="autoHouse" ${
         manager.autoHouse ? "checked" : ""
       }>${t("helper.autoHouse")}</label>
+      <label class="helper-toggle"><input type="checkbox" data-manager-toggle="autoEconomy" ${
+        manager.autoEconomy ? "checked" : ""
+      }>${t("helper.autoEconomy")}</label>
       <div class="helper-row"><span>${t(
         "helper.reserve"
       )}</span><input type="number" min="0" max="6" value="${
@@ -1584,22 +1609,31 @@ function renderHelperMenus() {
         )}">+</button>
       </div>`
     ).join("");
+    const autoDone = performance.now() < organizerAutoFeedbackUntil;
     organizerHtml = `<div class="helper-title">${icon("organizer")}${t(
       "helper.organizer"
     )} <span class="helper-note">${t(
       organizer.override ? "helper.overrideNote" : "helper.organizerAutoMode"
     )}</span></div>
       <p class="helper-note">${t("helper.organizerHint")}</p>
-      <button class="helper-action" data-helper-action="organizer:auto">${icon(
-        "flag"
-      )}${t("helper.organizerAuto")}</button>
+      <button class="helper-action organizer-auto-btn ${
+        autoDone ? "is-confirmed" : ""
+      }" data-helper-action="organizer:auto">${icon(
+        autoDone ? "check" : "flag"
+      )}${t(autoDone ? "helper.organizerAutoDone" : "helper.organizerAuto")}</button>
       <div class="organizer-rows">${rows}</div>
+      <div class="organizer-row organizer-free-row">
+        <span class="organizer-name">${icon("villager", 14)}${t(
+          "helper.organizerFree",
+          { n: counts.free }
+        )}</span>
+        <button type="button" class="organizer-pick" data-helper-action="organizer:selectFree" ${
+          counts.free <= 0 ? "disabled" : ""
+        }>${icon("check", 12)}${t("helper.organizerSelectFree")}</button>
+      </div>
       <p class="helper-note">${t("helper.organizerBuilders", {
         n: counts.builders
-      })} · ${t("helper.organizerFree", { n: counts.free })} · ${t(
-        "helper.organizerManual",
-        { n: counts.manual }
-      )}</p>`;
+      })} · ${t("helper.organizerManual", { n: counts.manual })}</p>`;
   }
 
   const signature = `${helperMenuOpen}|${managerHtml}|${warlordHtml}|${organizerHtml}`;
@@ -1711,8 +1745,13 @@ function handleHelperMenuClick(event) {
     renderHelperMenus();
     return;
   }
+  if (action === "organizer:selectFree") {
+    setSelectedUnits(freeOrganizerVillagers());
+    return;
+  }
   if (action === "organizer:auto") {
-    sendHelperCommand("organizer", "auto");
+    const accepted = sendHelperCommand("organizer", "auto");
+    if (accepted) triggerOrganizerAutoFeedback();
     lastHelperHtml = "";
     renderHelperMenus();
     return;
@@ -3121,8 +3160,12 @@ function renderCommandPanel() {
     const allManual = ownSelectedUnits.every((unit) => unit.manual);
     html += `<div class="panel-buttons"><button class="cmd ${
       allManual ? "is-active" : ""
-    }" data-action="toggle-manual">${icon("lock")} ${t(
+    }" data-action="toggle-manual" title="${t(
       allManual ? "panel.manualOn" : "panel.manualOff"
+    )}" aria-label="${t(
+      allManual ? "panel.manualOn" : "panel.manualOff"
+    )}">${icon(allManual ? "manual" : "auto")} ${t(
+      allManual ? "panel.manualShortOn" : "panel.manualShortOff"
     )}</button></div>`;
   }
   if (

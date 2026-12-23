@@ -32,6 +32,9 @@ const ICONS = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   save: '<path d="M5 3h12l3 3v15H4V3h1Z"/><path d="M8 3v6h8V3"/><path d="M8 21v-7h8v7"/>',
   warning: '<path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5"/><circle cx="12" cy="18" r="1"/>',
+  auto: '<path d="M20 11a8 8 0 0 0-14.6-4.5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.6 4.5L20 16"/><path d="M20 20v-4h-4"/>',
+  manual:
+    '<path d="M8.5 12.5V6a1.5 1.5 0 0 1 3 0v5"/><path d="M11.5 11V4.5a1.5 1.5 0 0 1 3 0V11"/><path d="M14.5 11V6a1.5 1.5 0 0 1 3 0v7"/><path d="M17.5 12.5V11a1.5 1.5 0 0 1 3 0v5c0 3.3-2.7 6-6 6h-1.7c-1.8 0-3.5-1-4.3-2.6l-3.2-6a1.5 1.5 0 0 1 2.6-1.5l1.1 1.6"/>',
   manager: '<path d="M6 3h12v18H6V3Z"/><path d="M9 7h6M9 11h6M9 15h4"/>',
   organizer: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="1.4"/><circle cx="16" cy="12" r="1.4"/><circle cx="10" cy="18" r="1.4"/>',
   warlord: '<path d="M4 16a8 8 0 0 1 16 0"/><path d="M4 16h16v3H4v-3Z"/><path d="m8 9 4-5 4 5"/>',
