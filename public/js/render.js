@@ -2,7 +2,7 @@ import { TILE_W, TILE_H, TERRAIN, playerColorValue } from "./shared/constants.js
 import { getUnitWork } from "./shared/world.js";
 import { tileToProjected } from "./shared/iso.js";
 import { SUB, UNIT_DEFS, BUILDING_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
-import { getArt, getArtBox } from "./art.js";
+import { getArt, getArtBox, requestArt } from "./art.js";
 
 const TILE_COLORS = {
   [TERRAIN.GRASS]: ["#6f9b4a", "#74a04e", "#6a9446", "#78a552"],
@@ -34,27 +34,52 @@ const TILE_ART = {
 const unitFacing = new Map();
 const unitPrevPos = new Map();
 
-// Кэш спрайтов, перекрашенных в цвет владельца.
-// Кадры храним в исходном разрешении листа, а не в экранном: иначе при
-// увеличении камеры и на HiDPI-экранах спрайты мылятся (масштаб ×зум×DPR).
-const tintedCache = new Map();
-let tintedCacheBytes = 0;
-const TINTED_CACHE_LIMIT = 32 * 1024 * 1024;
+// Кэши перекрашенных спрайтов и заранее уменьшенных спрайтов сцены.
+// Разрешение кэша привязано к экранному масштабу (DPR×зум): в натуральном
+// размере листа одна анимация занимает 48–67 МБ, не влезает в кэш и каждый
+// кадр перекрашивается заново через getImageData. Бакеты масштаба дают
+// 1:1 с device-пикселями на текущем зуме и в разы меньше работы.
+const TINT_BUCKETS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4, 5, 6];
+let tintBucket = 1;
 
-function cacheTinted(key, canvas) {
+function makeCanvasCache(limit) {
+  return { map: new Map(), bytes: 0, limit };
+}
+const unitTintCache = makeCanvasCache(24 * 1024 * 1024);
+// Дома перекрашиваются один раз и не вытесняются кадрами юнитов.
+const buildingTintCache = makeCanvasCache(16 * 1024 * 1024);
+const scaledSpriteCache = makeCanvasCache(24 * 1024 * 1024);
+
+function cacheSet(cache, key, canvas) {
   const bytes = canvas.width * canvas.height * 4;
-  const old = tintedCache.get(key);
+  const old = cache.map.get(key);
   if (old) {
-    tintedCacheBytes -= old.width * old.height * 4;
-    tintedCache.delete(key);
+    cache.bytes -= old.width * old.height * 4;
+    cache.map.delete(key);
   }
-  tintedCache.set(key, canvas);
-  tintedCacheBytes += bytes;
-  while (tintedCacheBytes > TINTED_CACHE_LIMIT && tintedCache.size > 1) {
-    const oldestKey = tintedCache.keys().next().value;
-    const oldest = tintedCache.get(oldestKey);
-    tintedCacheBytes -= oldest.width * oldest.height * 4;
-    tintedCache.delete(oldestKey);
+  cache.map.set(key, canvas);
+  cache.bytes += bytes;
+  while (cache.bytes > cache.limit && cache.map.size > 1) {
+    const oldestKey = cache.map.keys().next().value;
+    const oldest = cache.map.get(oldestKey);
+    cache.bytes -= oldest.width * oldest.height * 4;
+    cache.map.delete(oldestKey);
+  }
+}
+
+function setRenderPixelScale(pixelScale) {
+  let bucket = TINT_BUCKETS[TINT_BUCKETS.length - 1];
+  for (const value of TINT_BUCKETS) {
+    if (pixelScale <= value + 1e-6) {
+      bucket = value;
+      break;
+    }
+  }
+  if (bucket === tintBucket) return;
+  tintBucket = bucket;
+  for (const cache of [unitTintCache, buildingTintCache, scaledSpriteCache]) {
+    cache.map.clear();
+    cache.bytes = 0;
   }
 }
 
@@ -76,12 +101,51 @@ function spriteLayoutByHeight(key, height) {
 function drawSprite(ctx, layout, anchorX, anchorY) {
   if (!layout) return false;
   const { img, box } = layout;
+  ctx.imageSmoothingQuality = "low";
   ctx.drawImage(
     img,
     box.x,
     box.y,
     box.cw,
     box.ch,
+    anchorX - layout.w / 2,
+    anchorY - layout.h,
+    layout.w,
+    layout.h
+  );
+  return true;
+}
+
+// Заранее уменьшенный спрайт сцены (деревья, ресурсы): масштабируем исходник
+// один раз в разрешении под экран, а в кадре рисуем готовый canvas.
+function scaledSpriteLayout(key, height) {
+  const art = spriteLayoutByHeight(key, height);
+  if (!art) return null;
+  const { img, box, w, h } = art;
+  const cacheKey = `${key}|${Math.round(h * 2) / 2}|${tintBucket}`;
+  let canvas = scaledSpriteCache.map.get(cacheKey);
+  if (!canvas) {
+    const srcW = Math.max(1, Math.round(box.cw));
+    const srcH = Math.max(1, Math.round(box.ch));
+    const cw = Math.max(1, Math.min(srcW, Math.ceil(w * tintBucket)));
+    const ch = Math.max(1, Math.min(srcH, Math.ceil(h * tintBucket)));
+    canvas = document.createElement("canvas");
+    canvas.width = cw;
+    canvas.height = ch;
+    const cx = canvas.getContext("2d");
+    cx.imageSmoothingEnabled = true;
+    cx.imageSmoothingQuality = "high";
+    cx.drawImage(img, box.x, box.y, box.cw, box.ch, 0, 0, cw, ch);
+    cacheSet(scaledSpriteCache, cacheKey, canvas);
+  }
+  return { key, canvas, box, w, h };
+}
+
+function drawScaledSprite(ctx, layout, anchorX, anchorY) {
+  if (!layout) return false;
+  ctx.imageSmoothingQuality = "low";
+  ctx.drawImage(
+    layout.canvas,
     anchorX - layout.w / 2,
     anchorY - layout.h,
     layout.w,
@@ -123,23 +187,21 @@ function unitClothPixel(unitType, hue, sat, val) {
 function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = false) {
   const img = getArt(key);
   if (!img) return null;
-  // Рисуем перекрашенный кадр в натуральную величину исходника (sw×sh),
-  // а уменьшение до экранного размера делает основной canvas с высоким качеством.
-  const cw = Math.max(1, Math.round(sw));
-  const ch = Math.max(1, Math.round(sh));
-  const cacheKey = `${key}|${color}|${sx},${sy},${sw},${sh}|${strength}|${selective}`;
-  const cached = tintedCache.get(cacheKey);
-  if (cached) {
-    // Освежаем запись в LRU-кэше.
-    tintedCache.delete(cacheKey);
-    tintedCache.set(cacheKey, cached);
-    return cached;
-  }
+  const cache = key.startsWith("building/") ? buildingTintCache : unitTintCache;
+  const srcW = Math.max(1, Math.round(sw));
+  const srcH = Math.max(1, Math.round(sh));
+  const cw = Math.max(1, Math.min(srcW, Math.ceil(dw * tintBucket)));
+  const ch = Math.max(1, Math.min(srcH, Math.ceil(dh * tintBucket)));
+  const cacheKey = `${key}|${color}|${sx},${sy},${sw},${sh}|${tintBucket}|${strength}|${selective}`;
+  const cached = cache.map.get(cacheKey);
+  if (cached) return cached;
 
   const canvas = document.createElement("canvas");
   canvas.width = cw;
   canvas.height = ch;
-  const cx = canvas.getContext("2d");
+  // willReadFrequently: перекраска читает пиксели через getImageData;
+  // CPU-канвас избавляет от синхронизации с GPU на каждом промахе.
+  const cx = canvas.getContext("2d", { willReadFrequently: true });
   cx.imageSmoothingEnabled = true;
   cx.imageSmoothingQuality = "high";
   cx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
@@ -179,7 +241,7 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
         d[i + 2] = Math.max(0, Math.min(255, target[2] * k * 255));
       }
       cx.putImageData(pixels, 0, 0);
-      cacheTinted(cacheKey, canvas);
+      cacheSet(cache, cacheKey, canvas);
       return canvas;
     } catch {
       // fallback ниже
@@ -224,7 +286,7 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
         }
       }
       cx.putImageData(pixels, 0, 0);
-      cacheTinted(cacheKey, canvas);
+      cacheSet(cache, cacheKey, canvas);
       return canvas;
     } catch {
       // Если canvas недоступен для чтения — ниже сработает обычная перекраска.
@@ -248,7 +310,7 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
   cx.globalCompositeOperation = "source-over";
   cx.globalAlpha = 1;
 
-  cacheTinted(cacheKey, canvas);
+  cacheSet(cache, cacheKey, canvas);
   return canvas;
 }
 
@@ -269,6 +331,7 @@ function drawTintedSprite(ctx, layout, anchorX, anchorY, color, strength = 0.38,
     selective
   );
   if (!canvas) return drawSprite(ctx, layout, anchorX, anchorY);
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(canvas, anchorX - w / 2, anchorY - h, w, h);
   return true;
 }
@@ -291,6 +354,7 @@ function drawTintedFrame(
 ) {
   const canvas = tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective);
   if (canvas) {
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(canvas, dx, dy, dw, dh);
     return true;
   }
@@ -853,8 +917,8 @@ function drawTree(ctx, object, offsetX) {
   const tx = node?.tx ?? 0;
   const ty = node?.ty ?? 0;
   const jitter = 0.94 + hash2(tx * 13 + 1, ty * 17 + 2) * 0.12;
-  const height = 112 * scale * jitter;
-  const base = spriteLayoutByHeight("resource/tree", height);
+  const height = Math.max(4, Math.round((112 * scale * jitter) / 4) * 4);
+  const base = scaledSpriteLayout("resource/tree", height);
 
   if (base) {
     if (node?.depleted) return;
@@ -871,10 +935,10 @@ function drawTree(ctx, object, offsetX) {
       ctx.save();
       ctx.translate(point.x * 2, 0);
       ctx.scale(-1, 1);
-      drawSprite(ctx, base, point.x, baseY);
+      drawScaledSprite(ctx, base, point.x, baseY);
       ctx.restore();
     } else {
-      drawSprite(ctx, base, point.x, baseY);
+      drawScaledSprite(ctx, base, point.x, baseY);
     }
     return;
   }
@@ -897,10 +961,10 @@ function drawRock(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/rock", 28 * scale);
+  const art = scaledSpriteLayout("resource/rock", Math.max(1, Math.round((28 * scale) / 2) * 2));
   if (art) {
     // Низкие кучи камня ставим ближе к переднему краю клетки, иначе они выглядят висящими.
-    drawSprite(ctx, art, point.x, point.y + TILE_H / 2 - 1);
+    drawScaledSprite(ctx, art, point.x, point.y + TILE_H / 2 - 1);
     return;
   }
 
@@ -940,12 +1004,12 @@ function drawResource(ctx, object, offsetX) {
     return;
   }
 
-  const art = spriteLayoutByHeight(
+  const art = scaledSpriteLayout(
     object.kind === "gold" ? "resource/gold" : "resource/iron",
     30
   );
   if (art) {
-    drawSprite(ctx, art, point.x, baseY);
+    drawScaledSprite(ctx, art, point.x, baseY);
     return;
   }
 
@@ -972,7 +1036,7 @@ function drawFish(ctx, object, offsetX, now = 0) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/fish", 6 * scale);
+  const art = scaledSpriteLayout("resource/fish", Math.max(1, Math.round(6 * scale * 2) / 2));
   if (art) {
     const nodeId = object.node?.id || 0;
     const dir = nodeId % 2 === 1 ? -1 : 1;
@@ -1056,17 +1120,8 @@ function drawFish(ctx, object, offsetX, now = 0) {
       ctx.rotate(angle);
       // Спрайт рыбы нарисован головой влево — разворачиваем по направлению прыжка.
       ctx.scale(-1, 1);
-      ctx.drawImage(
-        art.img,
-        art.box.x,
-        art.box.y,
-        art.box.cw,
-        art.box.ch,
-        -art.w / 2,
-        -art.h / 2,
-        art.w,
-        art.h
-      );
+      ctx.imageSmoothingQuality = "low";
+      ctx.drawImage(art.canvas, -art.w / 2, -art.h / 2, art.w, art.h);
       ctx.restore();
     }
     return;
@@ -1189,7 +1244,7 @@ function drawBerry(ctx, object, offsetX) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
-  const art = spriteLayoutByHeight("resource/berry", 26 * scale);
+  const art = scaledSpriteLayout("resource/berry", Math.max(1, Math.round(26 * scale)));
   if (art) {
     ctx.save();
     ctx.fillStyle = "rgba(38, 58, 26, 0.16)";
@@ -1197,7 +1252,7 @@ function drawBerry(ctx, object, offsetX) {
     ctx.ellipse(point.x, point.y + 4, 11 * scale, 4.2 * scale, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-    drawSprite(ctx, art, point.x, point.y + 3);
+    drawScaledSprite(ctx, art, point.x, point.y + 3);
     return;
   }
 
@@ -1342,7 +1397,14 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0, world = null) 
 
   const hasSheet = (name) => {
     const sheetKey = `anim/${unit.type}/${name}`;
-    return Boolean(getArt(sheetKey) && getArtBox(sheetKey)?.frameW > 0);
+    const sheet = getArt(sheetKey);
+    if (!sheet) {
+      // Листы анимаций грузятся лениво: запрашиваем нужный и пока
+      // используем запасной вариант (статичный спрайт/walk).
+      if (getArtBox(sheetKey)) requestArt(sheetKey);
+      return false;
+    }
+    return Boolean(getArtBox(sheetKey)?.frameW > 0);
   };
   // В онлайн-режиме сервер присылает готовое действие, в локальной игре считаем по задаче.
   const work =
@@ -1581,19 +1643,23 @@ function drawEffects(ctx, effects, offsetX, world = null) {
 
     if (effect.type === "unitDeath") {
       const key = `anim/${effect.unitType}/death`;
-      const sheet = getArt(key);
       const box = getArtBox(key);
-      if (!sheet || !box?.frameW) continue;
+      const sheet = getArt(key);
+      if (!sheet) {
+        if (box) requestArt(key);
+        continue;
+      }
+      if (!box?.frameW) continue;
       const frames = box.frames || 1;
       const progress = 1 - Math.max(0, effect.ttl) / 14;
       const frame = Math.max(0, Math.min(frames - 1, Math.floor(progress * frames)));
       const mounted = ["lightCavalry", "horseArcher", "knight"].includes(effect.unitType);
       const fw = box.frameW;
       const fh = box.frameH;
+      const dir = unitFacing.get(effect.unitId) ?? 0;
       const bodyH = box.bodyH || fh;
       const targetH = (mounted ? 46 : 32) * (fh / bodyH);
       const targetW = targetH * (fw / fh);
-      const dir = unitFacing.get(effect.unitId) ?? 0;
       const color = world ? ownerColor(world, effect.owner) : "#4f7fc9";
       drawTintedFrame(
         ctx,
@@ -1798,6 +1864,7 @@ export class WorldRenderer {
     ctx.fillRect(0, 0, view.width, view.height);
 
     const zoom = camera.zoom;
+    setRenderPixelScale(view.dpr * zoom);
     const offsetScreenX = view.width / 2 - (camera.x + this.offsetX) * zoom;
     const offsetScreenY = view.height / 2 - camera.y * zoom;
 
@@ -1810,7 +1877,9 @@ export class WorldRenderer {
       view.dpr * offsetScreenY
     );
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
+    // Высокое качество включаем только для юнитов и зданий; terrain и
+    // масштабированные спрайты сцены рисуются обычным сглаживанием.
+    ctx.imageSmoothingQuality = "low";
 
     // Рисуем только видимую часть большой изометрической карты.
     const pad = 96;
@@ -1865,9 +1934,24 @@ export class WorldRenderer {
     const occluding = findOccludingBuildings(this.world, this.offsetX);
     const drawables = this.drawables;
     drawables.length = 0;
-    for (const resource of this.resourceDrawables) drawables.push(resource);
+    // Отсечение всего, что за пределами экрана: на большой карте иначе
+    // каждый кадр рисуются сотни невидимых деревьев и ресурсов.
+    const cullPad = 340;
+    const cullLeft = centerX - halfW - cullPad;
+    const cullRight = centerX + halfW + cullPad;
+    const cullTop = camera.y - halfH - cullPad;
+    const cullBottom = camera.y + halfH + cullPad;
+    for (const resource of this.resourceDrawables) {
+      const point = tileToProjected(resource.tx, resource.ty);
+      const x = point.x + this.offsetX;
+      if (x < cullLeft || x > cullRight || point.y < cullTop || point.y > cullBottom) continue;
+      drawables.push(resource);
+    }
 
     for (const building of this.world.buildings) {
+      const point = tileToProjected(building.tx + building.w / 2, building.ty + building.h / 2);
+      const x = point.x + this.offsetX;
+      if (x < cullLeft || x > cullRight || point.y < cullTop || point.y > cullBottom) continue;
       // Ферма — плоское поле: рисуем её до крестьян, которые ходят по клеткам поля.
       const depth =
         building.kind === "farm"
@@ -1883,6 +1967,9 @@ export class WorldRenderer {
     for (const unit of this.world.units) {
       // Крестьяне внутри шахты скрыты, пока не наберут ресурс.
       if (unit.hidden) continue;
+      const point = tileToProjected(unit.x / SUB, unit.y / SUB);
+      const x = point.x + this.offsetX;
+      if (x < cullLeft || x > cullRight || point.y < cullTop || point.y > cullBottom) continue;
       drawables.push({
         type: "unit",
         unit,
