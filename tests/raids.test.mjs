@@ -150,7 +150,7 @@ test("Набеги: старт в центре, изученные технол�
   assert.equal(coop.players.filter((player) => player.raider).length, 1);
 });
 
-test("расписание волн: 120 секунд, 1 → 2 соседние стороны, без противоположных", () => {
+test("расписание волн: 150 секунд, 1 → 2 соседние стороны, без противоположных", () => {
   const world = raidsWorld(1);
   const raids = world.raids;
   assert.equal(raids.totalWaves, 3);
@@ -162,8 +162,8 @@ test("расписание волн: 120 секунд, 1 → 2 соседние 
       RAID_FIRST_WAVE_TICK + RAID_WAVE_INTERVAL_TICK * 2
     ]
   );
-  assert.equal(RAID_FIRST_WAVE_TICK, 2400);
-  assert.equal(RAID_WAVE_INTERVAL_TICK, 2400);
+  assert.equal(RAID_FIRST_WAVE_TICK, 3000);
+  assert.equal(RAID_WAVE_INTERVAL_TICK, 3000);
   assert.equal(raids.schedule[0].sides.length, 1);
   assert.equal(raids.schedule[1].sides.length, 2);
   assert.equal(raids.schedule[2].sides.length, 2);
@@ -190,7 +190,8 @@ test("волны выходят по таймеру, масштабируютс�
   town.maxHp = 1_000_000;
   let spawnedAt = [];
   let lastCount = 0;
-  for (let tick = 0; tick < 7201 && !solo.result; tick++) {
+  const endTick = RAID_FIRST_WAVE_TICK + RAID_WAVE_INTERVAL_TICK * 2 + 2;
+  for (let tick = 0; tick < endTick && !solo.result; tick++) {
     tickWorld(solo);
     const count = raiderUnits(solo).length;
     if (count > lastCount) {
@@ -207,7 +208,11 @@ test("волны выходят по таймеру, масштабируютс�
   // Тик после вызова tickWorld увеличивается на 1, спавн происходит в момент тика волны.
   assert.deepEqual(
     spawnedAt.map((item) => item.tick - 1),
-    [2400, 4800, 7200]
+    [
+      RAID_FIRST_WAVE_TICK,
+      RAID_FIRST_WAVE_TICK + RAID_WAVE_INTERVAL_TICK,
+      RAID_FIRST_WAVE_TICK + RAID_WAVE_INTERVAL_TICK * 2
+    ]
   );
 
   const coop = raidsWorld(2);
@@ -216,7 +221,9 @@ test("волны выходят по таймеру, масштабируютс�
   );
   coopTown.hp = 1_000_000;
   coopTown.maxHp = 1_000_000;
-  for (let tick = 0; tick < 2401 && !coop.result; tick++) tickWorld(coop);
+  for (let tick = 0; tick < RAID_FIRST_WAVE_TICK + 1 && !coop.result; tick++) {
+    tickWorld(coop);
+  }
   assert.equal(coop.raids.wave, 1);
   assert.equal(coop.raids.stats.raidersSpawned, 9);
 });
@@ -232,7 +239,7 @@ test("набегающие идут к ближайшей ратуше, атак
       town.maxHp = 1_000_000;
     }
   }
-  while (world.tick < 2400) tickWorld(world);
+  while (world.tick < RAID_FIRST_WAVE_TICK) tickWorld(world);
   tickWorld(world);
   const firstRaiders = raiderUnits(world);
   assert.equal(firstRaiders.length, 9);
@@ -371,11 +378,11 @@ test("бонусы за волны, статистика и победа пос�
   assert.equal(world.raids.bonusEvents[0].wave, 1);
   assert.equal(world.raids.bonusEvents[0].granted, true);
   assert.deepEqual(world.raids.bonusEvents[0].resources, {
-    food: 400,
-    wood: 300,
-    gold: 200,
-    stone: 100,
-    iron: 50
+    food: 520,
+    wood: 390,
+    gold: 260,
+    stone: 130,
+    iron: 65
   });
 
   while (world.tick <= RAID_FIRST_WAVE_TICK + RAID_WAVE_INTERVAL_TICK) tickWorld(world);
@@ -386,11 +393,11 @@ test("бонусы за волны, статистика и победа пос�
   assert.equal(world.raids.stats.wavesCleared, 2);
   assert.deepEqual(world.raids.bonusEvents.map((event) => event.wave), [1, 2]);
   assert.deepEqual(world.raids.bonusEvents[1].resources, {
-    food: 500,
-    wood: 400,
-    gold: 300,
-    stone: 150,
-    iron: 50
+    food: 650,
+    wood: 520,
+    gold: 390,
+    stone: 195,
+    iron: 65
   });
   assert.equal(world.result, null, "до третьей волны победа не наступает");
 
@@ -419,7 +426,7 @@ test("бонусы за волны, статистика и победа пос�
 
 test("в Набегах поражение при потере ратуши, победа только после всех волн", () => {
   const world = raidsWorld(1);
-  for (let tick = 0; tick < 7000 && !world.result; tick++) tickWorld(world);
+  for (let tick = 0; tick < 10000 && !world.result; tick++) tickWorld(world);
   assert.ok(world.result);
   assert.equal(world.result.winner, RAID_TEAM);
   assert.equal(world.result.reason, "result.raidsLost");

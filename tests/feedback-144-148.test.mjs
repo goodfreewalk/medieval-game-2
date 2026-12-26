@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createMap } from "../public/js/shared/map.js";
+import { TERRAIN } from "../public/js/shared/constants.js";
 import {
   createDemoWorld,
+  spawnUnit,
   tickWorld,
   applyHelperCommand,
   ensureHelpers,
@@ -19,6 +21,18 @@ function clearTasks(world) {
   }
 }
 
+function emptyGrassMap(width = 48, height = 48, seed = 7) {
+  const map = createMap(width, height, seed);
+  map.tiles.fill(TERRAIN.GRASS);
+  map.fishSites = [];
+  map.ponds = [];
+  return map;
+}
+
+function setTile(map, x, y, terrain) {
+  map.tiles[y * map.width + x] = terrain;
+}
+
 function ownedBuildings(world, owner, kind) {
   return world.buildings.filter(
     (building) => building.owner === owner && building.kind === kind
@@ -33,6 +47,12 @@ function minDistanceToNode(building, node) {
     }
   }
   return best;
+}
+
+function distanceToTown(building, town) {
+  const dx = Math.max(town.tx - (building.tx + building.w - 1), building.tx - (town.tx + town.w - 1), 0);
+  const dy = Math.max(town.ty - (building.ty + building.h - 1), building.ty - (town.ty + town.h - 1), 0);
+  return Math.max(dx, dy);
 }
 
 test("управляющий: новая настройка autoEconomy включается, мигрирует и сбрасывается", () => {
@@ -63,28 +83,29 @@ test("управляющий: новая настройка autoEconomy вклю
   assert.equal(player.helpers.manager.autoHouse, false);
 });
 
-test("управляющий строит хозяйственные постройки рядом с ресурсами, но не военные", () => {
+test("управляющий строит одну лесопилку на лесной массив, ферму и шахту, но не военные постройки", () => {
   const world = createDemoWorld(createMap(48, 48, 7));
   clearTasks(world);
   const player = world.players[0];
   player.resources = { food: 9999, wood: 9999, gold: 9999, stone: 9999, iron: 9999 };
   player.techs.farming = true;
   player.techs.mining = true;
+  // Много крестьян: раньше это провоцировало вторую и третью лесопилки.
+  for (let index = 0; index < 6; index++) {
+    spawnUnit(world, "villager", 0, 8, 8);
+  }
   assert.ok(
     applyHelperCommand(world, 0, "manager", "settings", { autoEconomy: true })
   );
+  for (let tick = 0; tick < 7000; tick++) tickWorld(world);
 
-  const kinds = ["lumberCamp", "mill", "warehouse", "farm", "mine"];
-  for (let tick = 0; tick < 8000; tick++) {
-    tickWorld(world);
-    if (kinds.every((kind) => ownedBuildings(world, 0, kind).length > 0)) break;
-  }
-  for (const kind of kinds) {
-    assert.ok(
-      ownedBuildings(world, 0, kind).length >= 1,
-      `управляющий должен построить ${kind}`
-    );
-  }
+  assert.equal(
+    ownedBuildings(world, 0, "lumberCamp").length,
+    1,
+    "одного лесопилки достаточно на лесной массив"
+  );
+  assert.ok(ownedBuildings(world, 0, "farm").length >= 1);
+  assert.ok(ownedBuildings(world, 0, "mine").length >= 1);
 
   // Военные постройки (кроме стартовой казармы) не строятся.
   assert.equal(ownedBuildings(world, 0, "barracks").length, 1);
@@ -100,45 +121,107 @@ test("управляющий строит хозяйственные постр�
     woodNodes.some((node) => minDistanceToNode(lumberCamp, node) <= 8),
     "лесопилка должна быть рядом с лесом"
   );
-
-  const mill = ownedBuildings(world, 0, "mill")[0];
-  const foodNodes = world.resourceNodes.filter(
-    (node) =>
-      (node.resource || node.type) === "food" &&
-      node.source !== "farm" &&
-      node.source !== "mine"
-  );
-  assert.ok(
-    foodNodes.some((node) => minDistanceToNode(mill, node) <= 8),
-    "мельница должна быть рядом с едой"
-  );
-
-  const warehouse = ownedBuildings(world, 0, "warehouse")[0];
-  const mapNodes = world.resourceNodes.filter(
-    (node) => node.source !== "farm" && node.source !== "mine"
-  );
-  assert.ok(
-    mapNodes.some((node) => minDistanceToNode(warehouse, node) <= 8),
-    "склад должен быть рядом с ресурсами"
-  );
-
-  const farm = ownedBuildings(world, 0, "farm")[0];
-  const farmFoodNodes = world.resourceNodes.filter(
-    (node) =>
-      (node.resource || node.type) === "food" &&
-      node.source !== "farm" &&
-      node.source !== "mine"
-  );
-  assert.ok(
-    farmFoodNodes.some((node) => minDistanceToNode(farm, node) <= 8),
-    "ферма должна быть рядом с едой"
-  );
-
   const mine = ownedBuildings(world, 0, "mine")[0];
   const mineNode = resourceAt(world, mine.tx, mine.ty);
   assert.ok(mineNode);
   assert.equal(mineNode.source, "mine");
   assert.ok(["gold", "iron", "stone"].includes(mineNode.type));
+});
+
+test("у ратуши с ягодниками управляющий не тратит ресурсы на склад и мельницу", () => {
+  const map = emptyGrassMap();
+  // Ягодники вплотную к ратуше игрока 0 (её центр около 8,8).
+  for (const [x, y] of [
+    [10, 10],
+    [11, 10],
+    [10, 11],
+    [11, 11]
+  ]) {
+    setTile(map, x, y, TERRAIN.BERRY);
+  }
+  const world = createDemoWorld(map);
+  clearTasks(world);
+  const player = world.players[0];
+  player.resources = { food: 9999, wood: 9999, gold: 9999, stone: 9999, iron: 9999 };
+  assert.ok(
+    applyHelperCommand(world, 0, "manager", "settings", { autoEconomy: true })
+  );
+
+  for (let tick = 0; tick < 1200; tick++) tickWorld(world);
+  const before = world.buildings.filter((building) => building.owner === 0).length;
+  assert.equal(before, 3, "рядом с ратушей ничего не строится");
+  assert.equal(ownedBuildings(world, 0, "mill").length, 0);
+  assert.equal(ownedBuildings(world, 0, "warehouse").length, 0);
+
+  // С изученным земледелием появляется только ферма у базы, но не склад/мельница.
+  player.techs.farming = true;
+  for (let tick = 0; tick < 1500; tick++) tickWorld(world);
+  assert.equal(ownedBuildings(world, 0, "farm").length, 1);
+  assert.equal(ownedBuildings(world, 0, "mill").length, 0);
+  assert.equal(ownedBuildings(world, 0, "warehouse").length, 0);
+});
+
+test("у далёких ягодников управляющий строит мельницу, а не склад", () => {
+  const map = emptyGrassMap();
+  for (const [x, y] of [
+    [32, 14],
+    [33, 14],
+    [34, 14],
+    [32, 15],
+    [33, 15],
+    [34, 15]
+  ]) {
+    setTile(map, x, y, TERRAIN.BERRY);
+  }
+  const world = createDemoWorld(map);
+  clearTasks(world);
+  const player = world.players[0];
+  player.resources = { food: 9999, wood: 9999, gold: 9999, stone: 9999, iron: 9999 };
+  assert.ok(
+    applyHelperCommand(world, 0, "manager", "settings", { autoEconomy: true })
+  );
+  for (let tick = 0; tick < 1200; tick++) tickWorld(world);
+
+  const mills = ownedBuildings(world, 0, "mill");
+  assert.equal(mills.length, 1, "у далёких ягодников нужна мельница");
+  assert.equal(ownedBuildings(world, 0, "warehouse").length, 0, "склад у ягодников не нужен");
+  const berryNodes = world.resourceNodes.filter(
+    (node) => (node.resource || node.type) === "food" && node.source !== "farm"
+  );
+  assert.ok(
+    berryNodes.some((node) => minDistanceToNode(mills[0], node) <= 8),
+    "мельница должна быть рядом с ягодниками"
+  );
+});
+
+test("склад строится у дальней группы разных ресурсов, а не у еды", () => {
+  const map = emptyGrassMap();
+  setTile(map, 28, 14, TERRAIN.FOREST);
+  setTile(map, 29, 14, TERRAIN.FOREST);
+  setTile(map, 30, 14, TERRAIN.GOLD);
+  setTile(map, 31, 14, TERRAIN.IRON);
+  const world = createDemoWorld(map);
+  clearTasks(world);
+  const player = world.players[0];
+  player.resources = { food: 9999, wood: 9999, gold: 9999, stone: 9999, iron: 9999 };
+  assert.ok(
+    applyHelperCommand(world, 0, "manager", "settings", { autoEconomy: true })
+  );
+  for (let tick = 0; tick < 1500; tick++) tickWorld(world);
+
+  const warehouses = ownedBuildings(world, 0, "warehouse");
+  assert.equal(warehouses.length, 1, "склад у дальней смешанной группы ресурсов выгоден");
+  const town = world.buildings.find(
+    (building) => building.owner === 0 && building.kind === "town"
+  );
+  assert.ok(distanceToTown(warehouses[0], town) >= 12, "склад должен быть у дальних ресурсов");
+  const mapNodes = world.resourceNodes.filter(
+    (node) => node.source === "map" && ["wood", "gold", "iron", "stone"].includes(node.resource || node.type)
+  );
+  assert.ok(
+    mapNodes.some((node) => minDistanceToNode(warehouses[0], node) <= 8),
+    "склад должен быть рядом с ресурсами"
+  );
 });
 
 test("без включённого пункта управляющий не строит хозяйственные постройки", () => {

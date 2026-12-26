@@ -1419,15 +1419,6 @@ function freeOwnVillagers() {
   );
 }
 
-// Свободные крестьяне для органайзера: не ручные, без задачи и в пути.
-function freeOrganizerVillagers() {
-  return world.units.filter((unit) => {
-    if (unit.owner !== localSeat || unit.type !== "villager" || unit.manual) return false;
-    if (unit.task || unit.moving) return false;
-    return !Array.isArray(unit.path) || unit.path.length === 0;
-  });
-}
-
 function triggerOrganizerAutoFeedback() {
   organizerAutoFeedbackUntil = performance.now() + 900;
   if (organizerAutoFeedbackTimer) clearTimeout(organizerAutoFeedbackTimer);
@@ -1622,18 +1613,24 @@ function renderHelperMenus() {
         autoDone ? "check" : "flag"
       )}${t(autoDone ? "helper.organizerAutoDone" : "helper.organizerAuto")}</button>
       <div class="organizer-rows">${rows}</div>
-      <div class="organizer-row organizer-free-row">
-        <span class="organizer-name">${icon("villager", 14)}${t(
-          "helper.organizerFree",
-          { n: counts.free }
+      <div class="organizer-row organizer-manual-row">
+        <span class="organizer-name">${icon("manual", 14)}${t(
+          "helper.organizerManual",
+          { n: counts.manual }
         )}</span>
-        <button type="button" class="organizer-pick" data-helper-action="organizer:selectFree" ${
-          counts.free <= 0 ? "disabled" : ""
-        }>${icon("check", 12)}${t("helper.organizerSelectFree")}</button>
+        <button type="button" data-organizer-manual-delta="-1" ${
+          counts.manual <= 0 ? "disabled" : ""
+        } aria-label="${t("helper.organizerLess")}">−</button>
+        <button type="button" data-organizer-manual-delta="1" ${
+          counts.manual >= counts.total ? "disabled" : ""
+        } aria-label="${t("helper.organizerMore")}">+</button>
+        <button type="button" class="organizer-pick" data-helper-action="organizer:selectManual" ${
+          counts.manual <= 0 ? "disabled" : ""
+        }>${icon("check", 12)}${t("helper.organizerSelectManual")}</button>
       </div>
       <p class="helper-note">${t("helper.organizerBuilders", {
         n: counts.builders
-      })} · ${t("helper.organizerManual", { n: counts.manual })}</p>`;
+      })}</p>`;
   }
 
   const signature = `${helperMenuOpen}|${managerHtml}|${warlordHtml}|${organizerHtml}`;
@@ -1679,6 +1676,16 @@ warlordBtn.addEventListener("click", () => toggleHelperMenu("warlord"));
 organizerBtn.addEventListener("click", () => toggleHelperMenu("organizer"));
 
 function handleHelperMenuClick(event) {
+  const manualButton = event.target.closest("[data-organizer-manual-delta]");
+  if (manualButton) {
+    const delta = Number(manualButton.dataset.organizerManualDelta) || 0;
+    if (delta === 0) return;
+    sendHelperCommand("organizer", "manual", { delta });
+    lastHelperHtml = "";
+    renderHelperMenus();
+    return;
+  }
+
   const organizerButton = event.target.closest(
     "[data-organizer-resource][data-organizer-delta]"
   );
@@ -1745,8 +1752,8 @@ function handleHelperMenuClick(event) {
     renderHelperMenus();
     return;
   }
-  if (action === "organizer:selectFree") {
-    setSelectedUnits(freeOrganizerVillagers());
+  if (action === "organizer:selectManual") {
+    setSelectedUnits(freeOwnVillagers());
     return;
   }
   if (action === "organizer:auto") {
