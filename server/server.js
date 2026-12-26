@@ -50,8 +50,12 @@ const PORT = Number(process.env.PORT || 8092);
 const SAVES_DIR = process.env.SAVES_DIR
   ? path.resolve(process.env.SAVES_DIR)
   : path.join(__dirname, "..", "saves");
+const PERF_LOG_DIR = process.env.PERF_LOG_DIR
+  ? path.resolve(process.env.PERF_LOG_DIR)
+  : path.join(__dirname, "..", "logs");
 
 fs.mkdirSync(SAVES_DIR, { recursive: true });
+fs.mkdirSync(PERF_LOG_DIR, { recursive: true });
 
 // Последний страховочный обработчик: логируем необработанные ошибки, не роняя
 // процесс со всеми активными комнатами (pm2 всё равно перезапустит при падении).
@@ -301,6 +305,54 @@ function cleanOldSaves() {
 
 const app = express();
 app.disable("x-powered-by");
+
+// Диагностика производительности с клиента (?perf=1 на тестовой версии).
+// Пишем батчи в logs/perf-YYYY-MM-DD.jsonl, чтобы разбирать подвисания с телефона.
+function perfLogFile(req) {
+  const dayParam = String(req.query.day || "");
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(dayParam)
+    ? dayParam
+    : new Date().toISOString().slice(0, 10);
+  return path.join(PERF_LOG_DIR, `perf-${day}.jsonl`);
+}
+
+app.post("/api/client-perf", express.json({ limit: "512kb" }), (req, res) => {
+  if (req.query.perf !== "1") {
+    res.status(204).end();
+    return;
+  }
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    res.status(400).json({ ok: false });
+    return;
+  }
+  const line = JSON.stringify({
+    receivedAt: new Date().toISOString(),
+    remote: req.ip,
+    ...body
+  });
+  fs.appendFile(perfLogFile(req), `${line}\n`, (error) => {
+    if (error) console.error("[v2] perf log write failed:", error.message);
+  });
+  res.json({ ok: true });
+});
+
+app.get("/api/client-perf/log", (req, res) => {
+  if (req.query.key !== "bz2-diag-2026") {
+    res.status(404).end();
+    return;
+  }
+  try {
+    const text = fs.readFileSync(perfLogFile(req), "utf8");
+    const session = String(req.query.session || "");
+    const limit = Math.min(5000, Math.max(1, Number(req.query.limit) || 300));
+    let lines = text.trim() ? text.trim().split("\n") : [];
+    if (session) lines = lines.filter((line) => line.includes(`"sessionId":"${session}"`));
+    res.type("text/plain; charset=utf-8").send(lines.slice(-limit).join("\n"));
+  } catch {
+    res.type("text/plain; charset=utf-8").send("");
+  }
+});
 
 app.get("/health", (req, res) => {
   res.setHeader("Cache-Control", "no-store");

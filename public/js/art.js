@@ -80,3 +80,20 @@ export function onArtReady(callback) {
   if (ready) callback();
   else readyCallbacks.push(callback);
 }
+
+// Статистика загрузки для диагностики производительности (?perf=1).
+export function getArtStats() {
+  const keys = Object.keys(meta.assets || {});
+  const animTotal = keys.filter((key) => key.startsWith("anim/")).length;
+  let animLoaded = 0;
+  for (const [key, img] of images) {
+    if (key.startsWith("anim/") && img) animLoaded += 1;
+  }
+  return {
+    loaded: images.size,
+    animLoaded,
+    animTotal,
+    pending: pending.size,
+    failed: failed.size
+  };
+}

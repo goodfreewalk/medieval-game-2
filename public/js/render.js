@@ -50,6 +50,40 @@ const unitTintCache = makeCanvasCache(24 * 1024 * 1024);
 const buildingTintCache = makeCanvasCache(16 * 1024 * 1024);
 const scaledSpriteCache = makeCanvasCache(24 * 1024 * 1024);
 
+// Статистика одного кадра для диагностики (?perf=1).
+const renderStats = {
+  bucket: 1,
+  pixelScale: 1,
+  terrainMs: 0,
+  buildMs: 0,
+  sortMs: 0,
+  sceneMs: 0,
+  overlayMs: 0,
+  vignetteMs: 0,
+  visible: 0,
+  visibleUnits: 0,
+  visibleBuildings: 0,
+  visibleTrees: 0,
+  visibleResources: 0,
+  totalResources: 0,
+  totalBuildings: 0,
+  totalUnits: 0,
+  tintMisses: 0,
+  tintMs: 0,
+  scaledMisses: 0,
+  scaledMs: 0,
+  unitCacheEntries: 0,
+  unitCacheBytes: 0,
+  buildingCacheEntries: 0,
+  buildingCacheBytes: 0,
+  scaledCacheEntries: 0,
+  scaledCacheBytes: 0
+};
+
+export function getRenderStats() {
+  return renderStats;
+}
+
 function cacheSet(cache, key, canvas) {
   const bytes = canvas.width * canvas.height * 4;
   const old = cache.map.get(key);
@@ -125,6 +159,7 @@ function scaledSpriteLayout(key, height) {
   const cacheKey = `${key}|${Math.round(h * 2) / 2}|${tintBucket}`;
   let canvas = scaledSpriteCache.map.get(cacheKey);
   if (!canvas) {
+    const missStart = performance.now();
     const srcW = Math.max(1, Math.round(box.cw));
     const srcH = Math.max(1, Math.round(box.ch));
     const cw = Math.max(1, Math.min(srcW, Math.ceil(w * tintBucket)));
@@ -137,6 +172,8 @@ function scaledSpriteLayout(key, height) {
     cx.imageSmoothingQuality = "high";
     cx.drawImage(img, box.x, box.y, box.cw, box.ch, 0, 0, cw, ch);
     cacheSet(scaledSpriteCache, cacheKey, canvas);
+    renderStats.scaledMisses += 1;
+    renderStats.scaledMs += performance.now() - missStart;
   }
   return { key, canvas, box, w, h };
 }
@@ -195,6 +232,7 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
   const cacheKey = `${key}|${color}|${sx},${sy},${sw},${sh}|${tintBucket}|${strength}|${selective}`;
   const cached = cache.map.get(cacheKey);
   if (cached) return cached;
+  const missStart = performance.now();
 
   const canvas = document.createElement("canvas");
   canvas.width = cw;
@@ -242,6 +280,8 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
       }
       cx.putImageData(pixels, 0, 0);
       cacheSet(cache, cacheKey, canvas);
+      renderStats.tintMisses += 1;
+      renderStats.tintMs += performance.now() - missStart;
       return canvas;
     } catch {
       // fallback ниже
@@ -287,6 +327,8 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
       }
       cx.putImageData(pixels, 0, 0);
       cacheSet(cache, cacheKey, canvas);
+      renderStats.tintMisses += 1;
+      renderStats.tintMs += performance.now() - missStart;
       return canvas;
     } catch {
       // Если canvas недоступен для чтения — ниже сработает обычная перекраска.
@@ -311,6 +353,8 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
   cx.globalAlpha = 1;
 
   cacheSet(cache, cacheKey, canvas);
+  renderStats.tintMisses += 1;
+  renderStats.tintMs += performance.now() - missStart;
   return canvas;
 }
 
@@ -1859,12 +1903,35 @@ export class WorldRenderer {
   }
 
   render(ctx, view, camera, state) {
+    const renderStart = performance.now();
+    renderStats.terrainMs = 0;
+    renderStats.buildMs = 0;
+    renderStats.sortMs = 0;
+    renderStats.sceneMs = 0;
+    renderStats.overlayMs = 0;
+    renderStats.vignetteMs = 0;
+    renderStats.visible = 0;
+    renderStats.visibleUnits = 0;
+    renderStats.visibleBuildings = 0;
+    renderStats.visibleTrees = 0;
+    renderStats.visibleResources = 0;
+    renderStats.tintMisses = 0;
+    renderStats.tintMs = 0;
+    renderStats.scaledMisses = 0;
+    renderStats.scaledMs = 0;
+
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
     ctx.fillStyle = "#0a0d0b";
     ctx.fillRect(0, 0, view.width, view.height);
 
     const zoom = camera.zoom;
     setRenderPixelScale(view.dpr * zoom);
+    renderStats.pixelScale = view.dpr * zoom;
+    renderStats.bucket = tintBucket;
+    renderStats.totalResources = this.resourceDrawables ? this.resourceDrawables.length : 0;
+    renderStats.totalBuildings = this.world.buildings.length;
+    renderStats.totalUnits = this.world.units.length;
+    const terrainStart = performance.now();
     const offsetScreenX = view.width / 2 - (camera.x + this.offsetX) * zoom;
     const offsetScreenY = view.height / 2 - camera.y * zoom;
 
@@ -1911,12 +1978,14 @@ export class WorldRenderer {
         sourceH
       );
     }
+    renderStats.terrainMs = performance.now() - terrainStart;
 
     for (const unit of this.world.units) {
       if (unit.hidden) continue;
       if (state.selected.has(unit.id)) drawPath(ctx, unit, this.offsetX);
     }
 
+    const buildStart = performance.now();
     const firstResource = this.world.resourceNodes[0]?.id || 0;
     const lastResource =
       this.world.resourceNodes[this.world.resourceNodes.length - 1]?.id || 0;
@@ -1928,6 +1997,7 @@ export class WorldRenderer {
       this.resourceDrawables = createResourceDrawables(this.world);
       this.resourceSignature = resourceSignature;
     }
+    renderStats.totalResources = this.resourceDrawables.length;
 
     // Если юнит находится за зданием, оно становится полупрозрачным (65%),
     // чтобы юнит было видно; стройка плавно проявляется по мере готовности.
@@ -1977,8 +2047,19 @@ export class WorldRenderer {
         depth: (unit.x + unit.y) / SUB + (state.selected.has(unit.id) ? 10000 : 0)
       });
     }
+    renderStats.buildMs = performance.now() - buildStart;
 
+    const sortStart = performance.now();
     drawables.sort((first, second) => first.depth - second.depth);
+    renderStats.sortMs = performance.now() - sortStart;
+    renderStats.visible = drawables.length;
+    for (const object of drawables) {
+      if (object.type === "unit") renderStats.visibleUnits += 1;
+      else if (object.type === "building") renderStats.visibleBuildings += 1;
+      else if (object.type === "tree") renderStats.visibleTrees += 1;
+      else renderStats.visibleResources += 1;
+    }
+    const sceneStart = performance.now();
 
     for (const object of drawables) {
       if (object.type === "building") {
@@ -2017,6 +2098,8 @@ export class WorldRenderer {
         );
       }
     }
+    renderStats.sceneMs = performance.now() - sceneStart;
+    const overlayStart = performance.now();
 
     for (const building of this.world.buildings) {
       if (
@@ -2056,6 +2139,8 @@ export class WorldRenderer {
 
     if (state.hover) this.drawHover(ctx, state.hover, zoom);
     if (state.marker) drawMarker(ctx, state.marker, this.offsetX, state.now);
+    renderStats.overlayMs = performance.now() - overlayStart;
+    const vignetteStart = performance.now();
 
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
     const radius = Math.max(view.width, view.height) * 0.75;
@@ -2073,5 +2158,13 @@ export class WorldRenderer {
     ctx.fillRect(0, 0, view.width, view.height);
 
     if (state.selectionRect) drawSelectionBox(ctx, view, state.selectionRect);
+    renderStats.vignetteMs = performance.now() - vignetteStart;
+    renderStats.unitCacheEntries = unitTintCache.map.size;
+    renderStats.unitCacheBytes = unitTintCache.bytes;
+    renderStats.buildingCacheEntries = buildingTintCache.map.size;
+    renderStats.buildingCacheBytes = buildingTintCache.bytes;
+    renderStats.scaledCacheEntries = scaledSpriteCache.map.size;
+    renderStats.scaledCacheBytes = scaledSpriteCache.bytes;
+    renderStats.totalMs = performance.now() - renderStart;
   }
 }

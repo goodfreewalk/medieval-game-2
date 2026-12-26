@@ -54,6 +54,7 @@ import {
 import { Camera } from "./camera.js";
 import { WorldRenderer } from "./render.js";
 import { onArtReady } from "./art.js";
+import { createPerfLogger } from "./perf-log.js";
 import { createInput } from "./input.js";
 import { connectNetwork, sendMessage, stopNetwork } from "./network.js";
 import { OnlineMatch } from "./online.js";
@@ -3567,6 +3568,36 @@ let frames = 0;
 let fpsTime = 0;
 let fps = 0;
 
+const perfLog = createPerfLogger({
+  getBuild: () => BUILD,
+  getContext: () => ({
+    mode,
+    gameStarted,
+    isSpectator,
+    mapW: map.width,
+    mapH: map.height,
+    worldTick: world.tick,
+    units: world.units.length,
+    hiddenUnits: world.units.reduce((sum, unit) => sum + (unit.hidden ? 1 : 0), 0),
+    buildings: world.buildings.length,
+    resources: world.resourceNodes.length,
+    selected: selected.size,
+    selectedBuildingId,
+    zoom: camera.zoom,
+    camX: Math.round(camera.x),
+    camY: Math.round(camera.y),
+    viewW: view.width,
+    viewH: view.height,
+    dpr: view.dpr,
+    localTeam,
+    localSeat
+  })
+});
+let perfPrevCamX = camera.x;
+let perfPrevCamY = camera.y;
+let perfPrevZoom = camera.zoom;
+let perfPrevFrameNow = null;
+
 function isCompactHud() {
   return window.innerWidth < 720;
 }
@@ -3894,11 +3925,18 @@ function updateGameOver() {
 }
 
 function frame(now) {
+  const perfOn = perfLog.enabled;
+  const frameStart = perfOn ? performance.now() : 0;
+  const intervalMs = perfOn && perfPrevFrameNow !== null ? now - perfPrevFrameNow : 0;
+  perfPrevFrameNow = now;
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
 
+  const inputStart = perfOn ? performance.now() : 0;
   input.update(dt);
+  const inputMs = perfOn ? performance.now() - inputStart : 0;
 
+  const simStart = perfOn ? performance.now() : 0;
   if (gameStarted && mode === "local") {
     tickAccumulator += dt * 1000;
     let steps = 0;
@@ -3914,10 +3952,11 @@ function frame(now) {
   } else {
     tickAccumulator = 0;
   }
-
   pruneSelection();
   updateGameOver();
+  const simMs = perfOn ? performance.now() - simStart : 0;
 
+  const rebakeStart = perfOn ? performance.now() : 0;
   if (world.terrainVersion !== renderer.terrainVersion) {
     const changes = Array.isArray(world.terrainChanges) ? world.terrainChanges : [];
     if (world.forceTerrainRebake || changes.length === 0) {
@@ -3930,9 +3969,11 @@ function frame(now) {
       renderer.terrainVersion = world.terrainVersion;
     }
   }
+  const rebakeMs = perfOn ? performance.now() - rebakeStart : 0;
 
   if (marker && now > marker.until) marker = null;
 
+  const renderStart = perfOn ? performance.now() : 0;
   renderer.render(ctx, view, camera, {
     hover: input.hover,
     selected,
@@ -3947,8 +3988,38 @@ function frame(now) {
     now,
     placement: currentPlacement()
   });
+  const renderMs = perfOn ? performance.now() - renderStart : 0;
+
+  const minimapStart = perfOn ? performance.now() : 0;
   minimap.render(world, selected);
+  const minimapMs = perfOn ? performance.now() - minimapStart : 0;
+
+  const hudStart = perfOn ? performance.now() : 0;
   updateHud(dt);
+  const hudMs = perfOn ? performance.now() - hudStart : 0;
+
+  if (perfOn) {
+    const cameraMoved =
+      Math.abs(camera.x - perfPrevCamX) > 0.01 ||
+      Math.abs(camera.y - perfPrevCamY) > 0.01;
+    const zoomChanged = Math.abs(camera.zoom - perfPrevZoom) > 0.0001;
+    perfPrevCamX = camera.x;
+    perfPrevCamY = camera.y;
+    perfPrevZoom = camera.zoom;
+    perfLog.recordFrame({
+      intervalMs,
+      workMs: performance.now() - frameStart,
+      inputMs,
+      simMs,
+      rebakeMs,
+      renderMs,
+      minimapMs,
+      hudMs,
+      cameraMoved,
+      zoomChanged,
+      zoom: camera.zoom
+    });
+  }
 
   requestAnimationFrame(frame);
 }
