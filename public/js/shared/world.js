@@ -2762,9 +2762,7 @@ function managerNearestDropOffGap(world, owner, node, universalOnly = false) {
   const type = resourceTypeOfNode(node);
   let best = Infinity;
   for (const building of world.buildings) {
-    if ((building.owner ?? building.team) !== owner || !isBuildingComplete(building)) {
-      continue;
-    }
+    if ((building.owner ?? building.team) !== owner) continue;
     const def = BUILDING_DEFS[building.kind];
     if (!def?.dropOff) continue;
     if (universalOnly) {
@@ -2799,13 +2797,12 @@ function managerNearbyResources(world, node, radius, accept) {
 function managerFindDropOffPlan(world, owner, kind, anchor, options) {
   const def = BUILDING_DEFS[kind];
   if (!def) return null;
-  const universalOnly = kind === "warehouse";
   const candidates = [];
   for (const node of world.resourceNodes) {
     if (!node.infinite && node.amount <= 0) continue;
     if (!options.accept(node)) continue;
     if (buildingAtTile(world, node.tx, node.ty)) continue;
-    const existingGap = managerNearestDropOffGap(world, owner, node, universalOnly);
+    const existingGap = managerNearestDropOffGap(world, owner, node, false);
     if (!Number.isFinite(existingGap) || existingGap < options.minExistingGap) continue;
     const clusterAccept = options.clusterAccept || options.accept;
     const stats = managerNearbyResources(world, node, 5, clusterAccept);
@@ -2877,6 +2874,41 @@ function managerPickMineSpot(world, owner, anchor) {
   return best ? { tx: best.tx, ty: best.ty } : null;
 }
 
+// Первая мельница нужна для доступа к технологиям мельницы, поэтому строится
+// рядом с едой (даже если ратуша недалеко), если мельниц вообще ещё нет.
+function managerFindMillSpot(world, owner, anchor) {
+  const isFoodNode = (node) =>
+    resourceTypeOfNode(node) === "food" &&
+    node.source !== "farm" &&
+    node.source !== "mine";
+  const candidates = [];
+  for (const node of world.resourceNodes) {
+    if (!node.infinite && node.amount <= 0) continue;
+    if (!isFoodNode(node)) continue;
+    if (buildingAtTile(world, node.tx, node.ty)) continue;
+    const stats = managerNearbyResources(world, node, 5, isFoodNode);
+    const distance = Math.max(
+      Math.abs(node.tx - anchor.x),
+      Math.abs(node.ty - anchor.y)
+    );
+    const score = -distance + Math.min(stats.count, 8) * 0.75;
+    candidates.push({ node, score });
+  }
+  candidates.sort((first, second) => second.score - first.score || first.node.id - second.node.id);
+  for (const candidate of candidates.slice(0, 12)) {
+    const spot = managerFindBuildSpot(
+      world,
+      owner,
+      "mill",
+      candidate.node.tx,
+      candidate.node.ty,
+      6
+    );
+    if (spot) return spot;
+  }
+  return null;
+}
+
 function managerFindFarmSpot(world, owner, anchor) {
   const nearTown = managerFindBuildSpot(world, owner, "farm", anchor.x, anchor.y, 9);
   if (nearTown) return nearTown;
@@ -2934,13 +2966,8 @@ function tryManagerEconomy(world, owner) {
   };
   const isWoodNode = (node) =>
     node.source === "map" && resourceTypeOfNode(node) === "wood";
-  const isFoodNode = (node) =>
-    resourceTypeOfNode(node) === "food" &&
-    node.source !== "farm" &&
-    node.source !== "mine";
-  const isNonFoodMapNode = (node) =>
-    node.source === "map" &&
-    ["wood", "gold", "iron", "stone"].includes(resourceTypeOfNode(node));
+  const isDropOffResourceNode = (node) =>
+    node.source !== "farm" && node.source !== "mine";
 
   const plans = [];
   if (villagers >= 4 && countKind("lumberCamp") === 0) {
@@ -2956,17 +2983,11 @@ function tryManagerEconomy(world, owner) {
         })?.spot || null
     });
   }
+  // Мельница — только одна и только если мельниц ещё нет (нужна для технологий).
   if (villagers >= 4 && countKind("mill") === 0) {
     plans.push({
       kind: "mill",
-      findSpot: () =>
-        managerFindDropOffPlan(world, owner, "mill", anchor, {
-          accept: isFoodNode,
-          minExistingGap: 6,
-          minGain: 4,
-          minCluster: 3,
-          maxRadius: 5
-        })?.spot || null
+      findSpot: () => managerFindMillSpot(world, owner, anchor)
     });
   }
   if (hasTech(world, owner, "farming") && villagers >= 5) {
@@ -2987,17 +3008,18 @@ function tryManagerEconomy(world, owner) {
       });
     }
   }
+  // Когда мельница уже есть (или для других ресурсов) дополнительный склад
+  // дешевле и универсальнее: строим его у далёкой группы ресурсов, если выгодно.
   if (villagers >= 5 && countKind("warehouse") === 0) {
     plans.push({
       kind: "warehouse",
       findSpot: () =>
         managerFindDropOffPlan(world, owner, "warehouse", anchor, {
-          accept: isNonFoodMapNode,
-          clusterAccept: isNonFoodMapNode,
+          accept: isDropOffResourceNode,
+          clusterAccept: isDropOffResourceNode,
           minExistingGap: 12,
           minGain: 8,
           minCluster: 3,
-          minDistinctTypes: 2,
           maxRadius: 5
         })?.spot || null
     });

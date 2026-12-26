@@ -128,7 +128,7 @@ test("управляющий строит одну лесопилку на ле�
   assert.ok(["gold", "iron", "stone"].includes(mineNode.type));
 });
 
-test("у ратуши с ягодниками управляющий не тратит ресурсы на склад и мельницу", () => {
+test("у ратуши с ягодниками управляющий строит одну мельницу для технологий, но не склад", () => {
   const map = emptyGrassMap();
   // Ягодники вплотную к ратуше игрока 0 (её центр около 8,8).
   for (const [x, y] of [
@@ -149,15 +149,22 @@ test("у ратуши с ягодниками управляющий не тра
 
   for (let tick = 0; tick < 1200; tick++) tickWorld(world);
   const before = world.buildings.filter((building) => building.owner === 0).length;
-  assert.equal(before, 3, "рядом с ратушей ничего не строится");
-  assert.equal(ownedBuildings(world, 0, "mill").length, 0);
-  assert.equal(ownedBuildings(world, 0, "warehouse").length, 0);
+  assert.equal(before, 4, "строится только одна мельница");
+  assert.equal(ownedBuildings(world, 0, "mill").length, 1, "первая мельница нужна для технологий");
+  assert.equal(ownedBuildings(world, 0, "warehouse").length, 0, "склад рядом с ратушей не нужен");
+  const berryNodes = world.resourceNodes.filter(
+    (node) => (node.resource || node.type) === "food" && node.source !== "farm"
+  );
+  assert.ok(
+    berryNodes.some((node) => minDistanceToNode(ownedBuildings(world, 0, "mill")[0], node) <= 8),
+    "мельница должна стоять рядом с едой"
+  );
 
-  // С изученным земледелием появляется только ферма у базы, но не склад/мельница.
+  // С изученным земледелием появляется только ферма у базы, но не склад.
   player.techs.farming = true;
   for (let tick = 0; tick < 1500; tick++) tickWorld(world);
   assert.equal(ownedBuildings(world, 0, "farm").length, 1);
-  assert.equal(ownedBuildings(world, 0, "mill").length, 0);
+  assert.equal(ownedBuildings(world, 0, "mill").length, 1);
   assert.equal(ownedBuildings(world, 0, "warehouse").length, 0);
 });
 
@@ -221,6 +228,57 @@ test("склад строится у дальней группы разных р
   assert.ok(
     mapNodes.some((node) => minDistanceToNode(warehouses[0], node) <= 8),
     "склад должен быть рядом с ресурсами"
+  );
+});
+
+test("после первой мельницы у далёких ягодников управляющий строит склад, а не вторую мельницу", () => {
+  const map = emptyGrassMap();
+  // Ближние ягодники у ратуши — для первой мельницы (технологии).
+  for (const [x, y] of [
+    [10, 10],
+    [11, 10],
+    [10, 11],
+    [11, 11]
+  ]) {
+    setTile(map, x, y, TERRAIN.BERRY);
+  }
+  // Далёкие ягодники — там выгоднее склад, чем вторая мельница.
+  for (const [x, y] of [
+    [32, 14],
+    [33, 14],
+    [34, 14],
+    [32, 15],
+    [33, 15],
+    [34, 15]
+  ]) {
+    setTile(map, x, y, TERRAIN.BERRY);
+  }
+  const world = createDemoWorld(map);
+  clearTasks(world);
+  const player = world.players[0];
+  player.resources = { food: 9999, wood: 9999, gold: 9999, stone: 9999, iron: 9999 };
+  assert.ok(
+    applyHelperCommand(world, 0, "manager", "settings", { autoEconomy: true })
+  );
+  for (let tick = 0; tick < 2000; tick++) tickWorld(world);
+
+  assert.equal(ownedBuildings(world, 0, "mill").length, 1, "вторая мельница не нужна");
+  const warehouses = ownedBuildings(world, 0, "warehouse");
+  assert.equal(warehouses.length, 1, "у далёких ягодников выгоднее склад");
+  const farBerries = world.resourceNodes.filter((node) => {
+    const type = node.resource || node.type;
+    return (
+      type === "food" &&
+      node.source !== "farm" &&
+      Math.max(Math.abs(node.tx - 40), Math.abs(node.ty - 40)) <= 40 &&
+      node.tx >= 30 &&
+      node.ty <= 20
+    );
+  });
+  assert.ok(farBerries.length >= 3);
+  assert.ok(
+    farBerries.some((node) => minDistanceToNode(warehouses[0], node) <= 8),
+    "склад должен быть рядом с далёкими ягодниками"
   );
 });
 
