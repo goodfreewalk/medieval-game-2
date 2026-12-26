@@ -1301,6 +1301,7 @@ function renderCards() {
       save.loaded && !token && (saveSeatToken || (save.openSeats || 0) > 0)
     );
     const loadedNoSeat = Boolean(save.loaded && !token && !canJoin);
+    const activeForHost = Boolean(token) && (save.active || save.loaded);
     cards.push(`<div class="start-card-card ${canLoad || canJoin ? "" : "is-disabled"}">
       <b>${t("menu.saveCard")} · ${escapeHtml(save.mapName || save.mapId)} · ${escapeHtml(
         save.roomCode
@@ -1321,7 +1322,9 @@ function renderCards() {
             ? t("menu.joinLoaded")
             : loadedNoSeat
               ? t("menu.savedNoSeat")
-              : t("menu.saveWaitingHost")
+              : activeForHost
+                ? t("menu.saveActiveReturn")
+                : t("menu.saveWaitingHost")
       }</button>
       ${
         token
