@@ -2,7 +2,7 @@ import { TILE_W, TILE_H, TERRAIN, playerColorValue } from "./shared/constants.js
 import { getUnitWork } from "./shared/world.js";
 import { tileToProjected } from "./shared/iso.js";
 import { SUB, UNIT_DEFS, BUILDING_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
-import { getArt, getArtBox, requestArt } from "./art.js";
+import { getArt, getArtBox, getMask, requestArt, requestMask } from "./art.js";
 
 const TILE_COLORS = {
   [TERRAIN.GRASS]: ["#6f9b4a", "#74a04e", "#6a9446", "#78a552"],
@@ -109,12 +109,9 @@ function setRenderPixelScale(pixelScale) {
       break;
     }
   }
-  if (bucket === tintBucket) return;
+  // Кэши не чистим при смене бакета: ключи уже содержат бакет, старые
+  // записи вытеснятся LRU. Так зум/пинч не вызывает лавину промахов.
   tintBucket = bucket;
-  for (const cache of [unitTintCache, buildingTintCache, scaledSpriteCache]) {
-    cache.map.clear();
-    cache.bytes = 0;
-  }
 }
 
 // Спрайт по ширине или высоте: рамка непрозрачной части берётся из meta.json.
@@ -221,6 +218,50 @@ function unitClothPixel(unitType, hue, sat, val) {
 }
 
 // Перекраска фрагмента спрайта в цвет игрока (как командные цвета в AoE).
+// Цвет одежды/акцентов накладывается через заранее подготовленную маску
+// (grayscale-светотень + альфа области перекраски) и canvas-композитинг:
+// никаких getImageData/putImageData в кадре — на телефоне они стоили 30–60 мс
+// на каждый новый кадр/направление и были главной причиной подвисаний.
+const tintOverlayCanvas = document.createElement("canvas");
+const tintOverlayCtx = tintOverlayCanvas.getContext("2d");
+
+function applyMaskTint(cx, mask, color, box, sx, sy, sw, sh, cw, ch) {
+  let msx = sx;
+  let msy = sy;
+  let msw = sw;
+  let msh = sh;
+  if (box?.frameW > 0 && box.maskFrameW) {
+    const frameIndex = Math.round(sx / box.frameW);
+    const rowIndex = Math.round(sy / box.frameH);
+    msx = frameIndex * box.maskFrameW;
+    msy = rowIndex * box.maskFrameH;
+    msw = box.maskFrameW;
+    msh = box.maskFrameH;
+  }
+  if (tintOverlayCanvas.width !== cw || tintOverlayCanvas.height !== ch) {
+    tintOverlayCanvas.width = cw;
+    tintOverlayCanvas.height = ch;
+  }
+  const ox = tintOverlayCtx;
+  ox.globalCompositeOperation = "source-over";
+  ox.globalAlpha = 1;
+  ox.clearRect(0, 0, cw, ch);
+  ox.fillStyle = color;
+  ox.fillRect(0, 0, cw, ch);
+  // Маска: RGB — светотень (0..255), альфа — где перекрашивать.
+  ox.globalCompositeOperation = "multiply";
+  ox.imageSmoothingEnabled = true;
+  ox.imageSmoothingQuality = "low";
+  ox.drawImage(mask, msx, msy, msw, msh, 0, 0, cw, ch);
+  ox.globalCompositeOperation = "destination-in";
+  ox.drawImage(mask, msx, msy, msw, msh, 0, 0, cw, ch);
+  ox.globalCompositeOperation = "source-over";
+  // source-atop сохраняет исходную альфу спрайта (включая сглаженные края).
+  cx.globalCompositeOperation = "source-atop";
+  cx.drawImage(tintOverlayCanvas, 0, 0);
+  cx.globalCompositeOperation = "source-over";
+}
+
 function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = false) {
   const img = getArt(key);
   if (!img) return null;
@@ -232,126 +273,22 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
   const cacheKey = `${key}|${color}|${sx},${sy},${sw},${sh}|${tintBucket}|${strength}|${selective}`;
   const cached = cache.map.get(cacheKey);
   if (cached) return cached;
+  const mask = getMask(key);
+  if (!mask) {
+    requestMask(key);
+    return null;
+  }
   const missStart = performance.now();
-
   const canvas = document.createElement("canvas");
   canvas.width = cw;
   canvas.height = ch;
-  // willReadFrequently: перекраска читает пиксели через getImageData;
-  // CPU-канвас избавляет от синхронизации с GPU на каждом промахе.
-  const cx = canvas.getContext("2d", { willReadFrequently: true });
+  const cx = canvas.getContext("2d");
   cx.imageSmoothingEnabled = true;
   cx.imageSmoothingQuality = "high";
   cx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
-
-  if (typeof selective === "string") {
-    // Перекрашиваем только одежду юнита в цвет игрока, сохраняя светотень.
-    try {
-      const target = /^#[0-9a-fA-F]{6}$/.test(color)
-        ? [
-            parseInt(color.slice(1, 3), 16) / 255,
-            parseInt(color.slice(3, 5), 16) / 255,
-            parseInt(color.slice(5, 7), 16) / 255
-          ]
-        : [0.31, 0.5, 0.79];
-      const pixels = cx.getImageData(0, 0, cw, ch);
-      const d = pixels.data;
-      for (let i = 0; i < d.length; i += 4) {
-        if (d[i + 3] < 10) continue;
-        const r = d[i] / 255;
-        const g = d[i + 1] / 255;
-        const b = d[i + 2] / 255;
-        const mx = Math.max(r, g, b);
-        const mn = Math.min(r, g, b);
-        const diff = mx - mn;
-        if (diff < 1e-5 || mx < 0.08) continue;
-        const sat = diff / mx;
-        let hue;
-        if (mx === r) hue = ((g - b) / diff) % 6;
-        else if (mx === g) hue = (b - r) / diff + 2;
-        else hue = (r - g) / diff + 4;
-        hue *= 60;
-        if (hue < 0) hue += 360;
-        if (!unitClothPixel(selective, hue, sat, mx)) continue;
-        const k = Math.max(0.28, Math.min(1.5, mx / 0.5));
-        d[i] = Math.max(0, Math.min(255, target[0] * k * 255));
-        d[i + 1] = Math.max(0, Math.min(255, target[1] * k * 255));
-        d[i + 2] = Math.max(0, Math.min(255, target[2] * k * 255));
-      }
-      cx.putImageData(pixels, 0, 0);
-      cacheSet(cache, cacheKey, canvas);
-      renderStats.tintMisses += 1;
-      renderStats.tintMs += performance.now() - missStart;
-      return canvas;
-    } catch {
-      // fallback ниже
-    }
-  }
-
   if (selective) {
-    // У зданий перекрашиваем только синие акцентные элементы (флаги,
-    // полотнища, щиты, ставни, полосы навесов), сохраняя их светотень.
-    try {
-      const target = /^#[0-9a-fA-F]{6}$/.test(color)
-        ? [
-            parseInt(color.slice(1, 3), 16) / 255,
-            parseInt(color.slice(3, 5), 16) / 255,
-            parseInt(color.slice(5, 7), 16) / 255
-          ]
-        : [0.31, 0.5, 0.79];
-      const pixels = cx.getImageData(0, 0, cw, ch);
-      const d = pixels.data;
-      for (let i = 0; i < d.length; i += 4) {
-        if (d[i + 3] < 10) continue;
-        const r = d[i] / 255;
-        const g = d[i + 1] / 255;
-        const b = d[i + 2] / 255;
-        const mx = Math.max(r, g, b);
-        const mn = Math.min(r, g, b);
-        const diff = mx - mn;
-        if (diff < 1e-5 || mx < 0.12) continue;
-        const sat = diff / mx;
-        if (sat < 0.35) continue;
-        let hue;
-        if (mx === r) hue = ((g - b) / diff) % 6;
-        else if (mx === g) hue = (b - r) / diff + 2;
-        else hue = (r - g) / diff + 4;
-        hue *= 60;
-        if (hue < 0) hue += 360;
-        if (hue > 185 && hue < 265) {
-          const k = mx / 0.62;
-          d[i] = Math.max(0, Math.min(255, target[0] * k * 255));
-          d[i + 1] = Math.max(0, Math.min(255, target[1] * k * 255));
-          d[i + 2] = Math.max(0, Math.min(255, target[2] * k * 255));
-        }
-      }
-      cx.putImageData(pixels, 0, 0);
-      cacheSet(cache, cacheKey, canvas);
-      renderStats.tintMisses += 1;
-      renderStats.tintMs += performance.now() - missStart;
-      return canvas;
-    } catch {
-      // Если canvas недоступен для чтения — ниже сработает обычная перекраска.
-    }
+    applyMaskTint(cx, mask, color, getArtBox(key), sx, sy, sw, sh, cw, ch);
   }
-
-  // Запасной вариант: перекраска силуэта через blend "color".
-  const layer = document.createElement("canvas");
-  layer.width = cw;
-  layer.height = ch;
-  const lx = layer.getContext("2d");
-  lx.imageSmoothingEnabled = true;
-  lx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
-  lx.globalCompositeOperation = "source-in";
-  lx.fillStyle = color;
-  lx.fillRect(0, 0, cw, ch);
-
-  cx.globalCompositeOperation = "color";
-  cx.globalAlpha = Math.max(0, Math.min(1, strength));
-  cx.drawImage(layer, 0, 0);
-  cx.globalCompositeOperation = "source-over";
-  cx.globalAlpha = 1;
-
   cacheSet(cache, cacheKey, canvas);
   renderStats.tintMisses += 1;
   renderStats.tintMs += performance.now() - missStart;
@@ -1448,7 +1385,12 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0, world = null) 
       if (getArtBox(sheetKey)) requestArt(sheetKey);
       return false;
     }
-    return Boolean(getArtBox(sheetKey)?.frameW > 0);
+    const sheetBox = getArtBox(sheetKey);
+    if (sheetBox?.maskExt && !getMask(sheetKey)) {
+      requestMask(sheetKey);
+      return false;
+    }
+    return Boolean(sheetBox?.frameW > 0);
   };
   // В онлайн-режиме сервер присылает готовое действие, в локальной игре считаем по задаче.
   const work =
@@ -1691,6 +1633,10 @@ function drawEffects(ctx, effects, offsetX, world = null) {
       const sheet = getArt(key);
       if (!sheet) {
         if (box) requestArt(key);
+        continue;
+      }
+      if (box?.maskExt && !getMask(key)) {
+        requestMask(key);
         continue;
       }
       if (!box?.frameW) continue;
@@ -2004,24 +1950,37 @@ export class WorldRenderer {
     const occluding = findOccludingBuildings(this.world, this.offsetX);
     const drawables = this.drawables;
     drawables.length = 0;
-    // Отсечение всего, что за пределами экрана: на большой карте иначе
-    // каждый кадр рисуются сотни невидимых деревьев и ресурсов.
-    const cullPad = 340;
-    const cullLeft = centerX - halfW - cullPad;
-    const cullRight = centerX + halfW + cullPad;
-    const cullTop = camera.y - halfH - cullPad;
-    const cullBottom = camera.y + halfH + cullPad;
+    // Отсечение всего, что за пределами экрана (с запасом под высоту спрайта):
+    // на большой карте иначе каждый кадр рисуются сотни невидимых деревьев.
+    const viewLeft = centerX - halfW;
+    const viewRight = centerX + halfW;
+    const viewTop = camera.y - halfH;
+    const viewBottom = camera.y + halfH;
+    const visibleAt = (x, y, top, side, bottom) =>
+      x >= viewLeft - side &&
+      x <= viewRight + side &&
+      y >= viewTop - top &&
+      y <= viewBottom + bottom;
     for (const resource of this.resourceDrawables) {
       const point = tileToProjected(resource.tx, resource.ty);
       const x = point.x + this.offsetX;
-      if (x < cullLeft || x > cullRight || point.y < cullTop || point.y > cullBottom) continue;
+      let top = 55;
+      let side = 45;
+      if (resource.type === "tree") {
+        top = 165;
+        side = 60;
+      } else if (resource.type === "fish") {
+        top = 45;
+        side = 40;
+      }
+      if (!visibleAt(x, point.y, top, side, 25)) continue;
       drawables.push(resource);
     }
 
     for (const building of this.world.buildings) {
       const point = tileToProjected(building.tx + building.w / 2, building.ty + building.h / 2);
       const x = point.x + this.offsetX;
-      if (x < cullLeft || x > cullRight || point.y < cullTop || point.y > cullBottom) continue;
+      if (!visibleAt(x, point.y, 165, 110, 55)) continue;
       // Ферма — плоское поле: рисуем её до крестьян, которые ходят по клеткам поля.
       const depth =
         building.kind === "farm"
@@ -2039,7 +1998,7 @@ export class WorldRenderer {
       if (unit.hidden) continue;
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);
       const x = point.x + this.offsetX;
-      if (x < cullLeft || x > cullRight || point.y < cullTop || point.y > cullBottom) continue;
+      if (!visibleAt(x, point.y, 95, 65, 35)) continue;
       drawables.push({
         type: "unit",
         unit,

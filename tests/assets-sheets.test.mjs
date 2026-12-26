@@ -15,5 +15,15 @@ test("листы анимаций не превышают лимит текст�
     assert.ok(box.w <= 4096, `${key}: ширина ${box.w} > 4096`);
     assert.ok(box.h <= 4096, `${key}: высота ${box.h} > 4096`);
     assert.ok(box.frameW > 0 && box.frameH > 0, `${key}: нет frameW/frameH`);
+    assert.ok(box.maskExt, `${key}: нет маски перекраски`);
+    assert.ok(box.maskFrameW > 0 && box.maskFrameH > 0, `${key}: нет размеров маски`);
+    const maskFile = path.join(ROOT, "public", "assets", "aoe1", `${key}_mask.${box.maskExt}`);
+    assert.ok(fs.existsSync(maskFile), `нет файла маски ${maskFile}`);
+  }
+  const buildings = Object.entries(meta.assets || {}).filter(([key]) => key.startsWith("building/"));
+  for (const [key, box] of buildings) {
+    assert.ok(box.maskExt, `${key}: нет маски перекраски`);
+    const maskFile = path.join(ROOT, "public", "assets", "aoe1", `${key}_mask.${box.maskExt}`);
+    assert.ok(fs.existsSync(maskFile), `нет файла маски ${maskFile}`);
   }
 });

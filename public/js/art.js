@@ -8,8 +8,19 @@ let meta = { assets: {} };
 const images = new Map();
 const pending = new Map();
 const failed = new Set();
+const masks = new Map();
+const pendingMasks = new Map();
+const failedMasks = new Set();
 const readyCallbacks = [];
 let ready = false;
+
+function decodeThen(img, finish) {
+  if (img.decode) {
+    img.decode().then(finish, finish);
+  } else {
+    finish();
+  }
+}
 
 function loadImage(key) {
   if (images.has(key)) return Promise.resolve(images.get(key));
@@ -21,9 +32,11 @@ function loadImage(key) {
     const img = new Image();
     img.decoding = "async";
     img.onload = () => {
-      images.set(key, img);
-      pending.delete(key);
-      resolve(img);
+      decodeThen(img, () => {
+        images.set(key, img);
+        pending.delete(key);
+        resolve(img);
+      });
     };
     img.onerror = () => {
       failed.add(key);
@@ -34,6 +47,34 @@ function loadImage(key) {
     img.src = new URL(`${key}.${ext}`, BASE).href;
   });
   pending.set(key, promise);
+  return promise;
+}
+
+function loadMask(key) {
+  if (masks.has(key)) return Promise.resolve(masks.get(key));
+  if (failedMasks.has(key)) return Promise.resolve(null);
+  if (pendingMasks.has(key)) return pendingMasks.get(key);
+  const box = meta.assets?.[key];
+  const ext = box?.maskExt;
+  if (!ext) return Promise.resolve(null);
+  const promise = new Promise((resolve) => {
+    const img = new Image();
+    img.decoding = "async";
+    img.onload = () => {
+      decodeThen(img, () => {
+        masks.set(key, img);
+        pendingMasks.delete(key);
+        resolve(img);
+      });
+    };
+    img.onerror = () => {
+      failedMasks.add(key);
+      pendingMasks.delete(key);
+      resolve(null);
+    };
+    img.src = new URL(`${key}_mask.${ext}`, BASE).href;
+  });
+  pendingMasks.set(key, promise);
   return promise;
 }
 
@@ -50,7 +91,9 @@ async function load() {
   // пикселей), поэтому догружаем их лениво по первому использованию.
   const keys = Object.keys(meta.assets || {});
   const coreKeys = keys.filter((key) => !key.startsWith("anim/"));
-  await Promise.all(coreKeys.map((key) => loadImage(key)));
+  await Promise.all(
+    coreKeys.map((key) => Promise.all([loadImage(key), loadMask(key)]))
+  );
 
   ready = true;
   for (const callback of readyCallbacks.splice(0)) callback();
@@ -66,10 +109,21 @@ export function getArtBox(key) {
   return meta.assets?.[key] || null;
 }
 
-// Запросить ленивую загрузку ассета (например, листа анимации).
+export function getMask(key) {
+  return masks.get(key) || null;
+}
+
+// Запросить ленивую загрузку ассета (например, листа анимации) и его маски.
 export function requestArt(key) {
   if (ready && !meta.assets?.[key]) return Promise.resolve(null);
-  return loadImage(key);
+  const box = meta.assets?.[key];
+  const promise = loadImage(key);
+  if (box?.maskExt) loadMask(key);
+  return promise;
+}
+
+export function requestMask(key) {
+  return loadMask(key);
 }
 
 export function isArtReady() {
@@ -93,7 +147,8 @@ export function getArtStats() {
     loaded: images.size,
     animLoaded,
     animTotal,
-    pending: pending.size,
-    failed: failed.size
+    masksLoaded: masks.size,
+    pending: pending.size + pendingMasks.size,
+    failed: failed.size + failedMasks.size
   };
 }

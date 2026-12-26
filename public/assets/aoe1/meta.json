@@ -110,7 +110,8 @@
       "x": 55,
       "y": 12,
       "cw": 402,
-      "ch": 488
+      "ch": 488,
+      "maskExt": "png"
     },
     "building/house": {
       "kind": "sprite",
@@ -121,7 +122,8 @@
       "x": 80,
       "y": 12,
       "cw": 404,
-      "ch": 488
+      "ch": 488,
+      "maskExt": "png"
     },
     "building/warehouse": {
       "kind": "sprite",
@@ -132,7 +134,8 @@
       "x": 21,
       "y": 12,
       "cw": 470,
-      "ch": 488
+      "ch": 488,
+      "maskExt": "png"
     },
     "building/market": {
       "kind": "sprite",
@@ -143,7 +146,8 @@
       "x": 12,
       "y": 29,
       "cw": 488,
-      "ch": 471
+      "ch": 471,
+      "maskExt": "png"
     },
     "building/barracks": {
       "kind": "sprite",
@@ -154,7 +158,8 @@
       "x": 12,
       "y": 51,
       "cw": 488,
-      "ch": 449
+      "ch": 449,
+      "maskExt": "png"
     },
     "building/stable": {
       "kind": "sprite",
@@ -165,7 +170,8 @@
       "x": 36,
       "y": 12,
       "cw": 440,
-      "ch": 488
+      "ch": 488,
+      "maskExt": "png"
     },
     "building/tower": {
       "kind": "sprite",
@@ -176,7 +182,8 @@
       "x": 145,
       "y": 12,
       "cw": 222,
-      "ch": 488
+      "ch": 488,
+      "maskExt": "png"
     },
     "building/lumberCamp": {
       "kind": "sprite",
@@ -187,7 +194,8 @@
       "x": 12,
       "y": 109,
       "cw": 488,
-      "ch": 391
+      "ch": 391,
+      "maskExt": "png"
     },
     "building/mill": {
       "kind": "sprite",
@@ -198,7 +206,8 @@
       "x": 64,
       "y": 12,
       "cw": 383,
-      "ch": 488
+      "ch": 488,
+      "maskExt": "png"
     },
     "building/mine": {
       "kind": "sprite",
@@ -209,7 +218,8 @@
       "x": 12,
       "y": 75,
       "cw": 488,
-      "ch": 425
+      "ch": 425,
+      "maskExt": "png"
     },
     "building/farm": {
       "kind": "sprite",
@@ -220,7 +230,8 @@
       "x": 12,
       "y": 205,
       "cw": 488,
-      "ch": 295
+      "ch": 295,
+      "maskExt": "png"
     },
     "unit/villager": {
       "kind": "sprite",
@@ -403,7 +414,12 @@
       "y": 0,
       "cw": 138,
       "ch": 272,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 552,
+      "maskH": 1088,
+      "maskFrameW": 69,
+      "maskFrameH": 136
     },
     "anim/villager/attack": {
       "kind": "sheet",
@@ -421,7 +437,12 @@
       "y": 0,
       "cw": 408,
       "ch": 369,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 2040,
+      "maskH": 1472,
+      "maskFrameW": 204,
+      "maskFrameH": 184
     },
     "anim/militia/walk": {
       "kind": "sheet",
@@ -439,7 +460,12 @@
       "y": 0,
       "cw": 208,
       "ch": 325,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 832,
+      "maskH": 1296,
+      "maskFrameW": 104,
+      "maskFrameH": 162
     },
     "anim/militia/attack": {
       "kind": "sheet",
@@ -457,7 +483,12 @@
       "y": 0,
       "cw": 409,
       "ch": 243,
-      "bodyH": 224
+      "bodyH": 224,
+      "maskExt": "webp",
+      "maskW": 2040,
+      "maskH": 976,
+      "maskFrameW": 204,
+      "maskFrameH": 122
     },
     "anim/archer/walk": {
       "kind": "sheet",
@@ -475,7 +506,12 @@
       "y": 0,
       "cw": 136,
       "ch": 296,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 544,
+      "maskH": 1184,
+      "maskFrameW": 68,
+      "maskFrameH": 148
     },
     "anim/archer/attack": {
       "kind": "sheet",
@@ -493,7 +529,12 @@
       "y": 0,
       "cw": 208,
       "ch": 320,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 1040,
+      "maskH": 1280,
+      "maskFrameW": 104,
+      "maskFrameH": 160
     },
     "anim/swordsman/walk": {
       "kind": "sheet",
@@ -511,7 +552,12 @@
       "y": 0,
       "cw": 206,
       "ch": 275,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 824,
+      "maskH": 1104,
+      "maskFrameW": 103,
+      "maskFrameH": 138
     },
     "anim/swordsman/attack": {
       "kind": "sheet",
@@ -529,7 +575,12 @@
       "y": 0,
       "cw": 402,
       "ch": 346,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 2010,
+      "maskH": 1384,
+      "maskFrameW": 201,
+      "maskFrameH": 173
     },
     "anim/lightCavalry/walk": {
       "kind": "sheet",
@@ -547,7 +598,12 @@
       "y": 0,
       "cw": 353,
       "ch": 357,
-      "bodyH": 320
+      "bodyH": 320,
+      "maskExt": "webp",
+      "maskW": 1408,
+      "maskH": 1424,
+      "maskFrameW": 176,
+      "maskFrameH": 178
     },
     "anim/lightCavalry/attack": {
       "kind": "sheet",
@@ -565,7 +621,12 @@
       "y": 0,
       "cw": 371,
       "ch": 332,
-      "bodyH": 320
+      "bodyH": 320,
+      "maskExt": "webp",
+      "maskW": 1860,
+      "maskH": 1328,
+      "maskFrameW": 186,
+      "maskFrameH": 166
     },
     "anim/horseArcher/walk": {
       "kind": "sheet",
@@ -583,7 +644,12 @@
       "y": 0,
       "cw": 348,
       "ch": 328,
-      "bodyH": 320
+      "bodyH": 320,
+      "maskExt": "webp",
+      "maskW": 1392,
+      "maskH": 1312,
+      "maskFrameW": 174,
+      "maskFrameH": 164
     },
     "anim/horseArcher/attack": {
       "kind": "sheet",
@@ -601,7 +667,12 @@
       "y": 0,
       "cw": 341,
       "ch": 367,
-      "bodyH": 320
+      "bodyH": 320,
+      "maskExt": "webp",
+      "maskW": 1700,
+      "maskH": 1472,
+      "maskFrameW": 170,
+      "maskFrameH": 184
     },
     "anim/knight/walk": {
       "kind": "sheet",
@@ -619,7 +690,12 @@
       "y": 0,
       "cw": 353,
       "ch": 331,
-      "bodyH": 320
+      "bodyH": 320,
+      "maskExt": "webp",
+      "maskW": 1408,
+      "maskH": 1328,
+      "maskFrameW": 176,
+      "maskFrameH": 166
     },
     "anim/knight/attack": {
       "kind": "sheet",
@@ -637,7 +713,12 @@
       "y": 0,
       "cw": 345,
       "ch": 387,
-      "bodyH": 320
+      "bodyH": 320,
+      "maskExt": "webp",
+      "maskW": 1720,
+      "maskH": 1552,
+      "maskFrameW": 172,
+      "maskFrameH": 194
     },
     "resource/fish": {
       "kind": "sprite",
@@ -666,7 +747,12 @@
       "y": 0,
       "cw": 311,
       "ch": 264,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 1248,
+      "maskH": 1056,
+      "maskFrameW": 156,
+      "maskFrameH": 132
     },
     "anim/villager/harvest": {
       "kind": "sheet",
@@ -684,7 +770,12 @@
       "y": 0,
       "cw": 227,
       "ch": 202,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 912,
+      "maskH": 808,
+      "maskFrameW": 114,
+      "maskFrameH": 101
     },
     "anim/villager/axe": {
       "kind": "sheet",
@@ -702,7 +793,12 @@
       "y": 0,
       "cw": 395,
       "ch": 353,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 1584,
+      "maskH": 1408,
+      "maskFrameW": 198,
+      "maskFrameH": 176
     },
     "anim/villager/pickaxe": {
       "kind": "sheet",
@@ -720,7 +816,12 @@
       "y": 0,
       "cw": 388,
       "ch": 349,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 1552,
+      "maskH": 1392,
+      "maskFrameW": 194,
+      "maskFrameH": 174
     },
     "anim/villager/death": {
       "kind": "sheet",
@@ -738,7 +839,12 @@
       "y": 0,
       "cw": 290,
       "ch": 278,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 1160,
+      "maskH": 1112,
+      "maskFrameW": 145,
+      "maskFrameH": 139
     },
     "anim/villager/carry": {
       "kind": "sheet",
@@ -756,7 +862,12 @@
       "y": 0,
       "cw": 138,
       "ch": 272,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 552,
+      "maskH": 1088,
+      "maskFrameW": 69,
+      "maskFrameH": 136
     },
     "anim/militia/death": {
       "kind": "sheet",
@@ -774,7 +885,12 @@
       "y": 0,
       "cw": 481,
       "ch": 347,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 1920,
+      "maskH": 1392,
+      "maskFrameW": 240,
+      "maskFrameH": 174
     },
     "anim/archer/death": {
       "kind": "sheet",
@@ -792,7 +908,12 @@
       "y": 0,
       "cw": 307,
       "ch": 344,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 1232,
+      "maskH": 1376,
+      "maskFrameW": 154,
+      "maskFrameH": 172
     },
     "anim/swordsman/death": {
       "kind": "sheet",
@@ -810,7 +931,12 @@
       "y": 0,
       "cw": 291,
       "ch": 320,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 1168,
+      "maskH": 1280,
+      "maskFrameW": 146,
+      "maskFrameH": 160
     },
     "anim/lightCavalry/death": {
       "kind": "sheet",
@@ -828,7 +954,12 @@
       "y": 0,
       "cw": 512,
       "ch": 369,
-      "bodyH": 304
+      "bodyH": 304,
+      "maskExt": "webp",
+      "maskW": 2048,
+      "maskH": 1472,
+      "maskFrameW": 256,
+      "maskFrameH": 184
     },
     "anim/horseArcher/death": {
       "kind": "sheet",
@@ -846,7 +977,12 @@
       "y": 0,
       "cw": 509,
       "ch": 362,
-      "bodyH": 304
+      "bodyH": 304,
+      "maskExt": "webp",
+      "maskW": 2032,
+      "maskH": 1448,
+      "maskFrameW": 254,
+      "maskFrameH": 181
     },
     "anim/knight/death": {
       "kind": "sheet",
@@ -864,7 +1000,12 @@
       "y": 0,
       "cw": 507,
       "ch": 372,
-      "bodyH": 300
+      "bodyH": 300,
+      "maskExt": "webp",
+      "maskW": 2032,
+      "maskH": 1488,
+      "maskFrameW": 254,
+      "maskFrameH": 186
     },
     "anim/villager/attack_walk": {
       "kind": "sheet",
@@ -882,7 +1023,12 @@
       "y": 0,
       "cw": 406,
       "ch": 366,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 2030,
+      "maskH": 1464,
+      "maskFrameW": 203,
+      "maskFrameH": 183
     },
     "anim/militia/attack_walk": {
       "kind": "sheet",
@@ -900,7 +1046,12 @@
       "y": 0,
       "cw": 408,
       "ch": 241,
-      "bodyH": 224
+      "bodyH": 224,
+      "maskExt": "webp",
+      "maskW": 2040,
+      "maskH": 960,
+      "maskFrameW": 204,
+      "maskFrameH": 120
     },
     "anim/archer/attack_walk": {
       "kind": "sheet",
@@ -918,7 +1069,12 @@
       "y": 0,
       "cw": 208,
       "ch": 316,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 1040,
+      "maskH": 1264,
+      "maskFrameW": 104,
+      "maskFrameH": 158
     },
     "anim/swordsman/attack_walk": {
       "kind": "sheet",
@@ -936,7 +1092,12 @@
       "y": 0,
       "cw": 402,
       "ch": 341,
-      "bodyH": 256
+      "bodyH": 256,
+      "maskExt": "webp",
+      "maskW": 2010,
+      "maskH": 1360,
+      "maskFrameW": 201,
+      "maskFrameH": 170
     },
     "anim/lightCavalry/attack_walk": {
       "kind": "sheet",
@@ -954,7 +1115,12 @@
       "y": 0,
       "cw": 371,
       "ch": 338,
-      "bodyH": 320
+      "bodyH": 320,
+      "maskExt": "webp",
+      "maskW": 1860,
+      "maskH": 1352,
+      "maskFrameW": 186,
+      "maskFrameH": 169
     },
     "anim/horseArcher/attack_walk": {
       "kind": "sheet",
@@ -972,7 +1138,12 @@
       "y": 0,
       "cw": 348,
       "ch": 371,
-      "bodyH": 320
+      "bodyH": 320,
+      "maskExt": "webp",
+      "maskW": 1740,
+      "maskH": 1488,
+      "maskFrameW": 174,
+      "maskFrameH": 186
     },
     "anim/knight/attack_walk": {
       "kind": "sheet",
@@ -990,7 +1161,12 @@
       "y": 0,
       "cw": 353,
       "ch": 395,
-      "bodyH": 320
+      "bodyH": 320,
+      "maskExt": "webp",
+      "maskW": 1760,
+      "maskH": 1584,
+      "maskFrameW": 176,
+      "maskFrameH": 198
     }
   }
 }

@@ -294,6 +294,12 @@ powershell -NoProfile -Command "[Console]::OutputEncoding=[System.Text.Encoding]
   `POST /api/client-perf` в `logs/perf-YYYY-MM-DD.jsonl` (кадры, этапы кадра,
   рендер, кэши, камера/зум, long tasks, память, worst-кадры); читать:
   `/api/client-perf/log?key=bz2-diag-2026&session=...`.
+- m58: по логам с телефона убрана пиксельная перекраска в кадре — вместо
+  `getImageData`/`putImageData` используются заранее подготовленные маски
+  (`D:/AI/units/make_tint_masks.py` → `anim/*_mask.webp` половинного размера
+  и `building/*_mask.png`; в `meta.json` поля `maskExt/maskW/maskH/maskFrameW/
+  maskFrameH`), наложение через canvas-композитинг. При смене бакета зума кэши
+  не сбрасываются, отсечение по экрану потипное с реальным запасом под спрайт.
 
 Возможные дальнейшие шаги / известные ограничения:
 - Стилевой разрыв: низкополигональная гранёная лошадь Quaternius на фоне
