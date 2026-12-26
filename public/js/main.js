@@ -112,6 +112,8 @@ const renderer = new WorldRenderer(map, world);
 const view = { width: 0, height: 0, dpr: 1 };
 const selected = new Set();
 let selectedBuildingId = null;
+// После выбора здания первый клик по клетке ставит точку сбора, следующие — выбирают клетку.
+let rallyClickPending = false;
 let placement = null;
 let marker = null;
 let tickAccumulator = 0;
@@ -264,6 +266,7 @@ const input = createInput(canvas, camera, () => view, {
 
       lastUnitClick = { id: unit.id, time: now };
       selectedBuildingId = null;
+      rallyClickPending = false;
       selectedResourceId = null;
       selectedTile = null;
 
@@ -302,6 +305,7 @@ const input = createInput(canvas, camera, () => view, {
     if (targetBuilding) {
       if (!additive && selectedBuildingId === targetBuilding.id) {
         selectedBuildingId = null;
+        rallyClickPending = false;
         selectedResourceId = null;
         selectedTile = null;
         syncCommandPanel();
@@ -311,6 +315,11 @@ const input = createInput(canvas, camera, () => view, {
       selectedResourceId = null;
       selectedTile = null;
       selectedBuildingId = targetBuilding.id;
+      rallyClickPending = Boolean(
+        targetBuilding.owner === localSeat &&
+          isBuildingComplete(targetBuilding) &&
+          buildingCanRally(targetBuilding)
+      );
       syncCommandPanel();
       return;
     }
@@ -318,6 +327,7 @@ const input = createInput(canvas, camera, () => view, {
     if (node) {
       if (!additive && selectedResourceId === node.id) {
         selectedBuildingId = null;
+        rallyClickPending = false;
         selectedResourceId = null;
         selectedTile = null;
         syncCommandPanel();
@@ -325,6 +335,7 @@ const input = createInput(canvas, camera, () => view, {
       }
       selected.clear();
       selectedBuildingId = null;
+      rallyClickPending = false;
       selectedTile = null;
       selectedResourceId = node.id;
       syncCommandPanel();
@@ -333,7 +344,13 @@ const input = createInput(canvas, camera, () => view, {
 
     if (selectedBuildingId) {
       const building = buildingById(world, selectedBuildingId);
-      if (building && building.owner === localSeat) {
+      if (
+        building &&
+        building.owner === localSeat &&
+        rallyClickPending &&
+        buildingCanRally(building)
+      ) {
+        rallyClickPending = false;
         setRallyAt(target.tileX, target.tileY);
         return;
       }
@@ -352,6 +369,7 @@ const input = createInput(canvas, camera, () => view, {
       ) {
         selected.clear();
         selectedBuildingId = null;
+        rallyClickPending = false;
         selectedResourceId = null;
         selectedTile = null;
         syncCommandPanel();
@@ -359,6 +377,7 @@ const input = createInput(canvas, camera, () => view, {
       }
       selected.clear();
       selectedBuildingId = null;
+      rallyClickPending = false;
       selectedResourceId = null;
       selectedTile = { x: target.tileX, y: target.tileY };
       syncCommandPanel();
@@ -368,6 +387,7 @@ const input = createInput(canvas, camera, () => view, {
   onSelectBox(rectangle, additive) {
     if (placement) return;
     selectedBuildingId = null;
+    rallyClickPending = false;
     selectedResourceId = null;
     selectedTile = null;
     lastUnitClick = null;
@@ -631,6 +651,7 @@ function selectSameTypeNearby(source) {
 
   selected.clear();
   selectedBuildingId = null;
+  rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
 
@@ -752,10 +773,15 @@ function terrainName(tile) {
   return TERRAIN_KEYS[tile] ? t(TERRAIN_KEYS[tile]) : t("editor.none");
 }
 
+function buildingCanRally(building) {
+  return Boolean(building && BUILDING_DEFS[building.kind]?.trains?.length);
+}
+
 function setRallyAt(tx, ty) {
   if (!selectedBuildingId) return;
   const building = buildingById(world, selectedBuildingId);
   if (!building || building.owner !== localSeat) return;
+  if (!buildingCanRally(building)) return;
   if (isSpectator) return;
 
   if (mode === "online") {
@@ -791,6 +817,7 @@ function setRallyAt(tx, ty) {
 function clearSelection() {
   selected.clear();
   selectedBuildingId = null;
+  rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
   lastUnitClick = null;
@@ -816,7 +843,11 @@ function commandAt(point) {
   const target = screenToWorld(point.x, point.y, camera, view, SUB);
 
   if (selectedBuildingId) {
-    setRallyAt(target.tileX, target.tileY);
+    const building = buildingById(world, selectedBuildingId);
+    if (building && buildingCanRally(building)) {
+      rallyClickPending = false;
+      setRallyAt(target.tileX, target.tileY);
+    }
     return;
   }
 
@@ -1437,6 +1468,7 @@ function setSelectedUnits(units) {
   selected.clear();
   for (const unit of units) selected.add(unit.id);
   selectedBuildingId = null;
+  rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
   placement = null;
@@ -1951,6 +1983,7 @@ function startLocalMode() {
   onlineMapId = null;
   selected.clear();
   selectedBuildingId = null;
+  rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
   lastUnitClick = null;
@@ -2010,6 +2043,7 @@ function enterOnlineMatch(message) {
   gameMenu.classList.add("hidden");
   selected.clear();
   selectedBuildingId = null;
+  rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
   lastUnitClick = null;
@@ -2907,6 +2941,7 @@ function renderCommandPanel() {
   } else if (building) {
     const def = BUILDING_DEFS[building.kind];
     const complete = isBuildingComplete(building);
+    const canRally = buildingCanRally(building);
     const percent = Math.floor((building.progress / BUILD_PROGRESS_MAX) * 100);
     const player = getLocalPlayer();
 
@@ -2960,13 +2995,17 @@ function renderCommandPanel() {
         "transfer"
       )} ${t("panel.sendResources")}</button></div>`;
     } else if (!complete) {
-      html += `<div class="panel-note">${t("panel.underConstruction")}</div>`;
-    } else {
       html += `<div class="panel-note">${
-        building.rally
-          ? t("panel.rally", { x: building.rally.x, y: building.rally.y })
-          : t("panel.rallyHint")
+        canRally ? t("panel.underConstruction") : t("panel.underConstructionPlain")
       }</div>`;
+    } else {
+      if (canRally) {
+        html += `<div class="panel-note">${
+          building.rally
+            ? t("panel.rally", { x: building.rally.x, y: building.rally.y })
+            : t("panel.rallyHint")
+        }</div>`;
+      }
       if (building.hp < building.maxHp) {
         html += `<div class="panel-note">${t("panel.damaged")}</div>`;
       }
@@ -3393,6 +3432,7 @@ commandPanel.addEventListener("click", (event) => {
         });
       } else if (removeOwnBuilding(world, localSeat, building.id)) {
         selectedBuildingId = null;
+        rallyClickPending = false;
         syncCommandPanel();
       }
       return;
@@ -3780,6 +3820,7 @@ function pruneSelection() {
 
   if (selectedBuildingId && !buildingById(world, selectedBuildingId)) {
     selectedBuildingId = null;
+    rallyClickPending = false;
     changed = true;
   }
 
@@ -4319,11 +4360,19 @@ window.__bz2 = {
     selected.clear();
     for (const id of ids) selected.add(id);
     selectedBuildingId = null;
+    rallyClickPending = false;
     syncCommandPanel();
   },
   selectBuilding(id) {
     selected.clear();
     selectedBuildingId = id;
+    const building = buildingById(world, id);
+    rallyClickPending = Boolean(
+      building &&
+        building.owner === localSeat &&
+        isBuildingComplete(building) &&
+        buildingCanRally(building)
+    );
     syncCommandPanel();
   },
   move(ids, tx, ty) {

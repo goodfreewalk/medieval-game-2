@@ -1244,6 +1244,8 @@ export function buildingById(world, id) {
 export function setRally(world, buildingId, tx, ty) {
   const building = buildingById(world, buildingId);
   if (!building) return false;
+  // Точка сбора есть только у зданий, которые производят юнитов.
+  if (!BUILDING_DEFS[building.kind]?.trains?.length) return false;
   if (tx < 0 || ty < 0 || tx >= world.map.width || ty >= world.map.height) return false;
   building.rally = { x: tx, y: ty };
   return true;

@@ -1,7 +1,7 @@
 import { TILE_W, TILE_H, TERRAIN, playerColorValue } from "./shared/constants.js";
 import { getUnitWork } from "./shared/world.js";
 import { tileToProjected } from "./shared/iso.js";
-import { SUB, UNIT_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
+import { SUB, UNIT_DEFS, BUILDING_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
 import { getArt, getArtBox } from "./art.js";
 
 const TILE_COLORS = {
@@ -35,7 +35,28 @@ const unitFacing = new Map();
 const unitPrevPos = new Map();
 
 // Кэш спрайтов, перекрашенных в цвет владельца.
+// Кадры храним в исходном разрешении листа, а не в экранном: иначе при
+// увеличении камеры и на HiDPI-экранах спрайты мылятся (масштаб ×зум×DPR).
 const tintedCache = new Map();
+let tintedCacheBytes = 0;
+const TINTED_CACHE_LIMIT = 32 * 1024 * 1024;
+
+function cacheTinted(key, canvas) {
+  const bytes = canvas.width * canvas.height * 4;
+  const old = tintedCache.get(key);
+  if (old) {
+    tintedCacheBytes -= old.width * old.height * 4;
+    tintedCache.delete(key);
+  }
+  tintedCache.set(key, canvas);
+  tintedCacheBytes += bytes;
+  while (tintedCacheBytes > TINTED_CACHE_LIMIT && tintedCache.size > 1) {
+    const oldestKey = tintedCache.keys().next().value;
+    const oldest = tintedCache.get(oldestKey);
+    tintedCacheBytes -= oldest.width * oldest.height * 4;
+    tintedCache.delete(oldestKey);
+  }
+}
 
 // Спрайт по ширине или высоте: рамка непрозрачной части берётся из meta.json.
 function spriteLayoutByWidth(key, width) {
@@ -102,18 +123,25 @@ function unitClothPixel(unitType, hue, sat, val) {
 function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = false) {
   const img = getArt(key);
   if (!img) return null;
-  const cw = Math.max(1, Math.ceil(dw));
-  const ch = Math.max(1, Math.ceil(dh));
-  const cacheKey = `${key}|${color}|${sx},${sy},${sw},${sh}|${cw}x${ch}|${strength}|${selective}`;
+  // Рисуем перекрашенный кадр в натуральную величину исходника (sw×sh),
+  // а уменьшение до экранного размера делает основной canvas с высоким качеством.
+  const cw = Math.max(1, Math.round(sw));
+  const ch = Math.max(1, Math.round(sh));
+  const cacheKey = `${key}|${color}|${sx},${sy},${sw},${sh}|${strength}|${selective}`;
   const cached = tintedCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    // Освежаем запись в LRU-кэше.
+    tintedCache.delete(cacheKey);
+    tintedCache.set(cacheKey, cached);
+    return cached;
+  }
 
-  if (tintedCache.size > 3000) tintedCache.clear();
   const canvas = document.createElement("canvas");
   canvas.width = cw;
   canvas.height = ch;
   const cx = canvas.getContext("2d");
   cx.imageSmoothingEnabled = true;
+  cx.imageSmoothingQuality = "high";
   cx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
 
   if (typeof selective === "string") {
@@ -151,7 +179,7 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
         d[i + 2] = Math.max(0, Math.min(255, target[2] * k * 255));
       }
       cx.putImageData(pixels, 0, 0);
-      tintedCache.set(cacheKey, canvas);
+      cacheTinted(cacheKey, canvas);
       return canvas;
     } catch {
       // fallback ниже
@@ -196,7 +224,7 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
         }
       }
       cx.putImageData(pixels, 0, 0);
-      tintedCache.set(cacheKey, canvas);
+      cacheTinted(cacheKey, canvas);
       return canvas;
     } catch {
       // Если canvas недоступен для чтения — ниже сработает обычная перекраска.
@@ -220,7 +248,7 @@ function tintedCanvas(key, color, sx, sy, sw, sh, dw, dh, strength, selective = 
   cx.globalCompositeOperation = "source-over";
   cx.globalAlpha = 1;
 
-  tintedCache.set(cacheKey, canvas);
+  cacheTinted(cacheKey, canvas);
   return canvas;
 }
 
@@ -821,57 +849,32 @@ function drawTree(ctx, object, offsetX) {
   const scale = object.scale;
   const node = object.node;
   const baseY = point.y + 3;
-  const base = spriteLayoutByHeight("resource/tree", 46 * scale);
+  // Одно крупное дерево на клетку: 2–3× больше прежней сосны.
+  const tx = node?.tx ?? 0;
+  const ty = node?.ty ?? 0;
+  const jitter = 0.94 + hash2(tx * 13 + 1, ty * 17 + 2) * 0.12;
+  const height = 112 * scale * jitter;
+  const base = spriteLayoutByHeight("resource/tree", height);
 
   if (base) {
-    const ratio =
-      node && node.maxAmount > 0
-        ? Math.max(0, Math.min(1, node.amount / node.maxAmount))
-        : 1;
-    // По мере вырубки на клетке остаётся 3 → 2 → 1 сосна.
-    const count = node?.depleted || ratio <= 0 ? 0 : ratio > 0.66 ? 3 : ratio > 0.33 ? 2 : 1;
-    if (count <= 0) return;
-    const tx = node?.tx ?? 0;
-    const ty = node?.ty ?? 0;
-    const slots = [
-      { dx: 0, dy: -4, k: 1.0, flip: false },
-      { dx: -12, dy: 3, k: 0.84, flip: true },
-      { dx: 12, dy: 2, k: 0.88, flip: false }
-    ];
-    const chosen = slots
-      .slice(0, count)
-      .map((slot, index) => {
-        const jitter = 0.93 + hash2(tx * 13 + index * 7, ty * 17 + index * 3 + 1) * 0.14;
-        return { ...slot, height: 46 * scale * slot.k * jitter };
-      })
-      .sort((first, second) => first.dy - second.dy);
-
-    // Мягкие тени под кронами, чтобы деревья не выглядели наклейками на траве.
+    if (node?.depleted) return;
+    // Мягкая тень под кроной, чтобы дерево не выглядело наклейкой на траве.
     ctx.save();
-    ctx.fillStyle = "rgba(38, 58, 26, 0.17)";
-    for (const slot of chosen) {
-      const x = point.x + slot.dx * scale;
-      const y = baseY + slot.dy * scale + 1;
-      ctx.beginPath();
-      ctx.ellipse(x, y, slot.height * 0.34, slot.height * 0.12, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.fillStyle = "rgba(38, 58, 26, 0.18)";
+    ctx.beginPath();
+    ctx.ellipse(point.x, baseY + 1, height * 0.3, height * 0.1, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
 
-    for (const slot of chosen) {
-      const art = spriteLayoutByHeight("resource/tree", slot.height);
-      if (!art) continue;
-      const x = point.x + slot.dx * scale;
-      const y = baseY + slot.dy * scale;
-      if (slot.flip) {
-        ctx.save();
-        ctx.translate(x * 2, 0);
-        ctx.scale(-1, 1);
-        drawSprite(ctx, art, x, y);
-        ctx.restore();
-      } else {
-        drawSprite(ctx, art, x, y);
-      }
+    const flip = hash2(tx * 7 + 3, ty * 11 + 5) >= 0.5;
+    if (flip) {
+      ctx.save();
+      ctx.translate(point.x * 2, 0);
+      ctx.scale(-1, 1);
+      drawSprite(ctx, base, point.x, baseY);
+      ctx.restore();
+    } else {
+      drawSprite(ctx, base, point.x, baseY);
     }
     return;
   }
@@ -1807,6 +1810,7 @@ export class WorldRenderer {
       view.dpr * offsetScreenY
     );
     ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
 
     // Рисуем только видимую часть большой изометрической карты.
     const pad = 96;
@@ -1864,9 +1868,10 @@ export class WorldRenderer {
     for (const resource of this.resourceDrawables) drawables.push(resource);
 
     for (const building of this.world.buildings) {
+      // Ферма — плоское поле: рисуем её до крестьян, которые ходят по клеткам поля.
       const depth =
         building.kind === "farm"
-          ? building.tx + building.ty + 0.5
+          ? building.tx + building.ty - 0.5
           : building.tx + building.w + building.ty + building.h;
       drawables.push({
         type: "building",
@@ -1927,7 +1932,11 @@ export class WorldRenderer {
     }
 
     for (const building of this.world.buildings) {
-      if (building.rally && building.owner === state.localSeat) {
+      if (
+        building.rally &&
+        building.owner === state.localSeat &&
+        BUILDING_DEFS[building.kind]?.trains?.length
+      ) {
         drawRallyMarker(
           ctx,
           building,
