@@ -181,6 +181,7 @@ export function createPerfLogger({ getBuild, getContext }) {
         rebakeMsMax: round1(batch.rebakeMax)
       },
       render: {
+        glActive: renderStats.glActive || 0,
         bucket: renderStats.bucket,
         pixelScale: round1(renderStats.pixelScale * 100) / 100,
         terrainAvgMs: round1(batch.render.terrain / Math.max(1, frames)),

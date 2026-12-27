@@ -3,6 +3,7 @@ import { getUnitWork } from "./shared/world.js";
 import { tileToProjected } from "./shared/iso.js";
 import { SUB, UNIT_DEFS, BUILDING_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
 import { getArt, getArtBox, getMask, requestArt, requestMask } from "./art.js";
+import { GLSceneRenderer } from "./gl-scene.js";
 
 const TILE_COLORS = {
   [TERRAIN.GRASS]: ["#6f9b4a", "#74a04e", "#6a9446", "#78a552"],
@@ -77,7 +78,8 @@ const renderStats = {
   buildingCacheEntries: 0,
   buildingCacheBytes: 0,
   scaledCacheEntries: 0,
-  scaledCacheBytes: 0
+  scaledCacheBytes: 0,
+  glActive: 0
 };
 
 export function getRenderStats() {
@@ -889,7 +891,7 @@ function drawBuilding(ctx, object, offsetX, color) {
   }
 }
 
-function drawTree(ctx, object, offsetX) {
+function drawTree(ctx, object, offsetX, skipShadow = false) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
   const node = object.node;
@@ -904,12 +906,14 @@ function drawTree(ctx, object, offsetX) {
   if (base) {
     if (node?.depleted) return;
     // Мягкая тень под кроной, чтобы дерево не выглядело наклейкой на траве.
-    ctx.save();
-    ctx.fillStyle = "rgba(38, 58, 26, 0.18)";
-    ctx.beginPath();
-    ctx.ellipse(point.x, baseY + 1, height * 0.3, height * 0.1, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    if (!skipShadow) {
+      ctx.save();
+      ctx.fillStyle = "rgba(38, 58, 26, 0.18)";
+      ctx.beginPath();
+      ctx.ellipse(point.x, baseY + 1, height * 0.3, height * 0.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
 
     const flip = hash2(tx * 7 + 3, ty * 11 + 5) >= 0.5;
     if (flip) {
@@ -1221,18 +1225,20 @@ function drawTileSelection(ctx, tile, offsetX, zoom) {
   ctx.setLineDash([]);
 }
 
-function drawBerry(ctx, object, offsetX) {
+function drawBerry(ctx, object, offsetX, skipShadow = false) {
   const point = pointAt(object.tx, object.ty, offsetX);
   const scale = object.scale;
 
   const art = scaledSpriteLayout("resource/berry", Math.max(1, Math.round(26 * scale)));
   if (art) {
-    ctx.save();
-    ctx.fillStyle = "rgba(38, 58, 26, 0.16)";
-    ctx.beginPath();
-    ctx.ellipse(point.x, point.y + 4, 11 * scale, 4.2 * scale, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    if (!skipShadow) {
+      ctx.save();
+      ctx.fillStyle = "rgba(38, 58, 26, 0.16)";
+      ctx.beginPath();
+      ctx.ellipse(point.x, point.y + 4, 11 * scale, 4.2 * scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
     drawScaledSprite(ctx, art, point.x, point.y + 3);
     return;
   }
@@ -1792,7 +1798,7 @@ function findOccludingBuildings(world, offsetX) {
 }
 
 export class WorldRenderer {
-  constructor(map, world) {
+  constructor(map, world, sceneCanvas = null) {
     const baked = bakeTerrain(map);
     this.map = map;
     this.world = world;
@@ -1804,6 +1810,21 @@ export class WorldRenderer {
     this.resourceDrawables = null;
     this.resourceSignature = "";
     this.drawables = [];
+    this.glScene = null;
+    this.terrainGlFullDirty = true;
+    this.terrainGlDirtyTiles = [];
+    if (sceneCanvas) {
+      try {
+        const glScene = new GLSceneRenderer(sceneCanvas);
+        if (glScene.available) {
+          this.glScene = glScene;
+        } else {
+          sceneCanvas.style.display = "none";
+        }
+      } catch {
+        sceneCanvas.style.display = "none";
+      }
+    }
   }
 
   rebake() {
@@ -1815,6 +1836,8 @@ export class WorldRenderer {
     this.terrainVersion = this.world.terrainVersion;
     this.resourceDrawables = null;
     this.resourceSignature = "";
+    this.terrainGlFullDirty = true;
+    this.terrainGlDirtyTiles.length = 0;
   }
 
   patchTerrain(tx, ty) {
@@ -1826,8 +1849,19 @@ export class WorldRenderer {
     ) {
       return;
     }
-    // Ландшафт бесшовный, поэтому после изменения клетки пересобираем его целиком.
-    this.rebake();
+    // Ландшафт бесшовный, поэтому пересобираем canvas целиком, но в GPU
+    // перезаливаем только затронутые чанки.
+    const baked = bakeTerrain(this.map);
+    this.terrain = baked.canvas;
+    this.offsetX = baked.offsetX;
+    this.worldWidth = baked.width;
+    this.worldHeight = baked.height;
+    this.terrainVersion = this.world.terrainVersion;
+    this.resourceDrawables = null;
+    this.resourceSignature = "";
+    if (!this.terrainGlFullDirty) {
+      this.terrainGlDirtyTiles.push({ x: tx, y: ty });
+    }
   }
 
   // Для отладки и e2e: какие здания сейчас считаются перекрытыми юнитами.
@@ -1848,7 +1882,7 @@ export class WorldRenderer {
     ctx.stroke();
   }
 
-  render(ctx, view, camera, state) {
+  render2D(ctx, view, camera, state) {
     const renderStart = performance.now();
     renderStats.terrainMs = 0;
     renderStats.buildMs = 0;
@@ -2099,25 +2133,422 @@ export class WorldRenderer {
     if (state.hover) this.drawHover(ctx, state.hover, zoom);
     if (state.marker) drawMarker(ctx, state.marker, this.offsetX, state.now);
     renderStats.overlayMs = performance.now() - overlayStart;
-    const vignetteStart = performance.now();
 
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
-    const radius = Math.max(view.width, view.height) * 0.75;
-    const gradient = ctx.createRadialGradient(
-      view.width / 2,
-      view.height / 2,
-      radius * 0.35,
-      view.width / 2,
-      view.height / 2,
-      radius
-    );
-    gradient.addColorStop(0, "rgba(0, 0, 0, 0)");
-    gradient.addColorStop(1, "rgba(0, 0, 0, 0.32)");
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, view.width, view.height);
-
     if (state.selectionRect) drawSelectionBox(ctx, view, state.selectionRect);
-    renderStats.vignetteMs = performance.now() - vignetteStart;
+    renderStats.vignetteMs = 0;
+    renderStats.unitCacheEntries = unitTintCache.map.size;
+    renderStats.unitCacheBytes = unitTintCache.bytes;
+    renderStats.buildingCacheEntries = buildingTintCache.map.size;
+    renderStats.buildingCacheBytes = buildingTintCache.bytes;
+    renderStats.scaledCacheEntries = scaledSpriteCache.map.size;
+    renderStats.scaledCacheBytes = scaledSpriteCache.bytes;
+    renderStats.totalMs = performance.now() - renderStart;
+  }
+
+  render(ctx, view, camera, state) {
+    if (this.glScene && this.glScene.isUsable()) {
+      renderStats.glActive = 1;
+      this.renderGL(ctx, view, camera, state);
+      return;
+    }
+    renderStats.glActive = 0;
+    this.render2D(ctx, view, camera, state);
+  }
+
+  // WebGL2 рисует terrain и все деревья/ресурсы (батчинг спрайтов), а 2D-слой
+  // сверху — здания, юнитов, эффекты и UI. Чтобы не терять перекрытия, деревья
+  // перед юнитами/зданиями дополнительно дорисовываются на 2D-слое.
+  renderGL(ctx, view, camera, state) {
+    const renderStart = performance.now();
+    renderStats.terrainMs = 0;
+    renderStats.buildMs = 0;
+    renderStats.sortMs = 0;
+    renderStats.sceneMs = 0;
+    renderStats.overlayMs = 0;
+    renderStats.vignetteMs = 0;
+    renderStats.visible = 0;
+    renderStats.visibleUnits = 0;
+    renderStats.visibleBuildings = 0;
+    renderStats.visibleTrees = 0;
+    renderStats.visibleResources = 0;
+    renderStats.tintMisses = 0;
+    renderStats.tintMs = 0;
+    renderStats.scaledMisses = 0;
+    renderStats.scaledMs = 0;
+
+    const zoom = camera.zoom;
+    setRenderPixelScale(view.dpr * zoom);
+    renderStats.pixelScale = view.dpr * zoom;
+    renderStats.bucket = tintBucket;
+    renderStats.totalBuildings = this.world.buildings.length;
+    renderStats.totalUnits = this.world.units.length;
+
+    // Синхронизация terrain с GPU: полная загрузка или только затронутые чанки.
+    const terrainStart = performance.now();
+    if (this.terrainGlFullDirty) {
+      this.glScene.setTerrain(this.terrain);
+      this.terrainGlFullDirty = false;
+      this.terrainGlDirtyTiles.length = 0;
+    } else if (this.terrainGlDirtyTiles.length) {
+      this.glScene.updateTerrainTiles(
+        this.terrain,
+        this.terrainGlDirtyTiles,
+        this.offsetX
+      );
+      this.terrainGlDirtyTiles.length = 0;
+    }
+    renderStats.terrainMs = performance.now() - terrainStart;
+
+    const buildStart = performance.now();
+    const halfW = view.width / (2 * zoom);
+    const halfH = view.height / (2 * zoom);
+    const centerX = camera.x + this.offsetX;
+    const viewLeft = centerX - halfW;
+    const viewRight = centerX + halfW;
+    const viewTop = camera.y - halfH;
+    const viewBottom = camera.y + halfH;
+    const visibleAt = (x, y, top, side, bottom) =>
+      x >= viewLeft - side &&
+      x <= viewRight + side &&
+      y >= viewTop - top &&
+      y <= viewBottom + bottom;
+
+    const firstResource = this.world.resourceNodes[0]?.id || 0;
+    const lastResource =
+      this.world.resourceNodes[this.world.resourceNodes.length - 1]?.id || 0;
+    const resourceSignature = `${this.world.resourceNodes.length}:${this.world.terrainVersion}:${firstResource}:${lastResource}`;
+    if (
+      !this.resourceDrawables ||
+      resourceSignature !== this.resourceSignature
+    ) {
+      this.resourceDrawables = createResourceDrawables(this.world);
+      this.resourceSignature = resourceSignature;
+    }
+    renderStats.totalResources = this.resourceDrawables.length;
+
+    const visibleResources = [];
+    for (const resource of this.resourceDrawables) {
+      const point = tileToProjected(resource.tx, resource.ty);
+      const x = point.x + this.offsetX;
+      let top = 55;
+      let side = 45;
+      if (resource.type === "tree") {
+        top = 165;
+        side = 60;
+      } else if (resource.type === "fish") {
+        top = 45;
+        side = 40;
+      }
+      if (!visibleAt(x, point.y, top, side, 25)) continue;
+      visibleResources.push(resource);
+    }
+
+    const visibleBuildings = [];
+    for (const building of this.world.buildings) {
+      const point = tileToProjected(
+        building.tx + building.w / 2,
+        building.ty + building.h / 2
+      );
+      const x = point.x + this.offsetX;
+      if (!visibleAt(x, point.y, 165, 110, 55)) continue;
+      const depth =
+        building.kind === "farm"
+          ? building.tx + building.ty - 0.5
+          : building.tx + building.w + building.ty + building.h;
+      visibleBuildings.push({ ...building, type: "building", depth });
+    }
+
+    const visibleUnits = [];
+    for (const unit of this.world.units) {
+      if (unit.hidden) continue;
+      const point = tileToProjected(unit.x / SUB, unit.y / SUB);
+      const x = point.x + this.offsetX;
+      if (!visibleAt(x, point.y, 95, 65, 35)) continue;
+      visibleUnits.push({
+        type: "unit",
+        unit,
+        depth:
+          (unit.x + unit.y) / SUB +
+          (state.selected.has(unit.id) ? 10000 : 0),
+        screen: point
+      });
+    }
+
+    renderStats.visible =
+      visibleResources.length + visibleBuildings.length + visibleUnits.length;
+    renderStats.visibleUnits = visibleUnits.length;
+    renderStats.visibleBuildings = visibleBuildings.length;
+    let treeCount = 0;
+    for (const resource of visibleResources) {
+      if (resource.type === "tree") treeCount += 1;
+    }
+    renderStats.visibleTrees = treeCount;
+    renderStats.visibleResources = visibleResources.length - treeCount;
+    renderStats.buildMs = performance.now() - buildStart;
+
+    const sceneStart = performance.now();
+    const glResources = [];
+    for (const resource of visibleResources) {
+      if (resource.type === "fish") continue;
+      if (resource.type === "tree" && resource.node?.depleted) continue;
+      glResources.push(resource);
+    }
+    glResources.sort((first, second) => first.depth - second.depth);
+
+    const sprites = [];
+    const shadows = [];
+    const sceneryBoxes = new Map();
+    const TREE_SHADOW = [38 / 255, 58 / 255, 26 / 255, 0.18];
+    const BERRY_SHADOW = [38 / 255, 58 / 255, 26 / 255, 0.16];
+    for (const resource of glResources) {
+      const point = pointAt(resource.tx, resource.ty, this.offsetX);
+      let key = null;
+      let height = 0;
+      let anchorY = 0;
+      let flip = false;
+      if (resource.type === "tree") {
+        key = "resource/tree";
+        const scale = resource.scale;
+        const tx = resource.node?.tx ?? 0;
+        const ty = resource.node?.ty ?? 0;
+        const jitter = 0.94 + hash2(tx * 13 + 1, ty * 17 + 2) * 0.12;
+        height = 112 * scale * jitter;
+        const baseY = point.y + 3;
+        anchorY = baseY;
+        flip = hash2(tx * 7 + 3, ty * 11 + 5) >= 0.5;
+        shadows.push({
+          x: point.x,
+          y: baseY + 1,
+          rx: height * 0.3,
+          ry: height * 0.1,
+          color: TREE_SHADOW
+        });
+      } else if (resource.type === "rock") {
+        key = "resource/rock";
+        height = 28 * resource.scale;
+        anchorY = point.y + TILE_H / 2 - 1;
+      } else if (resource.type === "berry") {
+        key = "resource/berry";
+        height = 26 * resource.scale;
+        anchorY = point.y + 3;
+        shadows.push({
+          x: point.x,
+          y: point.y + 4,
+          rx: 11 * resource.scale,
+          ry: 4.2 * resource.scale,
+          color: BERRY_SHADOW
+        });
+      } else if (resource.type === "resource") {
+        key = resource.kind === "gold" ? "resource/gold" : "resource/iron";
+        height = 30;
+        anchorY = point.y + TILE_H / 2 - 1;
+      } else {
+        continue;
+      }
+      const box = getArtBox(key);
+      const img = getArt(key);
+      if (!img || !box) continue;
+      const imgW = img.naturalWidth || box.w;
+      const imgH = img.naturalHeight || box.h;
+      const width = height * (box.cw / box.ch);
+      const left = point.x - width / 2;
+      const top = anchorY - height;
+      sprites.push({
+        key,
+        left,
+        top,
+        w: width,
+        h: height,
+        u0: box.x / imgW,
+        u1: (box.x + box.cw) / imgW,
+        v0: box.y / imgH,
+        v1: (box.y + box.ch) / imgH,
+        flip
+      });
+      sceneryBoxes.set(resource, {
+        left,
+        right: left + width,
+        top,
+        bottom: anchorY + 2
+      });
+    }
+
+    this.glScene.render(view, camera, this.offsetX, sprites, shadows);
+    renderStats.sceneMs = performance.now() - sceneStart;
+
+    // 2D-оверлей: фон прозрачный, поверх WebGL-слоя.
+    const overlayStart = performance.now();
+    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+    ctx.clearRect(0, 0, view.width, view.height);
+    const offsetScreenX = view.width / 2 - (camera.x + this.offsetX) * zoom;
+    const offsetScreenY = view.height / 2 - camera.y * zoom;
+    ctx.setTransform(
+      view.dpr * zoom,
+      0,
+      0,
+      view.dpr * zoom,
+      view.dpr * offsetScreenX,
+      view.dpr * offsetScreenY
+    );
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "low";
+
+    for (const unit of this.world.units) {
+      if (unit.hidden) continue;
+      if (state.selected.has(unit.id)) drawPath(ctx, unit, this.offsetX);
+    }
+
+    const occluding = findOccludingBuildings(this.world, this.offsetX);
+
+    // Габариты зданий/юнитов для проверки, какие деревья/ресурсы должны
+    // перекрывать их и поэтому дорисовываются на 2D-слое.
+    const blockerBoxes = [];
+    for (const building of visibleBuildings) {
+      const center = pointAt(
+        building.tx + building.w / 2,
+        building.ty + building.h / 2,
+        this.offsetX
+      );
+      const rx = ((building.w + building.h) * TILE_W) / 4;
+      let left = center.x - rx * 0.9;
+      let right = center.x + rx * 0.9;
+      let top = center.y - 160;
+      let bottom = center.y + rx * 0.5 + 10;
+      const art = buildingSprite(building);
+      if (art) {
+        const artScale = BUILDING_ART_SCALE[building.kind] ?? 1;
+        const front =
+          artScale !== 1
+            ? {
+                x: center.x,
+                y: center.y + (((building.w + building.h) * TILE_H) / 4) * artScale
+              }
+            : pointAt(building.tx + building.w, building.ty + building.h, this.offsetX);
+        left = Math.min(left, front.x - art.w / 2);
+        right = Math.max(right, front.x + art.w / 2);
+        top = Math.min(top, front.y + 6 - art.h);
+        bottom = Math.max(bottom, front.y + 6);
+      }
+      blockerBoxes.push({ depth: building.depth, left, right, top, bottom });
+    }
+    for (const unitObject of visibleUnits) {
+      const screen = unitObject.screen;
+      blockerBoxes.push({
+        depth: unitObject.depth,
+        left: screen.x - 45,
+        right: screen.x + 45,
+        top: screen.y - 90,
+        bottom: screen.y + 15
+      });
+    }
+
+    const overlayDrawables = [];
+    for (const building of visibleBuildings) overlayDrawables.push(building);
+    for (const unitObject of visibleUnits) overlayDrawables.push(unitObject);
+    for (const resource of visibleResources) {
+      if (resource.type === "fish") overlayDrawables.push(resource);
+    }
+    for (const resource of glResources) {
+      const box = sceneryBoxes.get(resource);
+      if (!box) continue;
+      let blocking = false;
+      for (const blocker of blockerBoxes) {
+        if (resource.depth <= blocker.depth) continue;
+        if (
+          box.right < blocker.left ||
+          box.left > blocker.right ||
+          box.bottom < blocker.top ||
+          box.top > blocker.bottom
+        ) {
+          continue;
+        }
+        blocking = true;
+        break;
+      }
+      if (blocking) overlayDrawables.push(resource);
+    }
+    overlayDrawables.sort((first, second) => first.depth - second.depth);
+
+    for (const object of overlayDrawables) {
+      if (object.type === "building") {
+        let alpha = buildingConstructionAlpha(object);
+        if (occluding.has(object.id)) alpha = Math.min(alpha, 0.65);
+        ctx.globalAlpha = alpha;
+        drawBuilding(ctx, object, this.offsetX, ownerColor(this.world, object.owner));
+        ctx.globalAlpha = 1;
+        if (object.progress < BUILD_PROGRESS_MAX) {
+          drawBuildingProgress(ctx, object, this.offsetX);
+        }
+      } else if (object.type === "unit") {
+        drawUnit(
+          ctx,
+          object,
+          this.offsetX,
+          state.selected.has(object.unit.id),
+          ownerColor(this.world, object.unit.owner),
+          state.now,
+          this.world
+        );
+      } else if (object.type === "tree") {
+        drawTree(ctx, object, this.offsetX, true);
+      } else if (object.type === "rock") {
+        drawRock(ctx, object, this.offsetX);
+      } else if (object.type === "berry") {
+        drawBerry(ctx, object, this.offsetX, true);
+      } else if (object.type === "fish") {
+        drawFish(ctx, object, this.offsetX, state.now);
+      } else if (object.type === "resource") {
+        drawResource(ctx, object, this.offsetX);
+      }
+    }
+    for (const resource of visibleResources) {
+      drawNodeStatus(ctx, resource, this.offsetX);
+    }
+
+    for (const building of this.world.buildings) {
+      if (
+        building.rally &&
+        building.owner === state.localSeat &&
+        BUILDING_DEFS[building.kind]?.trains?.length
+      ) {
+        drawRallyMarker(
+          ctx,
+          building,
+          this.offsetX,
+          ownerColor(this.world, building.owner)
+        );
+      }
+    }
+
+    drawHealthBars(ctx, this.world, state, this.offsetX);
+    drawEffects(ctx, this.world.effects, this.offsetX, this.world);
+
+    if (state.selectedResourceId) {
+      const node = this.world.resourceNodes.find((item) => item.id === state.selectedResourceId);
+      if (node) drawResourceSelection(ctx, node, this.offsetX, zoom);
+    }
+
+    if (state.selectedTile) {
+      drawTileSelection(ctx, state.selectedTile, this.offsetX, zoom);
+    }
+
+    if (state.selectedBuildingId) {
+      const building = this.world.buildings.find((item) => item.id === state.selectedBuildingId);
+      if (building) drawBuildingSelection(ctx, building, this.offsetX);
+    }
+
+    if (state.placement) {
+      drawPlacementGhost(ctx, state.placement, this.offsetX, zoom);
+    }
+
+    if (state.hover) this.drawHover(ctx, state.hover, zoom);
+    if (state.marker) drawMarker(ctx, state.marker, this.offsetX, state.now);
+    renderStats.overlayMs = performance.now() - overlayStart;
+
+    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+    if (state.selectionRect) drawSelectionBox(ctx, view, state.selectionRect);
+    renderStats.vignetteMs = 0;
     renderStats.unitCacheEntries = unitTintCache.map.size;
     renderStats.unitCacheBytes = unitTintCache.bytes;
     renderStats.buildingCacheEntries = buildingTintCache.map.size;

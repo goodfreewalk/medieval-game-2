@@ -82,7 +82,8 @@ import {
 import { icon } from "./icons.js";
 
 const canvas = document.getElementById("game");
-const ctx = canvas.getContext("2d", { alpha: false });
+const sceneCanvas = document.getElementById("gameScene");
+const ctx = canvas.getContext("2d");
 
 const map = createMap(64, 64, 20261208);
 let world = createDemoWorld(map);
@@ -109,7 +110,7 @@ const camera = new Camera();
 camera.centerOn(10, 10);
 if (window.innerWidth < 720) camera.zoom = 0.8;
 
-const renderer = new WorldRenderer(map, world);
+const renderer = new WorldRenderer(map, world, sceneCanvas);
 const view = { width: 0, height: 0, dpr: 1 };
 const selected = new Set();
 let selectedBuildingId = null;
@@ -3556,8 +3557,14 @@ function resize() {
   view.width = canvas.clientWidth;
   view.height = canvas.clientHeight;
   view.dpr = dpr;
-  canvas.width = Math.max(1, Math.round(view.width * dpr));
-  canvas.height = Math.max(1, Math.round(view.height * dpr));
+  const width = Math.max(1, Math.round(view.width * dpr));
+  const height = Math.max(1, Math.round(view.height * dpr));
+  canvas.width = width;
+  canvas.height = height;
+  if (sceneCanvas) {
+    sceneCanvas.width = width;
+    sceneCanvas.height = height;
+  }
 }
 
 window.addEventListener("resize", resize);
