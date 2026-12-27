@@ -215,7 +215,9 @@ npm run test:all
 ```
 public/                клиент второй игры
   js/shared/           общая логика клиента и сервера
-  js/render.js         изометрический рендер
+  js/render.js         изометрический рендер (WebGL2 + fallback Canvas2D)
+  js/gl-scene.js       WebGL2-сцена: terrain, спрайты, фигуры, виньетка
+  js/shape-batch.js    накопитель треугольников для фигур WebGL
   js/camera.js         камера и зум
   js/input.js          мышь, клавиатура, касания
 portal/                страница выбора игр
