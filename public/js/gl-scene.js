@@ -1,7 +1,7 @@
 // WebGL2-рендер всей сцены: terrain-чанки, батчинг спрайтов (ресурсы, здания,
 // юниты, эффекты), перекраска командным цветом в шейдере (без масок и canvas-
 // композитинга), цветные фигуры UI/выделений и виньетка — один canvas.
-import { getArt } from "./art.js";
+import { getArt, getCoreAssetKeys, isArtReady } from "./art.js";
 import { TILE_W, TILE_H } from "./shared/constants.js";
 import { tileToProjected } from "./shared/iso.js";
 
@@ -146,7 +146,14 @@ export class GLSceneRenderer {
     this.pendingTextures = new Map();
     this.prepareQueue = [];
     this.prepareActive = false;
+    this.prepareActiveJob = null;
+    this.prepareWorker = null;
+    this.prepareWorkerFailed = false;
+    this.prepareJobId = 0;
     this.failedTextures = new Set();
+    this.corePreloadQueue = null;
+    this.corePreloadIndex = 0;
+    this.corePreloadTotal = 0;
     this.chunkScratch = null;
     this.frameId = 0;
     this.scale = [1, 1];
@@ -311,47 +318,108 @@ export class GLSceneRenderer {
     this.pumpPrepareQueue();
   }
 
+  ensurePrepareWorker() {
+    if (this.prepareWorker) return this.prepareWorker;
+    if (this.prepareWorkerFailed) return null;
+    if (typeof Worker !== "function") {
+      this.prepareWorkerFailed = true;
+      return null;
+    }
+    try {
+      const worker = new Worker(new URL("./texture-worker.js", import.meta.url));
+      worker.onmessage = (event) => this.onPrepareWorkerMessage(event.data);
+      worker.onerror = (event) => {
+        event?.preventDefault?.();
+        this.prepareWorkerFailed = true;
+        if (this.prepareWorker) {
+          this.prepareWorker.terminate();
+          this.prepareWorker = null;
+        }
+        if (this.prepareActiveJob) {
+          this.finishPrepare(this.prepareActiveJob, null);
+        }
+      };
+      this.prepareWorker = worker;
+      return worker;
+    } catch {
+      this.prepareWorkerFailed = true;
+      return null;
+    }
+  }
+
+  onPrepareWorkerMessage(data) {
+    const job = this.prepareActiveJob;
+    if (!job || !data || data.id !== job.id) {
+      data?.bitmap?.close?.();
+      return;
+    }
+    this.finishPrepare(job, data.ok ? data.bitmap : null);
+  }
+
+  finishPrepare(job, bitmap) {
+    this.prepareActive = false;
+    this.prepareActiveJob = null;
+    this.pendingTextures.delete(job.key);
+    if (bitmap) {
+      if (this.textures.has(job.key)) {
+        bitmap.close?.();
+      } else {
+        const width = bitmap.width || 1;
+        const height = bitmap.height || 1;
+        const bytes = Math.round(width * height * 4 * 1.34);
+        this.preparedTextures.set(job.key, {
+          source: bitmap,
+          w: width,
+          h: height,
+          bytes
+        });
+      }
+    } else {
+      // Worker/createImageBitmap не смогли — грузим старым синхронным путём.
+      this.failedTextures.add(job.key);
+    }
+    this.pumpPrepareQueue();
+  }
+
   pumpPrepareQueue() {
     if (this.prepareActive || this.prepareQueue.length === 0) return;
     const job = this.prepareQueue.shift();
     this.prepareActive = true;
-    const finish = (bitmap) => {
-      this.prepareActive = false;
-      this.pendingTextures.delete(job.key);
-      if (bitmap) {
-        if (this.textures.has(job.key)) {
-          bitmap.close?.();
-        } else {
-          const width = bitmap.width || 1;
-          const height = bitmap.height || 1;
-          const bytes = Math.round(width * height * 4 * 1.34);
-          this.preparedTextures.set(job.key, {
-            source: bitmap,
-            w: width,
-            h: height,
-            bytes
-          });
-        }
-      } else {
-        // createImageBitmap недоступен/не смог — грузим старым синхронным путём.
-        this.failedTextures.add(job.key);
+    this.prepareActiveJob = job;
+    const srcW = job.img.naturalWidth || 1;
+    const srcH = job.img.naturalHeight || 1;
+    let targetW = srcW;
+    let targetH = srcH;
+    const maxSide = Math.max(srcW, srcH);
+    if (maxSide > MAX_TEXTURE_SIDE) {
+      const scale = MAX_TEXTURE_SIDE / maxSide;
+      targetW = Math.max(1, Math.round(srcW * scale));
+      targetH = Math.max(1, Math.round(srcH * scale));
+    }
+    const worker = this.ensurePrepareWorker();
+    if (worker) {
+      const id = ++this.prepareJobId;
+      job.id = id;
+      try {
+        worker.postMessage({
+          id,
+          key: job.key,
+          url: job.img.currentSrc || job.img.src,
+          srcW,
+          srcH,
+          targetW,
+          targetH
+        });
+      } catch {
+        this.finishPrepare(job, null);
       }
-      this.pumpPrepareQueue();
-    };
+      return;
+    }
+    // Fallback в главном потоке (если Worker недоступен): старый путь.
     try {
       if (typeof createImageBitmap !== "function") {
-        finish(null);
+        this.finishPrepare(job, null);
         return;
-      }
-      const srcW = job.img.naturalWidth || 1;
-      const srcH = job.img.naturalHeight || 1;
-      let targetW = srcW;
-      let targetH = srcH;
-      const maxSide = Math.max(srcW, srcH);
-      if (maxSide > MAX_TEXTURE_SIDE) {
-        const scale = MAX_TEXTURE_SIDE / maxSide;
-        targetW = Math.max(1, Math.round(srcW * scale));
-        targetH = Math.max(1, Math.round(srcH * scale));
       }
       const options = { premultiplyAlpha: "premultiply" };
       if (targetW !== srcW || targetH !== srcH) {
@@ -360,12 +428,69 @@ export class GLSceneRenderer {
         options.resizeQuality = "high";
       }
       createImageBitmap(job.img, options).then(
-        (bitmap) => finish(bitmap),
-        () => finish(null)
+        (bitmap) => this.finishPrepare(job, bitmap),
+        () => this.finishPrepare(job, null)
       );
     } catch {
-      finish(null);
+      this.finishPrepare(job, null);
     }
+  }
+
+  // Постепенно загружает базовые текстуры (terrain/ресурсы/здания/юниты) в
+  // фоне, по бюджету времени на кадр: новые здания и ресурсы потом не дают
+  // задержек при первом появлении.
+  preloadStep(budgetMs = 4) {
+    if (!this.isUsable()) {
+      return { done: true, uploaded: 0, doneCount: 0, total: 0 };
+    }
+    if (!this.corePreloadQueue) {
+      if (!isArtReady()) {
+        return { done: false, uploaded: 0, doneCount: 0, total: 0 };
+      }
+      this.corePreloadQueue = getCoreAssetKeys();
+      this.corePreloadTotal = this.corePreloadQueue.length;
+      this.corePreloadIndex = 0;
+    }
+    const start = performance.now();
+    let uploaded = 0;
+    while (this.corePreloadIndex < this.corePreloadQueue.length) {
+      const key = this.corePreloadQueue[this.corePreloadIndex];
+      if (this.textures.has(key)) {
+        this.corePreloadIndex += 1;
+        continue;
+      }
+      const img = getArt(key);
+      if (!img || !img.complete || !img.naturalWidth) {
+        // После artReady отсутствие картинки означает ошибку загрузки — пропускаем.
+        this.corePreloadIndex += 1;
+        continue;
+      }
+      if (!this.getTexture(key)) break;
+      uploaded += 1;
+      this.corePreloadIndex += 1;
+      if (performance.now() - start >= budgetMs) break;
+    }
+    return {
+      done: this.corePreloadIndex >= this.corePreloadQueue.length,
+      uploaded,
+      doneCount: this.corePreloadIndex,
+      total: this.corePreloadTotal
+    };
+  }
+
+  getTextureStatus() {
+    const coreDone = Boolean(
+      this.corePreloadQueue && this.corePreloadIndex >= this.corePreloadQueue.length
+    );
+    return {
+      coreDone,
+      coreDoneCount: this.corePreloadQueue ? this.corePreloadIndex : 0,
+      coreTotal: this.corePreloadTotal || 0,
+      pending: this.preparedTextures.size + this.pendingTextures.size,
+      prepared: this.preparedTextures.size,
+      preparing: this.prepareActive ? 1 : 0,
+      textures: this.textures.size
+    };
   }
 
   // Загружаем не больше одной подготовленной текстуры за кадр: 10–20 МБ

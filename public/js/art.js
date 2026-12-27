@@ -109,6 +109,15 @@ export function getArtBox(key) {
   return meta.assets?.[key] || null;
 }
 
+// Ключи базовых ассетов (всё, кроме ленивых листов анимаций и иконок):
+// их можно заранее загрузить в GPU, чтобы новые здания/ресурсы не давали
+// задержек при первом появлении на карте.
+export function getCoreAssetKeys() {
+  return Object.keys(meta.assets || {}).filter(
+    (key) => !key.startsWith("anim/") && !key.startsWith("icon/")
+  );
+}
+
 export function getMask(key) {
   return masks.get(key) || null;
 }

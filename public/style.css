@@ -615,6 +615,74 @@ h1 {
   transition: width 0.15s linear;
 }
 
+.loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(4, 6, 4, 0.94);
+  pointer-events: auto;
+}
+
+.loading-card {
+  width: min(320px, 100%);
+  padding: 24px 22px 22px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: linear-gradient(#181d15, #0d110c);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.7);
+  text-align: center;
+}
+
+.loading-spinner {
+  width: 34px;
+  height: 34px;
+  margin: 0 auto 14px;
+  border: 3px solid rgba(226, 192, 107, 0.22);
+  border-top-color: var(--gold);
+  border-radius: 50%;
+  animation: loadingSpin 0.9s linear infinite;
+}
+
+@keyframes loadingSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.loading-title {
+  color: var(--gold);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+}
+
+.loading-detail {
+  min-height: 16px;
+  margin: 8px 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.loading-bar {
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.loading-bar-fill {
+  width: 5%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #8a6a2a, #e2c06b);
+  transition: width 0.18s ease;
+}
+
 .start-menu {
   position: fixed;
   inset: 0;

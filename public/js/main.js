@@ -53,7 +53,7 @@ import {
 } from "./shared/world.js";
 import { Camera } from "./camera.js";
 import { WorldRenderer } from "./render.js";
-import { onArtReady } from "./art.js";
+import { onArtReady, isArtReady } from "./art.js";
 import { createPerfLogger } from "./perf-log.js";
 import { createInput } from "./input.js";
 import { connectNetwork, sendMessage, stopNetwork } from "./network.js";
@@ -169,6 +169,9 @@ const leaveLobbyBtn = document.getElementById("leaveLobbyBtn");
 const lobbyStatus = document.getElementById("lobbyStatus");
 const menuStatus = document.getElementById("menuStatus");
 const toast = document.getElementById("toast");
+const loadingOverlay = document.getElementById("loadingOverlay");
+const loadingDetail = document.getElementById("loadingDetail");
+const loadingBarFill = document.getElementById("loadingBarFill");
 
 const ONLINE_SESSION_KEY = "bz2OnlineSession";
 const PLAYER_NAME_KEY = "bz2PlayerName";
@@ -194,6 +197,7 @@ let helperMenuOpen = null;
 let lastHelperHtml = "";
 let organizerAutoFeedbackUntil = 0;
 let organizerAutoFeedbackTimer = null;
+let loadingState = null;
 
 onlineSession = loadOnlineSession();
 playerNameInput.value = localStorage.getItem(PLAYER_NAME_KEY) || "";
@@ -432,8 +436,12 @@ minimap.bind(camera, () => view);
 // Картинки местности грузятся асинхронно: как только они готовы,
 // перепекаем карту, иначе останется процедурная заглушка.
 onArtReady(() => {
-  renderer.rebake();
-  minimap.setTerrain(renderer.terrain, renderer);
+  // В меню terrain не печём: пересборка случится при старте игры, чтобы
+  // не подвешивать загрузку стартового экрана.
+  if (mode !== "menu" || gameStarted) {
+    renderer.rebake();
+    minimap.setTerrain(renderer.terrain, renderer);
+  }
 });
 
 function getSelectedUnits() {
@@ -1934,7 +1942,67 @@ function showToast(text, duration = 3200) {
   }, duration);
 }
 
+function showLoadingOverlay() {
+  startMenu.classList.add("hidden");
+  gameMenu.classList.add("hidden");
+  loadingOverlay.classList.remove("hidden");
+  loadingBarFill.style.width = "5%";
+  loadingDetail.textContent = t("loading.map");
+  tickAccumulator = 0;
+  loadingState = {
+    startedAt: performance.now(),
+    frames: 0,
+    settledFrames: 0,
+    detailText: t("loading.map"),
+    lastUi: 0
+  };
+}
+
+function hideLoadingOverlay() {
+  if (!loadingState) return;
+  loadingState = null;
+  loadingOverlay.classList.add("hidden");
+  loadingBarFill.style.width = "5%";
+  last = performance.now();
+  tickAccumulator = 0;
+}
+
+function updateLoadingOverlay(now, textureStatus, preload) {
+  if (!loadingState) return;
+  if (now - loadingState.lastUi < 70) return;
+  loadingState.lastUi = now;
+  const elapsed = now - loadingState.startedAt;
+  let text = t("loading.map");
+  let progress = 0.12;
+  if (!isArtReady()) {
+    text = t("loading.resources");
+    progress = 0.1;
+  } else if (preload && preload.total > 0 && !preload.done) {
+    text = t("loading.assets", {
+      done: preload.doneCount,
+      total: preload.total
+    });
+    progress = 0.15 + 0.6 * (preload.doneCount / Math.max(1, preload.total));
+  } else if (textureStatus && textureStatus.pending > 0) {
+    text = t("loading.sprites", { n: textureStatus.pending });
+    progress = 0.78;
+  } else if (elapsed < 220) {
+    text = t("loading.ready");
+    progress = 0.93;
+  } else {
+    text = t("loading.ready");
+    progress = 0.98;
+  }
+  if (text !== loadingState.detailText) {
+    loadingState.detailText = text;
+    loadingDetail.textContent = text;
+  }
+  const pct = Math.max(5, Math.min(98, Math.round(progress * 100)));
+  loadingBarFill.style.width = `${pct}%`;
+}
+
 function showModes() {
+  hideLoadingOverlay();
   startMenu.classList.remove("hidden");
   onlinePanel.classList.remove("hidden");
   lobbyPanel.classList.add("hidden");
@@ -1957,6 +2025,7 @@ function showLobbyPanel() {
 }
 
 function startLocalMode() {
+  showLoadingOverlay();
   if (onlineSession) {
     sendMessage({ type: "leaveRoom" });
     clearOnlineSession();
@@ -2003,6 +2072,7 @@ function enterOnlineMatch(message) {
     clearTimeout(offlineMenuTimer);
     offlineMenuTimer = null;
   }
+  showLoadingOverlay();
   if (message.map?.seed) {
     resetMap(
       message.map.seed,
@@ -3589,7 +3659,8 @@ const perfLog = createPerfLogger({
     viewH: view.height,
     dpr: view.dpr,
     localTeam,
-    localSeat
+    localSeat,
+    loading: Boolean(loadingState)
   })
 });
 let perfPrevCamX = camera.x;
@@ -3931,28 +4002,60 @@ function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
 
+  // В меню не рендерим демо-мир: не грузим лишние листы анимаций и не
+  // нагружаем GPU. Базовые текстуры заранее готовим в фоне.
+  if (mode === "menu" && !gameStarted) {
+    tickAccumulator = 0;
+    renderer.preloadStep(4);
+    if (perfOn) {
+      perfPrevCamX = camera.x;
+      perfPrevCamY = camera.y;
+      perfPrevZoom = camera.zoom;
+      perfLog.recordFrame({
+        intervalMs,
+        workMs: performance.now() - frameStart,
+        inputMs: 0,
+        simMs: 0,
+        rebakeMs: 0,
+        renderMs: 0,
+        minimapMs: 0,
+        hudMs: 0,
+        cameraMoved: false,
+        zoomChanged: false,
+        zoom: camera.zoom
+      });
+    }
+    requestAnimationFrame(frame);
+    return;
+  }
+
+  const loadingActive = loadingState !== null;
   const inputStart = perfOn ? performance.now() : 0;
-  input.update(dt);
+  if (!loadingActive) input.update(dt);
   const inputMs = perfOn ? performance.now() - inputStart : 0;
 
   const simStart = perfOn ? performance.now() : 0;
   if (gameStarted && mode === "local") {
-    tickAccumulator += dt * 1000;
-    let steps = 0;
-    while (tickAccumulator >= TICK_MS && steps < 5) {
-      tickWorld(world);
-      tickAccumulator -= TICK_MS;
-      steps += 1;
+    if (!loadingActive) {
+      tickAccumulator += dt * 1000;
+      let steps = 0;
+      while (tickAccumulator >= TICK_MS && steps < 5) {
+        tickWorld(world);
+        tickAccumulator -= TICK_MS;
+        steps += 1;
+      }
+      if (steps === 5) tickAccumulator = 0;
     }
-    if (steps === 5) tickAccumulator = 0;
   } else if (gameStarted && mode === "online" && onlineMatch) {
     tickAccumulator = 0;
     onlineMatch.update(now);
   } else {
     tickAccumulator = 0;
   }
-  pruneSelection();
-  updateGameOver();
+  if (!loadingActive) {
+    pruneSelection();
+    updateGameOver();
+  }
   const simMs = perfOn ? performance.now() - simStart : 0;
 
   const rebakeStart = perfOn ? performance.now() : 0;
@@ -3990,12 +4093,34 @@ function frame(now) {
   const renderMs = perfOn ? performance.now() - renderStart : 0;
 
   const minimapStart = perfOn ? performance.now() : 0;
-  minimap.render(world, selected);
+  if (!loadingActive) minimap.render(world, selected);
   const minimapMs = perfOn ? performance.now() - minimapStart : 0;
 
   const hudStart = perfOn ? performance.now() : 0;
-  updateHud(dt);
+  if (!loadingActive) updateHud(dt);
   const hudMs = perfOn ? performance.now() - hudStart : 0;
+
+  if (loadingActive) {
+    const preload = renderer.preloadStep(6);
+    const textureStatus = renderer.getTextureStatus();
+    loadingState.frames += 1;
+    const nowPerf = performance.now();
+    const elapsed = nowPerf - loadingState.startedAt;
+    const settled =
+      isArtReady() &&
+      preload.done &&
+      textureStatus.pending === 0;
+    if (settled) loadingState.settledFrames += 1;
+    else loadingState.settledFrames = 0;
+    updateLoadingOverlay(nowPerf, textureStatus, preload);
+    if (
+      (settled && loadingState.settledFrames >= 2 && elapsed >= 160) ||
+      elapsed >= 3000
+    ) {
+      loadingBarFill.style.width = "100%";
+      hideLoadingOverlay();
+    }
+  }
 
   if (perfOn) {
     const cameraMoved =

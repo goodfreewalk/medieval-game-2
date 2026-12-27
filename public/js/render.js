@@ -2067,6 +2067,25 @@ export class WorldRenderer {
     }
   }
 
+  // Прогрев базовых текстур в WebGL (в меню/на экране загрузки).
+  preloadStep(budgetMs = 4) {
+    if (this.glScene) return this.glScene.preloadStep(budgetMs);
+    return { done: true, uploaded: 0, doneCount: 0, total: 0 };
+  }
+
+  getTextureStatus() {
+    if (this.glScene) return this.glScene.getTextureStatus();
+    return {
+      coreDone: true,
+      coreDoneCount: 0,
+      coreTotal: 0,
+      pending: 0,
+      prepared: 0,
+      preparing: 0,
+      textures: 0
+    };
+  }
+
   // Для отладки и e2e: какие здания сейчас считаются перекрытыми юнитами.
   occludingIds() {
     return [...findOccludingBuildings(this.world, this.offsetX)];
@@ -3048,20 +3067,12 @@ function resolveUnitForScene(unit, selected, now, world, offsetX, glScene = null
     }
   }
 
-  const hasSheet = (name) => {
-    const sheetKey = `anim/${unit.type}/${name}`;
-    const sheet = getArt(sheetKey);
-    if (!sheet) {
-      if (getArtBox(sheetKey)) requestArt(sheetKey);
-      return false;
-    }
-    const sheetBox = getArtBox(sheetKey);
-    if (!(sheetBox?.frameW > 0)) return false;
-    // Крупные листы грузятся в GPU асинхронно (через createImageBitmap):
-    // пока текстура готовится, рисуем запасную анимацию/статичный спрайт,
-    // чтобы не подвешивать кадр на 150–350 мс.
-    if (glScene && !glScene.isTextureReady(sheetKey)) return false;
-    return true;
+  // Наличие листа в meta.json (без запроса загрузки/текстуры): выбор действия
+  // не должен зависеть от того, успела ли текстура загрузиться в GPU, иначе
+  // простаивающий юнит может запросить лист атаки вместо ходьбы.
+  const sheetExists = (name) => {
+    const sheetBox = getArtBox(`anim/${unit.type}/${name}`);
+    return Boolean(sheetBox && sheetBox.frameW > 0);
   };
 
   const work =
@@ -3085,21 +3096,24 @@ function resolveUnitForScene(unit, selected, now, world, offsetX, glScene = null
   }
 
   const carriage =
-    unit.type === "villager" && (unit.carry || 0) > 0 && hasSheet("carry");
+    unit.type === "villager" && (unit.carry || 0) > 0 && sheetExists("carry");
   let animKind = "walk";
   if (attacking) animKind = "attack";
   else if (attackingWalk) animKind = "attack_walk";
   else if (moving) animKind = carriage ? "carry" : "walk";
-  else if (work && hasSheet(work.action)) animKind = work.action;
+  else if (work && sheetExists(work.action)) animKind = work.action;
   else if (carriage) animKind = "carry";
-  if (!hasSheet(animKind)) {
-    if (animKind === "attack_walk" && hasSheet("walk")) animKind = "walk";
-    else if (hasSheet("attack")) animKind = "attack";
+  if (!sheetExists(animKind)) {
+    if (animKind === "attack_walk" && sheetExists("walk")) animKind = "walk";
+    else if (animKind !== "walk" && sheetExists("attack")) animKind = "attack";
     else animKind = "walk";
   }
   const key = `anim/${unit.type}/${animKind}`;
   const sheet = getArt(key);
   const box = getArtBox(key);
+  if (!sheet && box) requestArt(key);
+  // Крупные листы грузятся в GPU асинхронно (через Worker):
+  // пока текстура готовится, рисуем статичный спрайт, не подвешивая кадр.
   const sheetReady = Boolean(
     sheet && box?.frameW > 0 && (!glScene || glScene.isTextureReady(key))
   );
