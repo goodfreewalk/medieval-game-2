@@ -1315,3 +1315,4 @@
   через Worker без всплесков `overlayMs`, fallback без Worker и с
   `--disable-webgl`; ошибок нет.
 - BUILD поднят до `2026.12.27-m62`.
+- Сборка m62 выложена на прод 2026-12-27 (`https://bitva-zamkov.ru/v2/`).
