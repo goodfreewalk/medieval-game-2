@@ -5,9 +5,12 @@ import { getArt } from "./art.js";
 import { TILE_W, TILE_H } from "./shared/constants.js";
 import { tileToProjected } from "./shared/iso.js";
 
-const CHUNK_SIZE = 1024;
+const CHUNK_SIZE = 256;
 const TEXTURE_BUDGET = 260 * 1024 * 1024;
 const MAX_TEXTURE_SIDE = 2048;
+// Крупные листы анимаций готовим в фоне через createImageBitmap (без блокировки
+// кадра), затем загружаем в GPU по одной текстуре за кадр.
+const LARGE_TEXTURE_PIXELS = 1200000;
 
 function compileShader(gl, type, source) {
   const shader = gl.createShader(type);
@@ -139,6 +142,12 @@ export class GLSceneRenderer {
     this.chunks = [];
     this.textures = new Map();
     this.textureBytes = 0;
+    this.preparedTextures = new Map();
+    this.pendingTextures = new Map();
+    this.prepareQueue = [];
+    this.prepareActive = false;
+    this.failedTextures = new Set();
+    this.chunkScratch = null;
     this.frameId = 0;
     this.scale = [1, 1];
     this.offset = [0, 0];
@@ -149,6 +158,10 @@ export class GLSceneRenderer {
     this.frameUploadCount = 0;
     this.frameUploadBytes = 0;
     this.frameDrawCalls = 0;
+    this.frameTexMs = 0;
+    this.frameMipMs = 0;
+    this.frameUploadKey = "";
+    this.frameEvictions = 0;
     try {
       const gl = canvas.getContext("webgl2", {
         alpha: false,
@@ -248,17 +261,142 @@ export class GLSceneRenderer {
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    let start = performance.now();
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    this.frameTexMs += performance.now() - start;
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     if (mipmap) {
+      start = performance.now();
       gl.generateMipmap(gl.TEXTURE_2D);
+      this.frameMipMs += performance.now() - start;
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     } else {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     }
     return tex;
+  }
+
+  isLargeTexture(img) {
+    const width = img.naturalWidth || img.width || 1;
+    const height = img.naturalHeight || img.height || 1;
+    return width * height > LARGE_TEXTURE_PIXELS;
+  }
+
+  // Готова ли текстура к отрисовке в этом кадре. Для крупных листов при первом
+  // обращении запускает фоновую подготовку и возвращает false — рендер покажет
+  // запасную анимацию/статичный спрайт вместо подвисания кадра.
+  isTextureReady(key) {
+    if (!this.isUsable()) return false;
+    if (this.textures.has(key)) return true;
+    const img = getArt(key);
+    if (!img || !img.complete || !img.naturalWidth) return false;
+    if (!this.isLargeTexture(img)) return true;
+    if (this.failedTextures.has(key)) return true;
+    this.startPrepare(key, img);
+    return false;
+  }
+
+  startPrepare(key, img) {
+    if (
+      this.preparedTextures.has(key) ||
+      this.pendingTextures.has(key) ||
+      this.failedTextures.has(key)
+    ) {
+      return;
+    }
+    this.pendingTextures.set(key, true);
+    this.prepareQueue.push({ key, img });
+    this.pumpPrepareQueue();
+  }
+
+  pumpPrepareQueue() {
+    if (this.prepareActive || this.prepareQueue.length === 0) return;
+    const job = this.prepareQueue.shift();
+    this.prepareActive = true;
+    const finish = (bitmap) => {
+      this.prepareActive = false;
+      this.pendingTextures.delete(job.key);
+      if (bitmap) {
+        if (this.textures.has(job.key)) {
+          bitmap.close?.();
+        } else {
+          const width = bitmap.width || 1;
+          const height = bitmap.height || 1;
+          const bytes = Math.round(width * height * 4 * 1.34);
+          this.preparedTextures.set(job.key, {
+            source: bitmap,
+            w: width,
+            h: height,
+            bytes
+          });
+        }
+      } else {
+        // createImageBitmap недоступен/не смог — грузим старым синхронным путём.
+        this.failedTextures.add(job.key);
+      }
+      this.pumpPrepareQueue();
+    };
+    try {
+      if (typeof createImageBitmap !== "function") {
+        finish(null);
+        return;
+      }
+      const srcW = job.img.naturalWidth || 1;
+      const srcH = job.img.naturalHeight || 1;
+      let targetW = srcW;
+      let targetH = srcH;
+      const maxSide = Math.max(srcW, srcH);
+      if (maxSide > MAX_TEXTURE_SIDE) {
+        const scale = MAX_TEXTURE_SIDE / maxSide;
+        targetW = Math.max(1, Math.round(srcW * scale));
+        targetH = Math.max(1, Math.round(srcH * scale));
+      }
+      const options = { premultiplyAlpha: "premultiply" };
+      if (targetW !== srcW || targetH !== srcH) {
+        options.resizeWidth = targetW;
+        options.resizeHeight = targetH;
+        options.resizeQuality = "high";
+      }
+      createImageBitmap(job.img, options).then(
+        (bitmap) => finish(bitmap),
+        () => finish(null)
+      );
+    } catch {
+      finish(null);
+    }
+  }
+
+  // Загружаем не больше одной подготовленной текстуры за кадр: 10–20 МБ
+  // лист перестаёт быть одним синхронным зависанием на 150–350 мс.
+  uploadReadyTexture() {
+    if (this.preparedTextures.size === 0) return;
+    const next = this.preparedTextures.entries().next();
+    if (next.done) return;
+    const [key, prepared] = next.value;
+    this.preparedTextures.delete(key);
+    if (this.textures.has(key)) {
+      prepared.source.close?.();
+      return;
+    }
+    const start = performance.now();
+    this.evictIfNeeded(prepared.bytes, key);
+    const tex = this.uploadTexture(prepared.source, true);
+    prepared.source.close?.();
+    const entry = {
+      tex,
+      w: prepared.w,
+      h: prepared.h,
+      bytes: prepared.bytes,
+      lastFrame: this.frameId
+    };
+    this.textures.set(key, entry);
+    this.textureBytes += prepared.bytes;
+    this.frameUploadCount += 1;
+    this.frameUploadBytes += prepared.bytes;
+    this.frameUploadMs += performance.now() - start;
+    this.frameUploadKey = key;
   }
 
   getTexture(key) {
@@ -269,6 +407,14 @@ export class GLSceneRenderer {
     }
     const img = getArt(key);
     if (!img || !img.complete || !img.naturalWidth) return null;
+    if (this.isLargeTexture(img) && !this.failedTextures.has(key)) {
+      this.startPrepare(key, img);
+      return null;
+    }
+    return this.uploadSync(key, img);
+  }
+
+  uploadSync(key, img) {
     const start = performance.now();
     const srcW = img.naturalWidth || 1;
     const srcH = img.naturalHeight || 1;
@@ -301,6 +447,7 @@ export class GLSceneRenderer {
     this.frameUploadCount += 1;
     this.frameUploadBytes += bytes;
     this.frameUploadMs += performance.now() - start;
+    this.frameUploadKey = key;
     return entry;
   }
 
@@ -321,6 +468,7 @@ export class GLSceneRenderer {
       gl.deleteTexture(oldest.tex);
       this.textures.delete(oldestKey);
       this.textureBytes -= oldest.bytes;
+      this.frameEvictions += 1;
     }
   }
 
@@ -329,6 +477,11 @@ export class GLSceneRenderer {
       uploads: this.frameUploadCount,
       uploadMs: this.frameUploadMs,
       uploadMB: this.frameUploadBytes / 1048576,
+      texMs: this.frameTexMs,
+      mipMs: this.frameMipMs,
+      uploadKey: this.frameUploadKey,
+      pending: this.preparedTextures.size + this.pendingTextures.size,
+      evictions: this.frameEvictions,
       drawCalls: this.frameDrawCalls,
       textureMB: this.textureBytes / 1048576
     };
@@ -344,16 +497,26 @@ export class GLSceneRenderer {
 
   uploadChunk(source, x, y, w, h, existingTexture = null) {
     const gl = this.gl;
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    canvas.getContext("2d").drawImage(source, x, y, w, h, 0, 0, w, h);
+    let canvas = this.chunkScratch;
+    if (!canvas || canvas.width !== w || canvas.height !== h) {
+      canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      this.chunkScratch = canvas;
+    }
+    const cx = canvas.getContext("2d");
+    cx.clearRect(0, 0, w, h);
+    cx.drawImage(source, x, y, w, h, 0, 0, w, h);
     if (existingTexture) {
       gl.bindTexture(gl.TEXTURE_2D, existingTexture);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      const start = performance.now();
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+      const mipStart = performance.now();
       gl.generateMipmap(gl.TEXTURE_2D);
+      this.frameTexMs += mipStart - start;
+      this.frameMipMs += performance.now() - mipStart;
       return existingTexture;
     }
     return this.uploadTexture(canvas, true);
@@ -412,6 +575,11 @@ export class GLSceneRenderer {
     this.frameUploadCount = 0;
     this.frameUploadBytes = 0;
     this.frameDrawCalls = 0;
+    this.frameTexMs = 0;
+    this.frameMipMs = 0;
+    this.frameUploadKey = "";
+    this.frameEvictions = 0;
+    this.uploadReadyTexture();
     const width = Math.max(1, Math.round(view.width * view.dpr));
     const height = Math.max(1, Math.round(view.height * view.dpr));
     if (this.canvas.width !== width || this.canvas.height !== height) {

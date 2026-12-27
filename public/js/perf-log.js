@@ -75,6 +75,9 @@ export function createPerfLogger({ getBuild, getContext }) {
         visibleMax: 0, visibleSum: 0,
         visibleUnitsMax: 0, visibleBuildingsMax: 0, visibleTreesMax: 0, visibleResourcesMax: 0,
         tintMisses: 0, tintMs: 0, scaledMisses: 0, scaledMs: 0,
+        uploadsTotal: 0, uploadMBTotal: 0, uploadMsMax: 0,
+        uploadTexMsMax: 0, uploadMipMsMax: 0, uploadKeys: [],
+        evictionsTotal: 0, pendingUploads: 0,
         bucket: 1, pixelScale: 1
       },
       camera: { moved: 0, still: 0, zoomChanges: 0, minZoom: Infinity, maxZoom: 0 },
@@ -182,9 +185,14 @@ export function createPerfLogger({ getBuild, getContext }) {
       },
       render: {
         glActive: renderStats.glActive || 0,
-        glUploads: renderStats.glUploads || 0,
-        glUploadMs: round1(renderStats.glUploadMs || 0),
-        glUploadMB: round1(renderStats.glUploadMB || 0),
+        glUploads: batch.render.uploadsTotal,
+        glUploadMs: round1(batch.render.uploadMsMax),
+        glUploadMB: round1(batch.render.uploadMBTotal),
+        glUploadTexMs: round1(batch.render.uploadTexMsMax),
+        glUploadMipMs: round1(batch.render.uploadMipMsMax),
+        glUploadKeys: batch.render.uploadKeys,
+        glPendingUploads: renderStats.glPendingUploads || 0,
+        glEvictions: batch.render.evictionsTotal,
         glDrawCalls: renderStats.glDrawCalls || 0,
         glTextureMB: round1(renderStats.glTextureMB || 0),
         bucket: renderStats.bucket,
@@ -317,6 +325,24 @@ export function createPerfLogger({ getBuild, getContext }) {
     r.tintMs += rs.tintMs;
     r.scaledMisses += rs.scaledMisses;
     r.scaledMs += rs.scaledMs;
+    r.evictionsTotal += rs.glEvictions || 0;
+    if (rs.glUploads > 0) {
+      r.uploadsTotal += rs.glUploads;
+      r.uploadMBTotal += rs.glUploadMB || 0;
+      if (rs.glUploadMs > r.uploadMsMax) r.uploadMsMax = rs.glUploadMs;
+      if (rs.glTexMs > r.uploadTexMsMax) r.uploadTexMsMax = rs.glTexMs;
+      if (rs.glMipMs > r.uploadMipMsMax) r.uploadMipMsMax = rs.glMipMs;
+      if (r.uploadKeys.length < 12) {
+        r.uploadKeys.push({
+          key: rs.glUploadKey || "?",
+          ms: round1(rs.glUploadMs || 0),
+          texMs: round1(rs.glTexMs || 0),
+          mipMs: round1(rs.glMipMs || 0),
+          mb: round1(rs.glUploadMB || 0)
+        });
+      }
+    }
+    r.pendingUploads = rs.glPendingUploads || 0;
     r.bucket = rs.bucket;
     r.pixelScale = rs.pixelScale;
 
@@ -354,6 +380,10 @@ export function createPerfLogger({ getBuild, getContext }) {
           tintMisses: rs.tintMisses,
           tintMs: round1(rs.tintMs),
           scaledMisses: rs.scaledMisses,
+          glUploads: rs.glUploads || 0,
+          glUploadMs: round1(rs.glUploadMs || 0),
+          glUploadKey: rs.glUploadKey || "",
+          glPendingUploads: rs.glPendingUploads || 0,
           bucket: rs.bucket
         },
         cameraMoved: Boolean(frame.cameraMoved),

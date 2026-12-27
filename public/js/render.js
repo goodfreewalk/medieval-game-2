@@ -84,6 +84,11 @@ const renderStats = {
   glUploads: 0,
   glUploadMs: 0,
   glUploadMB: 0,
+  glTexMs: 0,
+  glMipMs: 0,
+  glUploadKey: "",
+  glPendingUploads: 0,
+  glEvictions: 0,
   glDrawCalls: 0,
   glTextureMB: 0
 };
@@ -479,13 +484,55 @@ function mapOutlinePath(ctx, map, offsetX) {
 
 // Текстуры уже бесшовные и периодичные: повторяем напрямую, без зеркал,
 // чтобы направленные кустики тёмной травы не переворачивались вверх ногами.
+const seamlessSources = new WeakMap();
 function seamlessSource(img) {
-  const canvas = document.createElement("canvas");
+  let canvas = seamlessSources.get(img);
+  if (canvas) return canvas;
+  canvas = document.createElement("canvas");
   canvas.width = img.width;
   canvas.height = img.height;
   canvas.getContext("2d").drawImage(img, 0, 0);
+  seamlessSources.set(img, canvas);
   return canvas;
 }
+
+// Паттерны terrain кэшируются на контекст: при точечном патче клетки
+// пересоздавать их каждый раз не нужно.
+const terrainPatterns = new WeakMap();
+function terrainPattern(ctx, key, img) {
+  let patterns = terrainPatterns.get(ctx);
+  if (!patterns) {
+    patterns = new Map();
+    terrainPatterns.set(ctx, patterns);
+  }
+  if (patterns.has(key)) return patterns.get(key);
+  const pattern = ctx.createPattern(seamlessSource(img), "repeat");
+  patterns.set(key, pattern);
+  return pattern;
+}
+
+const TERRAIN_LAYER_SCALE = 1 / 8;
+const TERRAIN_LAYERS = [
+  {
+    key: "terrain/grassDark",
+    color: TILE_COLORS[TERRAIN.GRASS_DARK][0],
+    match: (tile) => tile === TERRAIN.GRASS_DARK
+  },
+  {
+    key: "terrain/dirt",
+    color: TILE_COLORS[TERRAIN.DIRT][0],
+    match: (tile) =>
+      tile === TERRAIN.DIRT ||
+      tile === TERRAIN.ROCK ||
+      tile === TERRAIN.GOLD ||
+      tile === TERRAIN.IRON
+  },
+  {
+    key: "terrain/water",
+    color: TILE_COLORS[TERRAIN.WATER][0],
+    match: (tile) => tile === TERRAIN.WATER
+  }
+];
 
 // Маска слоя местности в уменьшенном разрешении; при растяжении даёт мягкие края.
 function buildTerrainMask(map, width, height, offsetX, match, scale) {
@@ -538,7 +585,7 @@ function bakeTerrain(map) {
         drawTile(ctx, point.x + offsetX, point.y, tile, hash2(x, y));
       }
     }
-    return { canvas, offsetX, width, height };
+    return { canvas, offsetX, width, height, masks: [] };
   }
 
   ctx.save();
@@ -546,7 +593,7 @@ function bakeTerrain(map) {
   ctx.clip();
 
   // Трава — сплошной бесшовный фон на всю карту.
-  const grassPattern = ctx.createPattern(seamlessSource(grassImg), "repeat");
+  const grassPattern = terrainPattern(ctx, "terrain/grass", grassImg);
   ctx.fillStyle = grassPattern || TILE_COLORS[TERRAIN.GRASS][0];
   ctx.fillRect(0, 0, width, height);
   ctx.restore();
@@ -557,36 +604,24 @@ function bakeTerrain(map) {
   scratch.width = width;
   scratch.height = height;
   const sctx = scratch.getContext("2d");
-  const layers = [
-    {
-      key: "terrain/grassDark",
-      color: TILE_COLORS[TERRAIN.GRASS_DARK][0],
-      match: (tile) => tile === TERRAIN.GRASS_DARK
-    },
-    {
-      key: "terrain/dirt",
-      color: TILE_COLORS[TERRAIN.DIRT][0],
-      match: (tile) =>
-        tile === TERRAIN.DIRT ||
-        tile === TERRAIN.ROCK ||
-        tile === TERRAIN.GOLD ||
-        tile === TERRAIN.IRON
-    },
-    {
-      key: "terrain/water",
-      color: TILE_COLORS[TERRAIN.WATER][0],
-      match: (tile) => tile === TERRAIN.WATER
-    }
-  ];
+  const masks = [];
 
-  for (const layer of layers) {
+  for (const layer of TERRAIN_LAYERS) {
     const img = getArt(layer.key);
     if (!img) continue;
-    const mask = buildTerrainMask(map, width, height, offsetX, layer.match, 1 / 8);
+    const mask = buildTerrainMask(
+      map,
+      width,
+      height,
+      offsetX,
+      layer.match,
+      TERRAIN_LAYER_SCALE
+    );
+    masks.push({ key: layer.key, color: layer.color, match: layer.match, mask });
     sctx.setTransform(1, 0, 0, 1, 0, 0);
     sctx.globalCompositeOperation = "source-over";
     sctx.clearRect(0, 0, width, height);
-    const pattern = sctx.createPattern(seamlessSource(img), "repeat");
+    const pattern = terrainPattern(sctx, layer.key, img);
     sctx.fillStyle = pattern || layer.color;
     sctx.fillRect(0, 0, width, height);
     sctx.globalCompositeOperation = "destination-in";
@@ -601,7 +636,122 @@ function bakeTerrain(map) {
     ctx.restore();
   }
 
-  return { canvas, offsetX, width, height };
+  return { canvas, offsetX, width, height, masks };
+}
+
+// Перерисовать область маски слоя вокруг изменившейся клетки. Маска маленькая
+// (1/8 разрешения), поэтому это дёшево и не трогает остальную карту.
+function updateTerrainMaskTile(layer, map, tx, ty, offsetX) {
+  const mask = layer.mask;
+  const mctx = mask.getContext("2d");
+  const scale = TERRAIN_LAYER_SCALE;
+  const point = tileToProjected(tx, ty);
+  const halfW = (TILE_W * scale) / 2;
+  const halfH = (TILE_H * scale) / 2;
+  const ox = offsetX * scale;
+  const mx = point.x * scale + ox;
+  const my = point.y * scale;
+  const clearX = Math.floor(mx - halfW - 2);
+  const clearY = Math.floor(my - 2);
+  const clearW = Math.ceil(halfW * 2 + 4);
+  const clearH = Math.ceil(halfH * 2 + 4);
+  mctx.clearRect(clearX, clearY, clearW, clearH);
+  // Перерисовываем только очищенный прямоугольник: иначе края соседних
+  // тайлов, уже нарисованные в маске, наложатся второй раз.
+  mctx.save();
+  mctx.beginPath();
+  mctx.rect(clearX, clearY, clearW, clearH);
+  mctx.clip();
+  mctx.fillStyle = "#fff";
+  mctx.beginPath();
+  for (let y = Math.max(0, ty - 2); y <= Math.min(map.height - 1, ty + 2); y++) {
+    for (let x = Math.max(0, tx - 2); x <= Math.min(map.width - 1, tx + 2); x++) {
+      const tile = map.tiles[y * map.width + x];
+      if (!layer.match(tile)) continue;
+      const projected = tileToProjected(x, y);
+      const px = projected.x * scale + ox;
+      const py = projected.y * scale;
+      mctx.moveTo(px - halfW, py + halfH);
+      mctx.lineTo(px, py);
+      mctx.lineTo(px + halfW, py + halfH);
+      mctx.lineTo(px, py + halfH * 2);
+      mctx.closePath();
+    }
+  }
+  mctx.fill();
+  mctx.restore();
+}
+
+// Точечная перерисовка terrain вокруг клетки: фон травы + слои через маски,
+// как в bakeTerrain, но только для небольшого прямоугольника (кратного 8 px,
+// чтобы фаза масштабирования масок совпадала с полной сборкой).
+function redrawTerrainPatch(terrain, layers, map, width, height, offsetX, tx, ty, scratch) {
+  const point = tileToProjected(tx, ty);
+  const px = point.x + offsetX;
+  const py = point.y;
+  const margin = 48;
+  const bx = Math.max(0, Math.floor((px - TILE_W / 2 - margin) / 8) * 8);
+  const by = Math.max(0, Math.floor((py - margin) / 8) * 8);
+  const right = Math.min(width, Math.ceil((px + TILE_W / 2 + margin) / 8) * 8);
+  const bottom = Math.min(height, Math.ceil((py + TILE_H + margin) / 8) * 8);
+  const bw = right - bx;
+  const bh = bottom - by;
+  if (bw <= 0 || bh <= 0) return scratch;
+
+  if (scratch.width !== bw || scratch.height !== bh) {
+    scratch.width = bw;
+    scratch.height = bh;
+  }
+  const tctx = terrain.getContext("2d");
+  const sctx = scratch.getContext("2d");
+  const grassImg = getArt("terrain/grass");
+
+  tctx.save();
+  tctx.beginPath();
+  tctx.rect(bx, by, bw, bh);
+  tctx.clip();
+  mapOutlinePath(tctx, map, offsetX);
+  tctx.clip();
+
+  if (grassImg) {
+    tctx.fillStyle =
+      terrainPattern(tctx, "terrain/grass", grassImg) || TILE_COLORS[TERRAIN.GRASS][0];
+  } else {
+    tctx.fillStyle = TILE_COLORS[TERRAIN.GRASS][0];
+  }
+  tctx.fillRect(bx, by, bw, bh);
+
+  for (const layer of layers) {
+    const img = getArt(layer.key);
+    if (!img) continue;
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.globalCompositeOperation = "source-over";
+    sctx.clearRect(0, 0, bw, bh);
+    const layerPattern = terrainPattern(sctx, layer.key, img);
+    sctx.save();
+    sctx.setTransform(1, 0, 0, 1, -bx, -by);
+    sctx.fillStyle = layerPattern || layer.color;
+    sctx.fillRect(bx, by, bw, bh);
+    sctx.restore();
+    sctx.globalCompositeOperation = "destination-in";
+    sctx.imageSmoothingEnabled = true;
+    const mask = layer.mask;
+    sctx.drawImage(
+      mask,
+      (bx * mask.width) / width,
+      (by * mask.height) / height,
+      (bw * mask.width) / width,
+      (bh * mask.height) / height,
+      0,
+      0,
+      bw,
+      bh
+    );
+    sctx.globalCompositeOperation = "source-over";
+    tctx.drawImage(scratch, 0, 0, bw, bh, bx, by, bw, bh);
+  }
+  tctx.restore();
+  return scratch;
 }
 
 function createResourceDrawables(world) {
@@ -1813,6 +1963,8 @@ export class WorldRenderer {
     this.worldWidth = baked.width;
     this.worldHeight = baked.height;
     this.terrainVersion = world.terrainVersion;
+    this.terrainMasks = baked.masks || [];
+    this.terrainPatchScratch = null;
     this.resourceDrawables = null;
     this.resourceSignature = "";
     this.drawables = [];
@@ -1840,6 +1992,7 @@ export class WorldRenderer {
     this.worldWidth = baked.width;
     this.worldHeight = baked.height;
     this.terrainVersion = this.world.terrainVersion;
+    this.terrainMasks = baked.masks || [];
     this.resourceDrawables = null;
     this.resourceSignature = "";
     this.terrainGlFullDirty = true;
@@ -1855,16 +2008,60 @@ export class WorldRenderer {
     ) {
       return;
     }
-    // Ландшафт бесшовный, поэтому пересобираем canvas целиком, но в GPU
-    // перезаливаем только затронутые чанки.
-    const baked = bakeTerrain(this.map);
-    this.terrain = baked.canvas;
-    this.offsetX = baked.offsetX;
-    this.worldWidth = baked.width;
-    this.worldHeight = baked.height;
+    // Точечный патч: не пересобираем всю карту (canvas 4096×2048 + маски) на
+    // каждую вырубленную клетку. Обновляем только маски рядом с клеткой и
+    // перерисовываем небольшой участок terrain; в GPU всё равно перезальём
+    // только затронутый чанк.
+    if (this.terrainMasks.length > 0) {
+      for (const layer of this.terrainMasks) {
+        updateTerrainMaskTile(layer, this.map, tx, ty, this.offsetX);
+      }
+      if (!this.terrainPatchScratch) {
+        this.terrainPatchScratch = document.createElement("canvas");
+      }
+      this.terrainPatchScratch = redrawTerrainPatch(
+        this.terrain,
+        this.terrainMasks,
+        this.map,
+        this.worldWidth,
+        this.worldHeight,
+        this.offsetX,
+        tx,
+        ty,
+        this.terrainPatchScratch
+      );
+    } else {
+      // Ассеты terrain ещё не загрузились: пересобираем процедурную заглушку.
+      const baked = bakeTerrain(this.map);
+      this.terrain = baked.canvas;
+      this.terrainMasks = baked.masks || [];
+      this.terrainGlFullDirty = true;
+      this.terrainGlDirtyTiles.length = 0;
+    }
     this.terrainVersion = this.world.terrainVersion;
-    this.resourceDrawables = null;
-    this.resourceSignature = "";
+    // Убираем из готового списка только исчезнувшие узлы (без полной
+    // пересборки createResourceDrawables) и обновляем сигнатуру, чтобы
+    // renderGL не пересобирал список заново.
+    if (this.resourceDrawables) {
+      const width = this.map.width;
+      const byTile = this.world.resourceByTile;
+      const list = this.resourceDrawables;
+      let write = 0;
+      for (let index = 0; index < list.length; index++) {
+        const item = list[index];
+        const node = item.node;
+        if (!node) continue;
+        if (byTile.get(node.ty * width + node.tx) !== node) continue;
+        list[write++] = item;
+      }
+      list.length = write;
+      const nodes = this.world.resourceNodes;
+      const firstResource = nodes[0]?.id || 0;
+      const lastResource = nodes[nodes.length - 1]?.id || 0;
+      this.resourceSignature = `${nodes.length}:${this.world.terrainVersion}:${firstResource}:${lastResource}`;
+    } else {
+      this.resourceSignature = "";
+    }
     if (!this.terrainGlFullDirty) {
       this.terrainGlDirtyTiles.push({ x: tx, y: ty });
     }
@@ -2225,7 +2422,13 @@ export class WorldRenderer {
     }
     renderStats.totalResources = this.resourceDrawables.length;
 
-    const visibleResources = [];
+    // Переиспользуем массивы между кадрами, чтобы меньше нагружать GC.
+    const visibleResources = this.visibleResources || (this.visibleResources = []);
+    const visibleBuildings = this.visibleBuildings || (this.visibleBuildings = []);
+    const visibleUnits = this.visibleUnits || (this.visibleUnits = []);
+    visibleResources.length = 0;
+    visibleBuildings.length = 0;
+    visibleUnits.length = 0;
     for (const resource of this.resourceDrawables) {
       const point = tileToProjected(resource.tx, resource.ty);
       const x = point.x + this.offsetX;
@@ -2242,7 +2445,6 @@ export class WorldRenderer {
       visibleResources.push(resource);
     }
 
-    const visibleBuildings = [];
     for (const building of this.world.buildings) {
       const point = tileToProjected(
         building.tx + building.w / 2,
@@ -2257,7 +2459,6 @@ export class WorldRenderer {
       visibleBuildings.push({ ...building, type: "building", depth });
     }
 
-    const visibleUnits = [];
     for (const unit of this.world.units) {
       if (unit.hidden) continue;
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);
@@ -2292,8 +2493,12 @@ export class WorldRenderer {
     midBatch.reset();
     uiBatch.reset();
 
-    const sceneSprites = [];
-    const effectSprites = [];
+    const sceneSprites = this.sceneSprites || (this.sceneSprites = []);
+    const effectSprites = this.effectSprites || (this.effectSprites = []);
+    const entries = this.entries || (this.entries = []);
+    sceneSprites.length = 0;
+    effectSprites.length = 0;
+    entries.length = 0;
 
     for (const unit of this.world.units) {
       if (unit.hidden) continue;
@@ -2302,7 +2507,6 @@ export class WorldRenderer {
       }
     }
 
-    const entries = [];
     for (const resource of visibleResources) entries.push(resource);
     for (const building of visibleBuildings) entries.push(building);
     for (const unitObject of visibleUnits) entries.push(unitObject);
@@ -2318,7 +2522,8 @@ export class WorldRenderer {
           this.world,
           this.offsetX,
           sceneSprites,
-          groundBatch
+          groundBatch,
+          gl
         );
       } else if (item.type === "building") {
         addBuildingToScene(
@@ -2366,7 +2571,8 @@ export class WorldRenderer {
       this.offsetX,
       this.world,
       effectSprites,
-      uiBatch
+      uiBatch,
+      gl
     );
 
     if (state.selectedResourceId) {
@@ -2419,6 +2625,11 @@ export class WorldRenderer {
     renderStats.glUploads = glStats.uploads;
     renderStats.glUploadMs = glStats.uploadMs;
     renderStats.glUploadMB = glStats.uploadMB;
+    renderStats.glTexMs = glStats.texMs;
+    renderStats.glMipMs = glStats.mipMs;
+    renderStats.glUploadKey = glStats.uploadKey;
+    renderStats.glPendingUploads = glStats.pending;
+    renderStats.glEvictions = glStats.evictions;
     renderStats.glDrawCalls = glStats.drawCalls;
     renderStats.glTextureMB = glStats.textureMB;
 
@@ -2793,7 +3004,7 @@ function addBuildingToScene(building, world, occluding, offsetX, sprites, ground
   });
 }
 
-function resolveUnitForScene(unit, selected, now, world, offsetX) {
+function resolveUnitForScene(unit, selected, now, world, offsetX, glScene = null) {
   const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
   const mounted = MOUNTED_SET.has(unit.type);
   const scale = mounted ? 1.15 : 1;
@@ -2844,7 +3055,13 @@ function resolveUnitForScene(unit, selected, now, world, offsetX) {
       if (getArtBox(sheetKey)) requestArt(sheetKey);
       return false;
     }
-    return Boolean(getArtBox(sheetKey)?.frameW > 0);
+    const sheetBox = getArtBox(sheetKey);
+    if (!(sheetBox?.frameW > 0)) return false;
+    // Крупные листы грузятся в GPU асинхронно (через createImageBitmap):
+    // пока текстура готовится, рисуем запасную анимацию/статичный спрайт,
+    // чтобы не подвешивать кадр на 150–350 мс.
+    if (glScene && !glScene.isTextureReady(sheetKey)) return false;
+    return true;
   };
 
   const work =
@@ -2883,7 +3100,9 @@ function resolveUnitForScene(unit, selected, now, world, offsetX) {
   const key = `anim/${unit.type}/${animKind}`;
   const sheet = getArt(key);
   const box = getArtBox(key);
-  const sheetReady = Boolean(sheet && box?.frameW > 0);
+  const sheetReady = Boolean(
+    sheet && box?.frameW > 0 && (!glScene || glScene.isTextureReady(key))
+  );
   let frame = 0;
   let targetH = 0;
   let targetW = 0;
@@ -2918,8 +3137,17 @@ function resolveUnitForScene(unit, selected, now, world, offsetX) {
   };
 }
 
-function addUnitToScene(unit, selected, now, world, offsetX, sprites, groundBatch) {
-  const info = resolveUnitForScene(unit, selected, now, world, offsetX);
+function addUnitToScene(
+  unit,
+  selected,
+  now,
+  world,
+  offsetX,
+  sprites,
+  groundBatch,
+  glScene = null
+) {
+  const info = resolveUnitForScene(unit, selected, now, world, offsetX, glScene);
   if (selected) {
     groundBatch.ellipseStroke(
       info.point.x,
@@ -3223,7 +3451,7 @@ function addSelectionBoxShapes(batch, view, camera, offsetX, zoom, rectangle) {
   );
 }
 
-function addEffectsGL(effects, offsetX, world, effectSprites, uiBatch) {
+function addEffectsGL(effects, offsetX, world, effectSprites, uiBatch, glScene = null) {
   for (const effect of effects) {
     const point = pointAt(effect.x1 / SUB, effect.y1 / SUB, offsetX);
     const target = pointAt(effect.x2 / SUB, effect.y2 / SUB, offsetX);
@@ -3237,11 +3465,8 @@ function addEffectsGL(effects, offsetX, world, effectSprites, uiBatch) {
         if (box) requestArt(key);
         continue;
       }
-      if (box?.maskExt && !getMask(key)) {
-        requestMask(key);
-        continue;
-      }
       if (!box?.frameW) continue;
+      if (glScene && !glScene.isTextureReady(key)) continue;
       const frames = box.frames || 1;
       const progress = 1 - Math.max(0, effect.ttl) / 14;
       const frame = Math.max(0, Math.min(frames - 1, Math.floor(progress * frames)));
