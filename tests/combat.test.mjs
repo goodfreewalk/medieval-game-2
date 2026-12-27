@@ -133,7 +133,8 @@ test("ИИ отправляет армию в атаку", () => {
   const world = createDemoWorld(createMap(48, 48, 7), { ai: true });
   let attacked = false;
 
-  for (let tick = 0; tick < 2500 && !attacked; tick++) {
+  // С отступом зданий от воды бот иногда собирает армию чуть позже 2500 тиков.
+  for (let tick = 0; tick < 3500 && !attacked; tick++) {
     tickWorld(world);
     attacked = world.units.some(
       (unit) => unit.team === 1 && unit.task?.type === "attack"

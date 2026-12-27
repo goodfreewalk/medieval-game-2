@@ -1,5 +1,5 @@
 import { tileToProjected, projectedToTile } from "./shared/iso.js";
-import { SUB } from "./shared/world.js";
+import { SUB, canTeamSeeUnit } from "./shared/world.js";
 import { playerColorValue } from "./shared/constants.js";
 
 const THUMB_MAX = 256;
@@ -126,7 +126,7 @@ export class Minimap {
     };
   }
 
-  render(world, selected) {
+  render(world, selected, viewerTeam = null) {
     const ctx = this.ctx;
     const width = this.canvas.width;
     const height = this.canvas.height;
@@ -151,6 +151,7 @@ export class Minimap {
 
     for (const unit of world.units) {
       if (unit.hidden) continue;
+      if (!canTeamSeeUnit(world, unit, viewerTeam)) continue;
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);
       const mini = this.worldToMini(point.x + this.offsetX, point.y);
       ctx.fillStyle = selected.has(unit.id) ? "#ffe08a" : ownerColor(world, unit.owner);

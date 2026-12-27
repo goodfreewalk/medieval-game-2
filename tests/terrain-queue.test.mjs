@@ -10,6 +10,7 @@ import {
   tickWorld,
   canStand,
   isTileWalkable,
+  canTeamSeeUnit,
   terrainSpeedPercent,
   unitTile,
   placeBuilding,
@@ -64,7 +65,7 @@ test("рудная клетка и шахта проходимы, но заме�
   assert.equal(tile.y, center);
 });
 
-test("лес уменьшает урон дальнего выстрела на 50%", () => {
+test("юнит в лесу скрыт от врага и не выбирается целью", () => {
   const map = createMap(48, 48, 7);
   const world = createDemoWorld(map);
   world.units = [];
@@ -75,10 +76,12 @@ test("лес уменьшает урон дальнего выстрела на 
   setTile(world, 10, 10, TERRAIN.GRASS);
   setTile(world, 12, 10, TERRAIN.FOREST);
 
-  assert.ok(issueAttack(world, [archer.id], "unit", target.id));
+  assert.equal(canTeamSeeUnit(world, target, 0), false);
+  assert.equal(canTeamSeeUnit(world, target, 1), true);
+  assert.equal(issueAttack(world, [archer.id], "unit", target.id), false);
   const before = target.hp;
   tickWorld(world);
-  assert.equal(target.hp, before - 3);
+  assert.equal(target.hp, before, "скрытого в лесу врага нельзя атаковать");
 });
 
 test("крестьяне распределяются по свободным ягодникам параллельно", () => {

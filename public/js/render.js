@@ -1,7 +1,14 @@
 import { TILE_W, TILE_H, TERRAIN, playerColorValue } from "./shared/constants.js";
 import { getUnitWork } from "./shared/world.js";
 import { tileToProjected } from "./shared/iso.js";
-import { SUB, UNIT_DEFS, BUILDING_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
+import {
+  SUB,
+  UNIT_DEFS,
+  BUILDING_DEFS,
+  BUILD_PROGRESS_MAX,
+  canTeamSeeUnit,
+  isUnitInForest
+} from "./shared/world.js";
 import { getArt, getArtBox, getMask, requestArt, requestMask } from "./art.js";
 import { GLSceneRenderer } from "./gl-scene.js";
 import { ShapeBatch, colorToRgb } from "./shape-batch.js";
@@ -879,12 +886,7 @@ function drawMine(ctx, object, offsetX) {
   const { tx, ty } = object;
   const center = pointAt(tx + 0.5, ty + 0.5, offsetX);
 
-  // Тень и каменный колодец.
-  ctx.fillStyle = "rgba(0, 0, 0, 0.25)";
-  ctx.beginPath();
-  ctx.ellipse(center.x, center.y + 4, 14, 6, 0, 0, Math.PI * 2);
-  ctx.fill();
-
+  // Каменный колодец (без тёмного кружка-тени под зданием).
   ctx.strokeStyle = "#5f4a2f";
   ctx.lineWidth = 2.5;
   ctx.beginPath();
@@ -975,19 +977,127 @@ function buildingConstructionAlpha(building) {
   return 0.3 + 0.7 * ratio;
 }
 
+// Раскладка спрайта фермы на экране (та же, что в addBuildingToScene).
+function farmLayout(building, offsetX) {
+  const art = buildingSprite(building);
+  if (!art) return null;
+  const front = pointAt(building.tx + building.w, building.ty + building.h, offsetX);
+  const anchorY = front.y + 6;
+  const left = front.x - art.w / 2;
+  const top = anchorY - art.h;
+  return {
+    building,
+    art,
+    front,
+    left,
+    top,
+    right: left + art.w,
+    bottom: anchorY
+  };
+}
+
+function collectFarmLayouts(world, offsetX) {
+  const farms = [];
+  for (const building of world.buildings) {
+    if (building.kind !== "farm") continue;
+    const layout = farmLayout(building, offsetX);
+    if (layout) farms.push(layout);
+  }
+  return farms;
+}
+
+function findFarmForUnit(farms, unit) {
+  if (!farms.length) return null;
+  const tx = Math.floor(unit.x / SUB);
+  const ty = Math.floor(unit.y / SUB);
+  for (const farm of farms) {
+    const b = farm.building;
+    if (tx >= b.tx && tx < b.tx + b.w && ty >= b.ty && ty < b.ty + b.h) {
+      return farm;
+    }
+  }
+  return null;
+}
+
+// Прямоугольник, которым колосья фермы перекрывают нижнюю часть юнита
+// (по колено/пояс), в тех же мировых координатах, что и спрайт фермы.
+function farmOverlayRect(farm, unit, offsetX) {
+  const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
+  const mounted = MOUNTED_SET.has(unit.type);
+  const halfW = mounted ? 26 : 15;
+  const coverHeight = mounted ? 18 : 13;
+  const feetY = point.y + 3;
+  const left = Math.max(farm.left, point.x - halfW);
+  const right = Math.min(farm.right, point.x + halfW);
+  const top = Math.max(farm.top, feetY - coverHeight);
+  const bottom = Math.min(farm.bottom, feetY + 2);
+  if (right - left < 1 || bottom - top < 1) return null;
+  return { left, top, width: right - left, height: bottom - top };
+}
+
+function addFarmCropOverlaySprite(farm, unit, world, sprites, offsetX) {
+  const rect = farmOverlayRect(farm, unit, offsetX);
+  if (!rect) return;
+  const art = farm.art;
+  const key = art.key;
+  const img = getArt(key);
+  const box = getArtBox(key);
+  if (!img || !box) return;
+  const imgW = img.naturalWidth || box.w;
+  const imgH = img.naturalHeight || box.h;
+  const uAt = (x) =>
+    (box.x + ((x - farm.left) / art.w) * box.cw) / imgW;
+  const vAt = (y) =>
+    (box.y + ((y - farm.top) / art.h) * box.ch) / imgH;
+  sprites.push({
+    key,
+    useTint: true,
+    rule: BUILDING_TINT_RULE,
+    color: colorToRgb(ownerColor(world, farm.building.owner)),
+    left: rect.left,
+    top: rect.top,
+    w: rect.width,
+    h: rect.height,
+    u0: uAt(rect.left),
+    u1: uAt(rect.left + rect.width),
+    v0: vAt(rect.top),
+    v1: vAt(rect.top + rect.height),
+    alpha: buildingConstructionAlpha(farm.building)
+  });
+}
+
+function drawFarmCropOverlay2D(ctx, farm, unit, world, offsetX) {
+  const rect = farmOverlayRect(farm, unit, offsetX);
+  if (!rect) return;
+  const art = farm.art;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rect.left, rect.top, rect.width, rect.height);
+  ctx.clip();
+  ctx.globalAlpha = buildingConstructionAlpha(farm.building);
+  drawTintedSprite(
+    ctx,
+    art,
+    farm.front.x,
+    farm.front.y + 6,
+    ownerColor(world, farm.building.owner),
+    1,
+    true
+  );
+  ctx.restore();
+}
+
 function drawBuilding(ctx, object, offsetX, color) {
   const { tx, ty, w, h, kind } = object;
   const art = buildingSprite(object);
   if (art) {
     const center = pointAt(tx + w / 2, ty + h / 2, offsetX);
-    const rx = (w + h) * TILE_W / 4;
     // Если спрайт меньше пятна — центрируем его основание внутри клеток.
     const artScale = BUILDING_ART_SCALE[kind] ?? 1;
     const front =
       artScale !== 1
         ? { x: center.x, y: center.y + ((w + h) * TILE_H / 4) * artScale }
         : pointAt(tx + w, ty + h, offsetX);
-    drawGroundShadow(ctx, center.x, center.y + 4, rx * 0.8 * artScale, rx * 0.4 * artScale, 0.2);
     // Цвет владельца встроен в акцентные элементы здания (флаги, щиты, ткани).
     drawTintedSprite(ctx, art, front.x, front.y + 6, color, 1, true);
     return;
@@ -1005,12 +1115,6 @@ function drawBuilding(ctx, object, offsetX, color) {
   const height = kind === "town" ? 54 : kind === "tower" ? 68 : 34;
   const wall = kind === "town" ? "#c8b184" : kind === "tower" ? "#9a978a" : "#b99a6b";
   const roof = kind === "town" ? "#8b3a2f" : kind === "tower" ? "#4e585d" : "#704a33";
-
-  polygon(
-    ctx,
-    [top, right, bottom, left].map((point) => ({ x: point.x, y: point.y + 5 })),
-    "rgba(0, 0, 0, 0.24)"
-  );
 
   polygon(ctx, [left, bottom, lift(bottom, height), lift(left, height)], shade(wall, -0.24));
   polygon(ctx, [bottom, right, lift(right, height), lift(bottom, height)], shade(wall, 0.04));
@@ -1764,6 +1868,7 @@ function drawHealthBar(ctx, x, y, width, ratio) {
 function drawHealthBars(ctx, world, state, offsetX) {
   for (const unit of world.units) {
     if (unit.hidden) continue;
+    if (!canTeamSeeUnit(world, unit, state.localTeam)) continue;
     if (unit.hp >= unit.maxHp && !state.selected.has(unit.id)) continue;
     const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
     const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
@@ -1900,10 +2005,12 @@ function drawSelectionBox(ctx, view, rectangle) {
   ctx.setLineDash([]);
 }
 
-function findOccludingBuildings(world, offsetX) {
+function findOccludingBuildings(world, offsetX, viewerTeam = null) {
   const occluding = new Set();
 
   for (const building of world.buildings) {
+    // Ферма — низкое поле по колено, её не делаем полупрозрачной из-за юнитов.
+    if (building.kind === "farm") continue;
     const top = tileToProjected(building.tx, building.ty);
     const right = tileToProjected(building.tx + building.w, building.ty);
     const bottom = tileToProjected(building.tx + building.w, building.ty + building.h);
@@ -1918,6 +2025,7 @@ function findOccludingBuildings(world, offsetX) {
 
     for (const unit of world.units) {
       if (unit.hidden) continue;
+      if (!canTeamSeeUnit(world, unit, viewerTeam)) continue;
       const unitDepth = (unit.x + unit.y) / SUB;
       if (unitDepth >= buildingDepth) continue;
 
@@ -1950,6 +2058,61 @@ function findOccludingBuildings(world, offsetX) {
     }
   }
 
+  return occluding;
+}
+
+// Деревья, которые перекрывают своих юнитов, стоящих в лесу: такие деревья
+// рисуются полупрозрачными (как здания), а свои войска остаются видны.
+function findOccludingTrees(world, offsetX, viewerTeam = null) {
+  const occluding = new Set();
+  if (viewerTeam === null || viewerTeam === undefined || viewerTeam < 0) {
+    return occluding;
+  }
+  const ownForestUnits = [];
+  for (const unit of world.units) {
+    if (unit.hidden || unit.team !== viewerTeam) continue;
+    if (!isUnitInForest(world, unit)) continue;
+    const point = tileToProjected(unit.x / SUB, unit.y / SUB);
+    const mounted = MOUNTED_SET.has(unit.type);
+    ownForestUnits.push({
+      x: point.x + offsetX,
+      y: point.y,
+      top: point.y - (mounted ? 50 : 34),
+      bottom: point.y + 4,
+      depth: (unit.x + unit.y) / SUB
+    });
+  }
+  if (ownForestUnits.length === 0) return occluding;
+
+  const box = getArtBox("resource/tree");
+  const aspect = box ? box.cw / box.ch : 0.75;
+  for (const node of world.resourceNodes) {
+    if (node.type !== "wood" || node.depleted) continue;
+    const scale = 0.75 + hash2(node.tx, node.ty) * 0.5;
+    const jitter = 0.94 + hash2(node.tx * 13 + 1, node.ty * 17 + 2) * 0.12;
+    const height = 112 * scale * jitter;
+    const width = height * aspect;
+    const point = tileToProjected(node.tx + 0.5, node.ty + 0.5);
+    const x = point.x + offsetX;
+    const baseY = point.y + 3;
+    const minX = x - width / 2;
+    const maxX = x + width / 2;
+    const minY = baseY - height;
+    const maxY = baseY;
+    const depth = node.tx + node.ty + 0.5;
+    for (const unit of ownForestUnits) {
+      if (unit.depth > depth + 0.75) continue;
+      if (
+        unit.x >= minX &&
+        unit.x <= maxX &&
+        unit.bottom >= minY &&
+        unit.top <= maxY
+      ) {
+        occluding.add(node.id);
+        break;
+      }
+    }
+  }
   return occluding;
 }
 
@@ -2203,7 +2366,16 @@ export class WorldRenderer {
 
     // Если юнит находится за зданием, оно становится полупрозрачным (65%),
     // чтобы юнит было видно; стройка плавно проявляется по мере готовности.
-    const occluding = findOccludingBuildings(this.world, this.offsetX);
+    const occluding = findOccludingBuildings(
+      this.world,
+      this.offsetX,
+      state.localTeam
+    );
+    const occludingTrees = findOccludingTrees(
+      this.world,
+      this.offsetX,
+      state.localTeam
+    );
     const drawables = this.drawables;
     drawables.length = 0;
     // Отсечение всего, что за пределами экрана (с запасом под высоту спрайта):
@@ -2252,6 +2424,7 @@ export class WorldRenderer {
     for (const unit of this.world.units) {
       // Крестьяне внутри шахты скрыты, пока не наберут ресурс.
       if (unit.hidden) continue;
+      if (!canTeamSeeUnit(this.world, unit, state.localTeam)) continue;
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);
       const x = point.x + this.offsetX;
       if (!visibleAt(x, point.y, 95, 65, 35)) continue;
@@ -2276,6 +2449,7 @@ export class WorldRenderer {
     }
     const sceneStart = performance.now();
 
+    const farmLayouts = collectFarmLayouts(this.world, this.offsetX);
     for (const object of drawables) {
       if (object.type === "building") {
         let alpha = buildingConstructionAlpha(object);
@@ -2287,7 +2461,10 @@ export class WorldRenderer {
           drawBuildingProgress(ctx, object, this.offsetX);
         }
       } else if (object.type === "tree") {
+        const treeAlpha = occludingTrees.has(object.node?.id) ? 0.3 : 1;
+        ctx.globalAlpha = treeAlpha;
         drawTree(ctx, object, this.offsetX);
+        ctx.globalAlpha = 1;
         drawNodeStatus(ctx, object, this.offsetX);
       } else if (object.type === "rock") {
         drawRock(ctx, object, this.offsetX);
@@ -2311,6 +2488,16 @@ export class WorldRenderer {
           state.now,
           this.world
         );
+        const farm = findFarmForUnit(farmLayouts, object.unit);
+        if (farm) {
+          drawFarmCropOverlay2D(
+            ctx,
+            farm,
+            object.unit,
+            this.world,
+            this.offsetX
+          );
+        }
       }
     }
     renderStats.sceneMs = performance.now() - sceneStart;
@@ -2480,6 +2667,7 @@ export class WorldRenderer {
 
     for (const unit of this.world.units) {
       if (unit.hidden) continue;
+      if (!canTeamSeeUnit(this.world, unit, state.localTeam)) continue;
       const point = tileToProjected(unit.x / SUB, unit.y / SUB);
       const x = point.x + this.offsetX;
       if (!visibleAt(x, point.y, 95, 65, 35)) continue;
@@ -2531,7 +2719,17 @@ export class WorldRenderer {
     for (const unitObject of visibleUnits) entries.push(unitObject);
     entries.sort((first, second) => first.depth - second.depth);
 
-    const occluding = findOccludingBuildings(this.world, this.offsetX);
+    const occluding = findOccludingBuildings(
+      this.world,
+      this.offsetX,
+      state.localTeam
+    );
+    const occludingTrees = findOccludingTrees(
+      this.world,
+      this.offsetX,
+      state.localTeam
+    );
+    const farmLayouts = collectFarmLayouts(this.world, this.offsetX);
     for (const item of entries) {
       if (item.type === "unit") {
         addUnitToScene(
@@ -2544,6 +2742,16 @@ export class WorldRenderer {
           groundBatch,
           gl
         );
+        const farm = findFarmForUnit(farmLayouts, item.unit);
+        if (farm) {
+          addFarmCropOverlaySprite(
+            farm,
+            item.unit,
+            this.world,
+            sceneSprites,
+            this.offsetX
+          );
+        }
       } else if (item.type === "building") {
         addBuildingToScene(
           item,
@@ -2556,7 +2764,13 @@ export class WorldRenderer {
       } else if (item.type === "fish") {
         addFishToScene(item, state.now, this.offsetX, sceneSprites, groundBatch);
       } else {
-        addResourceToScene(item, this.offsetX, sceneSprites, groundBatch);
+        addResourceToScene(
+          item,
+          this.offsetX,
+          sceneSprites,
+          groundBatch,
+          occludingTrees
+        );
       }
     }
 
@@ -2800,7 +3014,13 @@ function pushSheetSprite(
   return true;
 }
 
-function addResourceToScene(resource, offsetX, sprites, groundBatch) {
+function addResourceToScene(
+  resource,
+  offsetX,
+  sprites,
+  groundBatch,
+  occludingTrees = null
+) {
   const point = pointAt(resource.tx, resource.ty, offsetX);
   if (resource.type === "tree") {
     if (resource.node?.depleted) return;
@@ -2822,13 +3042,17 @@ function addResourceToScene(resource, offsetX, sprites, groundBatch) {
     if (!box) return;
     const width = height * (box.cw / box.ch);
     const flip = hash2(tx * 7 + 3, ty * 11 + 5) >= 0.5;
+    const alpha =
+      occludingTrees && resource.node && occludingTrees.has(resource.node.id)
+        ? 0.3
+        : 1;
     pushSpriteFromBox(
       sprites,
       "resource/tree",
       point.x - width / 2,
       baseY - height,
       height,
-      { flip }
+      { flip, alpha }
     );
   } else if (resource.type === "rock") {
     const height = 28 * resource.scale;
@@ -2975,16 +3199,7 @@ function addBuildingToScene(building, world, occluding, offsetX, sprites, ground
     building.ty + building.h / 2,
     offsetX
   );
-  const rx = ((building.w + building.h) * TILE_W) / 4;
   const artScale = BUILDING_ART_SCALE[building.kind] ?? 1;
-  groundBatch.ellipseFill(
-    center.x,
-    center.y + 4,
-    rx * 0.8 * artScale,
-    rx * 0.4 * artScale,
-    "rgba(0, 0, 0, 0.2)",
-    20
-  );
   if (!art) return;
   const front =
     artScale !== 1
@@ -3233,6 +3448,7 @@ function addHealthBar(batch, x, y, width, ratio) {
 function addHealthBars(batch, world, state, offsetX) {
   for (const unit of world.units) {
     if (unit.hidden) continue;
+    if (!canTeamSeeUnit(world, unit, state.localTeam)) continue;
     if (unit.hp >= unit.maxHp && !state.selected.has(unit.id)) continue;
     const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
     const mounted = MOUNTED_SET.has(unit.type);

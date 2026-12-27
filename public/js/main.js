@@ -40,7 +40,9 @@ import {
   FOREST_RANGED_DAMAGE_MULTIPLIER,
   applyHelperCommand,
   applyManualControl,
+  canTeamSeeUnit,
   organizerCounts,
+  warlordCounts,
   createHelperSettings,
   HELPER_RESOURCES,
   MARKET_PRICES,
@@ -399,6 +401,7 @@ const input = createInput(canvas, camera, () => view, {
 
     for (const unit of world.units) {
       if (unit.hidden || !canCommandUnit(world, localSeat, unit)) continue;
+      if (!canTeamSeeUnit(world, unit, localTeam)) continue;
       const screen = worldToScreen(unit.x, unit.y, camera, view, SUB);
       if (
         screen.x >= rectangle.x &&
@@ -480,6 +483,7 @@ function pickUnit(point) {
 
   for (const unit of world.units) {
     if (unit.hidden || !canCommandUnit(world, localSeat, unit)) continue;
+    if (!canTeamSeeUnit(world, unit, localTeam)) continue;
     const { hit, distance } = unitScreenHit(unit, point);
     if (hit && distance < bestDistance) {
       best = unit;
@@ -496,6 +500,7 @@ function pickEnemyUnitAtScreen(point) {
 
   for (const unit of world.units) {
     if (unit.team === localTeam || unit.hidden) continue;
+    if (!canTeamSeeUnit(world, unit, localTeam)) continue;
     const { hit, distance } = unitScreenHit(unit, point);
     if (hit && distance < bestDistance) {
       best = unit;
@@ -636,6 +641,7 @@ function enemyUnitNearTile(tx, ty, radius = 1) {
 
   for (const unit of world.units) {
     if (unit.team === localTeam) continue;
+    if (!canTeamSeeUnit(world, unit, localTeam)) continue;
     const x = Math.floor(unit.x / SUB);
     const y = Math.floor(unit.y / SUB);
     const distance = Math.max(Math.abs(x - tx), Math.abs(y - ty));
@@ -665,6 +671,7 @@ function selectSameTypeNearby(source) {
 
   for (const unit of world.units) {
     if (!canCommandUnit(world, localSeat, unit) || unit.type !== source.type) continue;
+    if (!canTeamSeeUnit(world, unit, localTeam)) continue;
     const x = Math.floor(unit.x / SUB);
     const y = Math.floor(unit.y / SUB);
     if (Math.max(Math.abs(x - tileX), Math.abs(y - tileY)) <= 8) {
@@ -1561,6 +1568,7 @@ function renderHelperMenus() {
 
   if (helperMenuOpen === "warlord") {
     const active = Boolean(warlord.enabled);
+    const troops = warlordCounts(world, localSeat);
     const enemies = world.players.filter(
       (player) =>
         player.team !== ownTeam &&
@@ -1599,11 +1607,21 @@ function renderHelperMenus() {
       ${modeButton("attack", t("helper.attackMode"))}
       ${modeButton("split", t("helper.split"))}
       ${modeButton("hold", t("helper.hold"))}
-      <div class="helper-row"><span>${t(
-        "helper.accumulate"
-      )}</span><input type="number" min="1" max="30" value="${
-        warlord.accumulate
-      }" data-warlord-accumulate><span>${t("helper.accumulateSuffix")}</span></div>
+      <div class="organizer-row organizer-manual-row">
+        <span class="organizer-name">${icon("manual", 14)}${t(
+          "helper.warlordManual",
+          { n: troops.manual }
+        )}</span>
+        <button type="button" data-warlord-manual-delta="-1" ${
+          troops.manual <= 0 ? "disabled" : ""
+        } aria-label="${t("helper.organizerLess")}">−</button>
+        <button type="button" data-warlord-manual-delta="1" ${
+          troops.manual >= troops.total ? "disabled" : ""
+        } aria-label="${t("helper.organizerMore")}">+</button>
+        <button type="button" class="organizer-pick" data-helper-action="warlord:selectManual" ${
+          troops.manual <= 0 ? "disabled" : ""
+        }>${icon("check", 12)}${t("helper.organizerSelectManual")}</button>
+      </div>
       <p class="helper-note">${t("helper.target")}</p>
       <div class="helper-targets">
         ${enemies
@@ -1719,6 +1737,18 @@ warlordBtn.addEventListener("click", () => toggleHelperMenu("warlord"));
 organizerBtn.addEventListener("click", () => toggleHelperMenu("organizer"));
 
 function handleHelperMenuClick(event) {
+  const warlordManualButton = event.target.closest(
+    "[data-warlord-manual-delta]"
+  );
+  if (warlordManualButton) {
+    const delta = Number(warlordManualButton.dataset.warlordManualDelta) || 0;
+    if (delta === 0) return;
+    sendHelperCommand("warlord", "manual", { delta });
+    lastHelperHtml = "";
+    renderHelperMenus();
+    return;
+  }
+
   const manualButton = event.target.closest("[data-organizer-manual-delta]");
   if (manualButton) {
     const delta = Number(manualButton.dataset.organizerManualDelta) || 0;
@@ -1775,6 +1805,17 @@ function handleHelperMenuClick(event) {
         (unit) =>
           unit.owner === localSeat &&
           UNIT_DEFS[unit.type]?.military
+      )
+    );
+    return;
+  }
+  if (action === "warlord:selectManual") {
+    setSelectedUnits(
+      world.units.filter(
+        (unit) =>
+          unit.owner === localSeat &&
+          UNIT_DEFS[unit.type]?.military &&
+          unit.manual
       )
     );
     return;
@@ -1851,12 +1892,7 @@ managerMenu.addEventListener("change", (event) => {
 
 warlordMenu.addEventListener("change", (event) => {
   const target = event.target;
-  if (target.matches("[data-warlord-accumulate]")) {
-    sendHelperCommand("warlord", "settings", {
-      accumulate: Number(target.value)
-    });
-    lastHelperHtml = "";
-  } else if (target.matches("[data-warlord-toggle]")) {
+  if (target.matches("[data-warlord-toggle]")) {
     sendHelperCommand("warlord", "settings", {
       [target.dataset.warlordToggle]: target.checked
     });
@@ -4093,7 +4129,7 @@ function frame(now) {
   const renderMs = perfOn ? performance.now() - renderStart : 0;
 
   const minimapStart = perfOn ? performance.now() : 0;
-  if (!loadingActive) minimap.render(world, selected);
+  if (!loadingActive) minimap.render(world, selected, localTeam);
   const minimapMs = perfOn ? performance.now() - minimapStart : 0;
 
   const hudStart = perfOn ? performance.now() : 0;
