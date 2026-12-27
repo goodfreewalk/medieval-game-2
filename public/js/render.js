@@ -4,6 +4,7 @@ import { tileToProjected } from "./shared/iso.js";
 import { SUB, UNIT_DEFS, BUILDING_DEFS, BUILD_PROGRESS_MAX } from "./shared/world.js";
 import { getArt, getArtBox, getMask, requestArt, requestMask } from "./art.js";
 import { GLSceneRenderer } from "./gl-scene.js";
+import { ShapeBatch, colorToRgb } from "./shape-batch.js";
 
 const TILE_COLORS = {
   [TERRAIN.GRASS]: ["#6f9b4a", "#74a04e", "#6a9446", "#78a552"],
@@ -79,7 +80,12 @@ const renderStats = {
   buildingCacheBytes: 0,
   scaledCacheEntries: 0,
   scaledCacheBytes: 0,
-  glActive: 0
+  glActive: 0,
+  glUploads: 0,
+  glUploadMs: 0,
+  glUploadMB: 0,
+  glDrawCalls: 0,
+  glTextureMB: 0
 };
 
 export function getRenderStats() {
@@ -1798,7 +1804,7 @@ function findOccludingBuildings(world, offsetX) {
 }
 
 export class WorldRenderer {
-  constructor(map, world, sceneCanvas = null) {
+  constructor(map, world, canvas = null) {
     const baked = bakeTerrain(map);
     this.map = map;
     this.world = world;
@@ -1811,18 +1817,18 @@ export class WorldRenderer {
     this.resourceSignature = "";
     this.drawables = [];
     this.glScene = null;
+    this.ctx2d = null;
     this.terrainGlFullDirty = true;
     this.terrainGlDirtyTiles = [];
-    if (sceneCanvas) {
+    if (canvas) {
       try {
-        const glScene = new GLSceneRenderer(sceneCanvas);
-        if (glScene.available) {
-          this.glScene = glScene;
-        } else {
-          sceneCanvas.style.display = "none";
-        }
+        const glScene = new GLSceneRenderer(canvas);
+        if (glScene.available) this.glScene = glScene;
       } catch {
-        sceneCanvas.style.display = "none";
+        this.glScene = null;
+      }
+      if (!this.glScene) {
+        this.ctx2d = canvas.getContext("2d", { alpha: false });
       }
     }
   }
@@ -2146,20 +2152,19 @@ export class WorldRenderer {
     renderStats.totalMs = performance.now() - renderStart;
   }
 
-  render(ctx, view, camera, state) {
+  render(view, camera, state) {
     if (this.glScene && this.glScene.isUsable()) {
       renderStats.glActive = 1;
-      this.renderGL(ctx, view, camera, state);
+      this.renderGL(view, camera, state);
       return;
     }
     renderStats.glActive = 0;
-    this.render2D(ctx, view, camera, state);
+    this.render2D(this.ctx2d, view, camera, state);
   }
 
-  // WebGL2 рисует terrain и все деревья/ресурсы (батчинг спрайтов), а 2D-слой
-  // сверху — здания, юнитов, эффекты и UI. Чтобы не терять перекрытия, деревья
-  // перед юнитами/зданиями дополнительно дорисовываются на 2D-слое.
-  renderGL(ctx, view, camera, state) {
+  // Полностью WebGL2-рендер: terrain, все спрайты (ресурсы/здания/юниты/эффекты)
+  // в глубинной сортировке, цветные фигуры UI и виньетка — один canvas без 2D-слоя.
+  renderGL(view, camera, state) {
     const renderStart = performance.now();
     renderStats.terrainMs = 0;
     renderStats.buildMs = 0;
@@ -2177,6 +2182,7 @@ export class WorldRenderer {
     renderStats.scaledMisses = 0;
     renderStats.scaledMs = 0;
 
+    const gl = this.glScene;
     const zoom = camera.zoom;
     setRenderPixelScale(view.dpr * zoom);
     renderStats.pixelScale = view.dpr * zoom;
@@ -2184,18 +2190,13 @@ export class WorldRenderer {
     renderStats.totalBuildings = this.world.buildings.length;
     renderStats.totalUnits = this.world.units.length;
 
-    // Синхронизация terrain с GPU: полная загрузка или только затронутые чанки.
     const terrainStart = performance.now();
     if (this.terrainGlFullDirty) {
-      this.glScene.setTerrain(this.terrain);
+      gl.setTerrain(this.terrain);
       this.terrainGlFullDirty = false;
       this.terrainGlDirtyTiles.length = 0;
     } else if (this.terrainGlDirtyTiles.length) {
-      this.glScene.updateTerrainTiles(
-        this.terrain,
-        this.terrainGlDirtyTiles,
-        this.offsetX
-      );
+      gl.updateTerrainTiles(this.terrain, this.terrainGlDirtyTiles, this.offsetX);
       this.terrainGlDirtyTiles.length = 0;
     }
     renderStats.terrainMs = performance.now() - terrainStart;
@@ -2218,10 +2219,7 @@ export class WorldRenderer {
     const lastResource =
       this.world.resourceNodes[this.world.resourceNodes.length - 1]?.id || 0;
     const resourceSignature = `${this.world.resourceNodes.length}:${this.world.terrainVersion}:${firstResource}:${lastResource}`;
-    if (
-      !this.resourceDrawables ||
-      resourceSignature !== this.resourceSignature
-    ) {
+    if (!this.resourceDrawables || resourceSignature !== this.resourceSignature) {
       this.resourceDrawables = createResourceDrawables(this.world);
       this.resourceSignature = resourceSignature;
     }
@@ -2270,8 +2268,7 @@ export class WorldRenderer {
         unit,
         depth:
           (unit.x + unit.y) / SUB +
-          (state.selected.has(unit.id) ? 10000 : 0),
-        screen: point
+          (state.selected.has(unit.id) ? 10000 : 0)
       });
     }
 
@@ -2288,222 +2285,55 @@ export class WorldRenderer {
     renderStats.buildMs = performance.now() - buildStart;
 
     const sceneStart = performance.now();
-    const glResources = [];
-    for (const resource of visibleResources) {
-      if (resource.type === "fish") continue;
-      if (resource.type === "tree" && resource.node?.depleted) continue;
-      glResources.push(resource);
-    }
-    glResources.sort((first, second) => first.depth - second.depth);
+    const groundBatch = this.groundBatch || (this.groundBatch = new ShapeBatch());
+    const midBatch = this.midBatch || (this.midBatch = new ShapeBatch());
+    const uiBatch = this.uiBatch || (this.uiBatch = new ShapeBatch());
+    groundBatch.reset();
+    midBatch.reset();
+    uiBatch.reset();
 
-    const sprites = [];
-    const shadows = [];
-    const sceneryBoxes = new Map();
-    const TREE_SHADOW = [38 / 255, 58 / 255, 26 / 255, 0.18];
-    const BERRY_SHADOW = [38 / 255, 58 / 255, 26 / 255, 0.16];
-    for (const resource of glResources) {
-      const point = pointAt(resource.tx, resource.ty, this.offsetX);
-      let key = null;
-      let height = 0;
-      let anchorY = 0;
-      let flip = false;
-      if (resource.type === "tree") {
-        key = "resource/tree";
-        const scale = resource.scale;
-        const tx = resource.node?.tx ?? 0;
-        const ty = resource.node?.ty ?? 0;
-        const jitter = 0.94 + hash2(tx * 13 + 1, ty * 17 + 2) * 0.12;
-        height = 112 * scale * jitter;
-        const baseY = point.y + 3;
-        anchorY = baseY;
-        flip = hash2(tx * 7 + 3, ty * 11 + 5) >= 0.5;
-        shadows.push({
-          x: point.x,
-          y: baseY + 1,
-          rx: height * 0.3,
-          ry: height * 0.1,
-          color: TREE_SHADOW
-        });
-      } else if (resource.type === "rock") {
-        key = "resource/rock";
-        height = 28 * resource.scale;
-        anchorY = point.y + TILE_H / 2 - 1;
-      } else if (resource.type === "berry") {
-        key = "resource/berry";
-        height = 26 * resource.scale;
-        anchorY = point.y + 3;
-        shadows.push({
-          x: point.x,
-          y: point.y + 4,
-          rx: 11 * resource.scale,
-          ry: 4.2 * resource.scale,
-          color: BERRY_SHADOW
-        });
-      } else if (resource.type === "resource") {
-        key = resource.kind === "gold" ? "resource/gold" : "resource/iron";
-        height = 30;
-        anchorY = point.y + TILE_H / 2 - 1;
-      } else {
-        continue;
-      }
-      const box = getArtBox(key);
-      const img = getArt(key);
-      if (!img || !box) continue;
-      const imgW = img.naturalWidth || box.w;
-      const imgH = img.naturalHeight || box.h;
-      const width = height * (box.cw / box.ch);
-      const left = point.x - width / 2;
-      const top = anchorY - height;
-      sprites.push({
-        key,
-        left,
-        top,
-        w: width,
-        h: height,
-        u0: box.x / imgW,
-        u1: (box.x + box.cw) / imgW,
-        v0: box.y / imgH,
-        v1: (box.y + box.ch) / imgH,
-        flip
-      });
-      sceneryBoxes.set(resource, {
-        left,
-        right: left + width,
-        top,
-        bottom: anchorY + 2
-      });
-    }
-
-    this.glScene.render(view, camera, this.offsetX, sprites, shadows);
-    renderStats.sceneMs = performance.now() - sceneStart;
-
-    // 2D-оверлей: фон прозрачный, поверх WebGL-слоя.
-    const overlayStart = performance.now();
-    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
-    ctx.clearRect(0, 0, view.width, view.height);
-    const offsetScreenX = view.width / 2 - (camera.x + this.offsetX) * zoom;
-    const offsetScreenY = view.height / 2 - camera.y * zoom;
-    ctx.setTransform(
-      view.dpr * zoom,
-      0,
-      0,
-      view.dpr * zoom,
-      view.dpr * offsetScreenX,
-      view.dpr * offsetScreenY
-    );
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "low";
+    const sceneSprites = [];
+    const effectSprites = [];
 
     for (const unit of this.world.units) {
       if (unit.hidden) continue;
-      if (state.selected.has(unit.id)) drawPath(ctx, unit, this.offsetX);
+      if (state.selected.has(unit.id)) {
+        addPathShapes(groundBatch, unit, this.offsetX);
+      }
     }
+
+    const entries = [];
+    for (const resource of visibleResources) entries.push(resource);
+    for (const building of visibleBuildings) entries.push(building);
+    for (const unitObject of visibleUnits) entries.push(unitObject);
+    entries.sort((first, second) => first.depth - second.depth);
 
     const occluding = findOccludingBuildings(this.world, this.offsetX);
-
-    // Габариты зданий/юнитов для проверки, какие деревья/ресурсы должны
-    // перекрывать их и поэтому дорисовываются на 2D-слое.
-    const blockerBoxes = [];
-    for (const building of visibleBuildings) {
-      const center = pointAt(
-        building.tx + building.w / 2,
-        building.ty + building.h / 2,
-        this.offsetX
-      );
-      const rx = ((building.w + building.h) * TILE_W) / 4;
-      let left = center.x - rx * 0.9;
-      let right = center.x + rx * 0.9;
-      let top = center.y - 160;
-      let bottom = center.y + rx * 0.5 + 10;
-      const art = buildingSprite(building);
-      if (art) {
-        const artScale = BUILDING_ART_SCALE[building.kind] ?? 1;
-        const front =
-          artScale !== 1
-            ? {
-                x: center.x,
-                y: center.y + (((building.w + building.h) * TILE_H) / 4) * artScale
-              }
-            : pointAt(building.tx + building.w, building.ty + building.h, this.offsetX);
-        left = Math.min(left, front.x - art.w / 2);
-        right = Math.max(right, front.x + art.w / 2);
-        top = Math.min(top, front.y + 6 - art.h);
-        bottom = Math.max(bottom, front.y + 6);
-      }
-      blockerBoxes.push({ depth: building.depth, left, right, top, bottom });
-    }
-    for (const unitObject of visibleUnits) {
-      const screen = unitObject.screen;
-      blockerBoxes.push({
-        depth: unitObject.depth,
-        left: screen.x - 45,
-        right: screen.x + 45,
-        top: screen.y - 90,
-        bottom: screen.y + 15
-      });
-    }
-
-    const overlayDrawables = [];
-    for (const building of visibleBuildings) overlayDrawables.push(building);
-    for (const unitObject of visibleUnits) overlayDrawables.push(unitObject);
-    for (const resource of visibleResources) {
-      if (resource.type === "fish") overlayDrawables.push(resource);
-    }
-    for (const resource of glResources) {
-      const box = sceneryBoxes.get(resource);
-      if (!box) continue;
-      let blocking = false;
-      for (const blocker of blockerBoxes) {
-        if (resource.depth <= blocker.depth) continue;
-        if (
-          box.right < blocker.left ||
-          box.left > blocker.right ||
-          box.bottom < blocker.top ||
-          box.top > blocker.bottom
-        ) {
-          continue;
-        }
-        blocking = true;
-        break;
-      }
-      if (blocking) overlayDrawables.push(resource);
-    }
-    overlayDrawables.sort((first, second) => first.depth - second.depth);
-
-    for (const object of overlayDrawables) {
-      if (object.type === "building") {
-        let alpha = buildingConstructionAlpha(object);
-        if (occluding.has(object.id)) alpha = Math.min(alpha, 0.65);
-        ctx.globalAlpha = alpha;
-        drawBuilding(ctx, object, this.offsetX, ownerColor(this.world, object.owner));
-        ctx.globalAlpha = 1;
-        if (object.progress < BUILD_PROGRESS_MAX) {
-          drawBuildingProgress(ctx, object, this.offsetX);
-        }
-      } else if (object.type === "unit") {
-        drawUnit(
-          ctx,
-          object,
-          this.offsetX,
-          state.selected.has(object.unit.id),
-          ownerColor(this.world, object.unit.owner),
+    for (const item of entries) {
+      if (item.type === "unit") {
+        addUnitToScene(
+          item.unit,
+          state.selected.has(item.unit.id),
           state.now,
-          this.world
+          this.world,
+          this.offsetX,
+          sceneSprites,
+          groundBatch
         );
-      } else if (object.type === "tree") {
-        drawTree(ctx, object, this.offsetX, true);
-      } else if (object.type === "rock") {
-        drawRock(ctx, object, this.offsetX);
-      } else if (object.type === "berry") {
-        drawBerry(ctx, object, this.offsetX, true);
-      } else if (object.type === "fish") {
-        drawFish(ctx, object, this.offsetX, state.now);
-      } else if (object.type === "resource") {
-        drawResource(ctx, object, this.offsetX);
+      } else if (item.type === "building") {
+        addBuildingToScene(
+          item,
+          this.world,
+          occluding,
+          this.offsetX,
+          sceneSprites,
+          groundBatch
+        );
+      } else if (item.type === "fish") {
+        addFishToScene(item, state.now, this.offsetX, sceneSprites, groundBatch);
+      } else {
+        addResourceToScene(item, this.offsetX, sceneSprites, groundBatch);
       }
-    }
-    for (const resource of visibleResources) {
-      drawNodeStatus(ctx, resource, this.offsetX);
     }
 
     for (const building of this.world.buildings) {
@@ -2512,43 +2342,86 @@ export class WorldRenderer {
         building.owner === state.localSeat &&
         BUILDING_DEFS[building.kind]?.trains?.length
       ) {
-        drawRallyMarker(
-          ctx,
+        addRallyMarkerShapes(
+          midBatch,
           building,
           this.offsetX,
           ownerColor(this.world, building.owner)
         );
       }
     }
+    addHealthBars(midBatch, this.world, state, this.offsetX);
 
-    drawHealthBars(ctx, this.world, state, this.offsetX);
-    drawEffects(ctx, this.world.effects, this.offsetX, this.world);
+    for (const building of visibleBuildings) {
+      if (building.progress < BUILD_PROGRESS_MAX) {
+        addBuildingProgressShapes(uiBatch, building, this.offsetX);
+      }
+    }
+    for (const resource of visibleResources) {
+      addNodeStatusShapes(uiBatch, resource, this.offsetX);
+    }
+
+    addEffectsGL(
+      this.world.effects,
+      this.offsetX,
+      this.world,
+      effectSprites,
+      uiBatch
+    );
 
     if (state.selectedResourceId) {
-      const node = this.world.resourceNodes.find((item) => item.id === state.selectedResourceId);
-      if (node) drawResourceSelection(ctx, node, this.offsetX, zoom);
+      const node = this.world.resourceNodes.find(
+        (item) => item.id === state.selectedResourceId
+      );
+      if (node) addResourceSelectionShapes(uiBatch, node, this.offsetX, zoom);
     }
-
     if (state.selectedTile) {
-      drawTileSelection(ctx, state.selectedTile, this.offsetX, zoom);
+      addTileSelectionShapes(uiBatch, state.selectedTile, this.offsetX, zoom);
     }
-
     if (state.selectedBuildingId) {
-      const building = this.world.buildings.find((item) => item.id === state.selectedBuildingId);
-      if (building) drawBuildingSelection(ctx, building, this.offsetX);
+      const building = this.world.buildings.find(
+        (item) => item.id === state.selectedBuildingId
+      );
+      if (building) addBuildingSelectionShapes(uiBatch, building, this.offsetX);
     }
-
     if (state.placement) {
-      drawPlacementGhost(ctx, state.placement, this.offsetX, zoom);
+      addPlacementGhostShapes(uiBatch, state.placement, this.offsetX, zoom);
     }
+    if (state.hover) {
+      addHoverShapes(uiBatch, state.hover, this.offsetX, zoom);
+    }
+    if (state.marker) {
+      addMarkerShapes(uiBatch, state.marker, this.offsetX, state.now);
+    }
+    if (state.selectionRect) {
+      addSelectionBoxShapes(
+        uiBatch,
+        view,
+        camera,
+        this.offsetX,
+        zoom,
+        state.selectionRect
+      );
+    }
+    renderStats.overlayMs = performance.now() - sceneStart;
 
-    if (state.hover) this.drawHover(ctx, state.hover, zoom);
-    if (state.marker) drawMarker(ctx, state.marker, this.offsetX, state.now);
-    renderStats.overlayMs = performance.now() - overlayStart;
+    const glStart = performance.now();
+    gl.beginFrame(view, camera, this.offsetX);
+    gl.drawTerrain(view, camera, this.offsetX);
+    gl.drawShapes(groundBatch);
+    gl.drawSprites(sceneSprites);
+    gl.drawShapes(midBatch);
+    gl.drawSprites(effectSprites);
+    gl.drawShapes(uiBatch);
+    gl.drawVignette();
+    renderStats.sceneMs = performance.now() - glStart;
+    const glStats = gl.getFrameStats();
+    renderStats.glUploads = glStats.uploads;
+    renderStats.glUploadMs = glStats.uploadMs;
+    renderStats.glUploadMB = glStats.uploadMB;
+    renderStats.glDrawCalls = glStats.drawCalls;
+    renderStats.glTextureMB = glStats.textureMB;
 
-    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
-    if (state.selectionRect) drawSelectionBox(ctx, view, state.selectionRect);
-    renderStats.vignetteMs = 0;
     renderStats.unitCacheEntries = unitTintCache.map.size;
     renderStats.unitCacheBytes = unitTintCache.bytes;
     renderStats.buildingCacheEntries = buildingTintCache.map.size;
@@ -2556,5 +2429,928 @@ export class WorldRenderer {
     renderStats.scaledCacheEntries = scaledSpriteCache.map.size;
     renderStats.scaledCacheBytes = scaledSpriteCache.bytes;
     renderStats.totalMs = performance.now() - renderStart;
+  }
+}
+
+const MOUNTED_SET = new Set(["lightCavalry", "horseArcher", "knight"]);
+
+// Правила перекраски в фрагментном шейдере (совпадают с unitClothPixel /
+// правилами зданий из прежнего 2D-рендера, но без масок и getImageData).
+const BUILDING_TINT_RULE = {
+  id: "building",
+  hueMin: 185,
+  hueMax: 265,
+  satMin: 0.35,
+  satMax: 99,
+  valMin: 0.12,
+  valMax: 99,
+  kScale: 1 / 0.62,
+  kMin: 0,
+  kMax: 10
+};
+const TINT_RULE_GREEN = {
+  id: "unit-green",
+  hueMin: 70,
+  hueMax: 190,
+  satMin: 0.12,
+  satMax: 99,
+  valMin: 0.08,
+  valMax: 99,
+  kScale: 2,
+  kMin: 0.28,
+  kMax: 1.5
+};
+const TINT_RULE_STEEL = {
+  id: "unit-steel",
+  hueMin: 185,
+  hueMax: 265,
+  satMin: 0.3,
+  satMax: 99,
+  valMin: 0.25,
+  valMax: 99,
+  kScale: 2,
+  kMin: 0.28,
+  kMax: 1.5
+};
+const TINT_RULE_VILLAGER = {
+  id: "unit-villager",
+  hueMin: 10,
+  hueMax: 48,
+  satMin: 0.24,
+  satMax: 0.68,
+  valMin: 0.18,
+  valMax: 0.6,
+  kScale: 2,
+  kMin: 0.28,
+  kMax: 1.5
+};
+
+function unitTintRule(unitType) {
+  if (
+    unitType === "archer" ||
+    unitType === "militia" ||
+    unitType === "lightCavalry" ||
+    unitType === "horseArcher"
+  ) {
+    return TINT_RULE_GREEN;
+  }
+  if (unitType === "swordsman" || unitType === "knight") return TINT_RULE_STEEL;
+  if (unitType === "villager") return TINT_RULE_VILLAGER;
+  return null;
+}
+
+function pushSpriteFromBox(sprites, key, dx, dy, height, options = {}) {
+  const img = getArt(key);
+  const box = getArtBox(key);
+  if (!img || !box) return false;
+  const imgW = img.naturalWidth || box.w;
+  const imgH = img.naturalHeight || box.h;
+  const width = options.width ?? height * (box.cw / box.ch);
+  let u0 = box.x / imgW;
+  let u1 = (box.x + box.cw) / imgW;
+  const v0 = box.y / imgH;
+  const v1 = (box.y + box.ch) / imgH;
+  if (options.flip) {
+    const tmp = u0;
+    u0 = u1;
+    u1 = tmp;
+  }
+  sprites.push({
+    key,
+    useTint: false,
+    color: [1, 1, 1],
+    left: dx,
+    top: dy,
+    w: width,
+    h: height,
+    u0,
+    u1,
+    v0,
+    v1,
+    alpha: options.alpha === undefined ? 1 : options.alpha
+  });
+  return true;
+}
+
+function pushSheetSprite(
+  sprites,
+  key,
+  colorHex,
+  frame,
+  dir,
+  targetW,
+  targetH,
+  dx,
+  dy,
+  alpha = 1,
+  rule = null
+) {
+  const img = getArt(key);
+  const box = getArtBox(key);
+  if (!img || !box?.frameW) return false;
+  const imgW = img.naturalWidth || box.w;
+  const imgH = img.naturalHeight || box.h;
+  const fw = box.frameW;
+  const fh = box.frameH;
+  sprites.push({
+    key,
+    useTint: Boolean(rule),
+    rule,
+    color: colorToRgb(colorHex),
+    left: dx,
+    top: dy,
+    w: targetW,
+    h: targetH,
+    u0: (frame * fw) / imgW,
+    u1: (frame * fw + fw) / imgW,
+    v0: (dir * fh) / imgH,
+    v1: (dir * fh + fh) / imgH,
+    alpha
+  });
+  return true;
+}
+
+function addResourceToScene(resource, offsetX, sprites, groundBatch) {
+  const point = pointAt(resource.tx, resource.ty, offsetX);
+  if (resource.type === "tree") {
+    if (resource.node?.depleted) return;
+    const scale = resource.scale;
+    const tx = resource.node?.tx ?? 0;
+    const ty = resource.node?.ty ?? 0;
+    const jitter = 0.94 + hash2(tx * 13 + 1, ty * 17 + 2) * 0.12;
+    const height = 112 * scale * jitter;
+    const baseY = point.y + 3;
+    groundBatch.ellipseFill(
+      point.x,
+      baseY + 1,
+      height * 0.3,
+      height * 0.1,
+      "rgba(38, 58, 26, 0.18)",
+      16
+    );
+    const box = getArtBox("resource/tree");
+    if (!box) return;
+    const width = height * (box.cw / box.ch);
+    const flip = hash2(tx * 7 + 3, ty * 11 + 5) >= 0.5;
+    pushSpriteFromBox(
+      sprites,
+      "resource/tree",
+      point.x - width / 2,
+      baseY - height,
+      height,
+      { flip }
+    );
+  } else if (resource.type === "rock") {
+    const height = 28 * resource.scale;
+    const box = getArtBox("resource/rock");
+    if (!box) return;
+    const width = height * (box.cw / box.ch);
+    pushSpriteFromBox(
+      sprites,
+      "resource/rock",
+      point.x - width / 2,
+      point.y + TILE_H / 2 - 1 - height,
+      height
+    );
+  } else if (resource.type === "berry") {
+    const height = 26 * resource.scale;
+    groundBatch.ellipseFill(
+      point.x,
+      point.y + 4,
+      11 * resource.scale,
+      4.2 * resource.scale,
+      "rgba(38, 58, 26, 0.16)",
+      14
+    );
+    const box = getArtBox("resource/berry");
+    if (!box) return;
+    const width = height * (box.cw / box.ch);
+    pushSpriteFromBox(
+      sprites,
+      "resource/berry",
+      point.x - width / 2,
+      point.y + 3 - height,
+      height
+    );
+  } else if (resource.type === "resource") {
+    const key = resource.kind === "gold" ? "resource/gold" : "resource/iron";
+    const box = getArtBox(key);
+    if (!box) return;
+    const height = 30;
+    const width = height * (box.cw / box.ch);
+    pushSpriteFromBox(
+      sprites,
+      key,
+      point.x - width / 2,
+      point.y + TILE_H / 2 - 1 - height,
+      height
+    );
+  }
+}
+
+function addFishToScene(resource, now, offsetX, sprites, groundBatch) {
+  const point = pointAt(resource.tx, resource.ty, offsetX);
+  const scale = resource.scale;
+  const nodeId = resource.node?.id || 0;
+  const dir = nodeId % 2 === 1 ? -1 : 1;
+  const waterline = point.y + 1;
+  const period = 3600;
+  const jumpStart = 1000;
+  const jumpDuration = 1200;
+  const cycle = (now + nodeId * 1370) % period;
+  const jumpProgress = (cycle - jumpStart) / jumpDuration;
+  const u = Math.max(0, Math.min(1, jumpProgress));
+  const jumping = jumpProgress > 0 && jumpProgress < 1;
+  const edgeX = 14 * scale * dir;
+  const startX = point.x - edgeX;
+  const endX = point.x + edgeX;
+
+  const addRipples = (x, age, duration) => {
+    if (age < 0 || age > duration) return;
+    const progress = age / duration;
+    for (let ring = 0; ring < 2; ring++) {
+      const p = Math.min(1, progress + ring * 0.18);
+      const alpha = (1 - p) * (1 - progress * 0.4) * 0.55;
+      groundBatch.ellipseStroke(
+        x,
+        waterline + 1,
+        (3 + p * 7) * scale,
+        (1.2 + p * 2.8) * scale,
+        1,
+        `rgba(225, 246, 255, ${alpha})`,
+        16
+      );
+    }
+  };
+  addRipples(startX, cycle - jumpStart, 520);
+  addRipples(endX, cycle - (jumpStart + jumpDuration), 680);
+  for (const x of [startX, endX]) {
+    const idle = (now * 0.00045 + x * 0.01 + nodeId * 0.17) % 1;
+    const alpha = (1 - idle) * 0.16;
+    groundBatch.ellipseStroke(
+      x,
+      waterline + 1,
+      (3 + idle * 6) * scale,
+      (1.1 + idle * 2.2) * scale,
+      1,
+      `rgba(220, 245, 255, ${alpha})`,
+      16
+    );
+  }
+  if (!jumping) return;
+  const img = getArt("resource/fish");
+  const box = getArtBox("resource/fish");
+  if (!img || !box) return;
+  const jump = Math.sin(Math.PI * u);
+  const x = startX + (endX - startX) * u;
+  const centerY = waterline + 4 * scale - jump * 13 * scale;
+  const angle = -0.75 + u * 1.5;
+  const height = 6 * scale;
+  const width = height * (box.cw / box.ch);
+  const hw = width / 2;
+  const hh = height / 2;
+  const cs = Math.cos(angle);
+  const sn = Math.sin(angle);
+  const xf = (lu, lv) => {
+    const px = -lu;
+    const py = lv;
+    return {
+      x: x + dir * (cs * px - sn * py),
+      y: centerY + (sn * px + cs * py)
+    };
+  };
+  const TL = xf(-hw, -hh);
+  const TR = xf(hw, -hh);
+  const BL = xf(-hw, hh);
+  const BR = xf(hw, hh);
+  const imgW = img.naturalWidth || box.w;
+  const imgH = img.naturalHeight || box.h;
+  sprites.push({
+    key: "resource/fish",
+    useTint: false,
+    color: [1, 1, 1],
+    corners: [TL.x, TL.y, TR.x, TR.y, BL.x, BL.y, BR.x, BR.y],
+    u0: box.x / imgW,
+    u1: (box.x + box.cw) / imgW,
+    v0: box.y / imgH,
+    v1: (box.y + box.ch) / imgH,
+    alpha: 1
+  });
+}
+
+function addBuildingToScene(building, world, occluding, offsetX, sprites, groundBatch) {
+  const art = buildingSprite(building);
+  const center = pointAt(
+    building.tx + building.w / 2,
+    building.ty + building.h / 2,
+    offsetX
+  );
+  const rx = ((building.w + building.h) * TILE_W) / 4;
+  const artScale = BUILDING_ART_SCALE[building.kind] ?? 1;
+  groundBatch.ellipseFill(
+    center.x,
+    center.y + 4,
+    rx * 0.8 * artScale,
+    rx * 0.4 * artScale,
+    "rgba(0, 0, 0, 0.2)",
+    20
+  );
+  if (!art) return;
+  const front =
+    artScale !== 1
+      ? {
+          x: center.x,
+          y: center.y + (((building.w + building.h) * TILE_H) / 4) * artScale
+        }
+      : pointAt(
+          building.tx + building.w,
+          building.ty + building.h,
+          offsetX
+        );
+  const key = art.key;
+  const img = getArt(key);
+  const box = getArtBox(key);
+  if (!img || !box) return;
+  const imgW = img.naturalWidth || box.w;
+  const imgH = img.naturalHeight || box.h;
+  let alpha = buildingConstructionAlpha(building);
+  if (occluding.has(building.id)) alpha = Math.min(alpha, 0.65);
+  const anchorY = front.y + 6;
+  sprites.push({
+    key,
+    useTint: true,
+    rule: BUILDING_TINT_RULE,
+    color: colorToRgb(ownerColor(world, building.owner)),
+    left: front.x - art.w / 2,
+    top: anchorY - art.h,
+    w: art.w,
+    h: art.h,
+    u0: box.x / imgW,
+    u1: (box.x + box.cw) / imgW,
+    v0: box.y / imgH,
+    v1: (box.y + box.ch) / imgH,
+    alpha
+  });
+}
+
+function resolveUnitForScene(unit, selected, now, world, offsetX) {
+  const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
+  const mounted = MOUNTED_SET.has(unit.type);
+  const scale = mounted ? 1.15 : 1;
+  const moving =
+    Boolean(unit.moving) ||
+    (Array.isArray(unit.path) && unit.pathIndex < unit.path.length);
+  const taskType =
+    typeof unit.task === "string" ? unit.task : unit.task?.type || null;
+  const attackTask = taskType === "attack" || (unit.cooldown || 0) > 0;
+  const attacking = !moving && attackTask;
+  const attackingWalk =
+    moving && taskType === "attack" && (unit.cooldown || 0) > 0;
+
+  let dir = unitFacing.get(unit.id) ?? 0;
+  const prev = unitPrevPos.get(unit.id);
+  if (prev) {
+    const dx = unit.x - prev.x;
+    const dy = unit.y - prev.y;
+    if (Math.abs(dx) + Math.abs(dy) > 0.002) {
+      const sx = dx - dy;
+      const sy = dx + dy;
+      if (Math.abs(sx) + Math.abs(sy) > 0.0001) {
+        const angle = Math.atan2(sy, sx);
+        dir = ((Math.round((Math.PI / 2 - angle) / (Math.PI / 4)) % 8) + 8) % 8;
+        unitFacing.set(unit.id, dir);
+      }
+    }
+  }
+  unitPrevPos.set(unit.id, { x: unit.x, y: unit.y });
+
+  if (moving && Array.isArray(unit.path) && unit.pathIndex < unit.path.length) {
+    const next = unit.path[unit.pathIndex];
+    const dx = next.x - unit.x;
+    const dy = next.y - unit.y;
+    if (Math.abs(dx) + Math.abs(dy) > 0.0001) {
+      const sx = dx - dy;
+      const sy = dx + dy;
+      const angle = Math.atan2(sy, sx);
+      dir = ((Math.round((Math.PI / 2 - angle) / (Math.PI / 4)) % 8) + 8) % 8;
+      unitFacing.set(unit.id, dir);
+    }
+  }
+
+  const hasSheet = (name) => {
+    const sheetKey = `anim/${unit.type}/${name}`;
+    const sheet = getArt(sheetKey);
+    if (!sheet) {
+      if (getArtBox(sheetKey)) requestArt(sheetKey);
+      return false;
+    }
+    return Boolean(getArtBox(sheetKey)?.frameW > 0);
+  };
+
+  const work =
+    unit.work !== undefined
+      ? unit.work
+        ? { action: unit.work, x: unit.workX, y: unit.workY }
+        : null
+      : world
+        ? getUnitWork(world, unit)
+        : null;
+  if (work && !moving && work.x != null && work.y != null) {
+    const dx = work.x - unit.x / SUB;
+    const dy = work.y - unit.y / SUB;
+    if (Math.abs(dx) + Math.abs(dy) > 0.0001) {
+      const sx = dx - dy;
+      const sy = dx + dy;
+      const angle = Math.atan2(sy, sx);
+      dir = ((Math.round((Math.PI / 2 - angle) / (Math.PI / 4)) % 8) + 8) % 8;
+      unitFacing.set(unit.id, dir);
+    }
+  }
+
+  const carriage =
+    unit.type === "villager" && (unit.carry || 0) > 0 && hasSheet("carry");
+  let animKind = "walk";
+  if (attacking) animKind = "attack";
+  else if (attackingWalk) animKind = "attack_walk";
+  else if (moving) animKind = carriage ? "carry" : "walk";
+  else if (work && hasSheet(work.action)) animKind = work.action;
+  else if (carriage) animKind = "carry";
+  if (!hasSheet(animKind)) {
+    if (animKind === "attack_walk" && hasSheet("walk")) animKind = "walk";
+    else if (hasSheet("attack")) animKind = "attack";
+    else animKind = "walk";
+  }
+  const key = `anim/${unit.type}/${animKind}`;
+  const sheet = getArt(key);
+  const box = getArtBox(key);
+  const sheetReady = Boolean(sheet && box?.frameW > 0);
+  let frame = 0;
+  let targetH = 0;
+  let targetW = 0;
+  if (sheetReady) {
+    const frames = box.frames || 1;
+    const fps = box.fps || 8;
+    const animated = moving || attacking || Boolean(work);
+    frame = animated
+      ? Math.floor(now / (1000 / fps) + unit.id * 0.37) % frames
+      : 0;
+    const fw = box.frameW;
+    const fh = box.frameH;
+    const bodyH = box.bodyH || fh;
+    targetH = (mounted ? 46 : 32) * (fh / bodyH);
+    targetW = targetH * (fw / fh);
+  }
+  const staticArt = spriteLayoutByHeight(`unit/${unit.type}`, mounted ? 46 : 32);
+  const bob = moving ? Math.sin(now * 0.02 + unit.id) * 1.2 : 0;
+  return {
+    point,
+    mounted,
+    scale,
+    dir,
+    key,
+    box,
+    sheetReady,
+    frame,
+    targetW,
+    targetH,
+    staticArt,
+    bob
+  };
+}
+
+function addUnitToScene(unit, selected, now, world, offsetX, sprites, groundBatch) {
+  const info = resolveUnitForScene(unit, selected, now, world, offsetX);
+  if (selected) {
+    groundBatch.ellipseStroke(
+      info.point.x,
+      info.point.y,
+      9 * info.scale,
+      4.5 * info.scale,
+      2,
+      "rgba(255, 224, 138, 0.95)",
+      24
+    );
+  }
+  const color = ownerColor(world, unit.owner);
+  if (info.sheetReady) {
+    const added = pushSheetSprite(
+      sprites,
+      info.key,
+      color,
+      info.frame,
+      info.dir,
+      info.targetW,
+      info.targetH,
+      info.point.x - info.targetW / 2,
+      info.point.y + 3 - info.targetH,
+      1,
+      unitTintRule(unit.type)
+    );
+    if (added) return;
+  }
+  if (info.staticArt && info.staticArt.img) {
+    const art = info.staticArt;
+    const imgW = art.img.naturalWidth || art.box.w;
+    const imgH = art.img.naturalHeight || art.box.h;
+    sprites.push({
+      key: `unit/${unit.type}`,
+      useTint: false,
+      color: [1, 1, 1],
+      left: info.point.x - art.w / 2,
+      top: info.point.y + 3 + info.bob - art.h,
+      w: art.w,
+      h: art.h,
+      u0: art.box.x / imgW,
+      u1: (art.box.x + art.box.cw) / imgW,
+      v0: art.box.y / imgH,
+      v1: (art.box.y + art.box.ch) / imgH,
+      alpha: 1
+    });
+  }
+}
+
+function addPathShapes(batch, unit, offsetX) {
+  if (!Array.isArray(unit.path) || unit.path.length === 0) return;
+  const points = [pointAt(unit.x / SUB, unit.y / SUB, offsetX)];
+  for (let index = unit.pathIndex; index < unit.path.length; index++) {
+    const waypoint = unit.path[index];
+    points.push(pointAt(waypoint.x / SUB, waypoint.y / SUB, offsetX));
+  }
+  batch.dashedPolyline(points, 1.5, 4, 4, "rgba(255, 224, 138, 0.4)");
+}
+
+function addHealthBar(batch, x, y, width, ratio) {
+  const clamped = Math.max(0, Math.min(1, ratio));
+  batch.rect(x - width / 2, y, width, 4, "rgba(0, 0, 0, 0.7)");
+  const color =
+    clamped > 0.6 ? "#6fca5a" : clamped > 0.3 ? "#d8b44d" : "#c75a4a";
+  batch.rect(x - width / 2, y, width * clamped, 4, color);
+  batch.rectStroke(x - width / 2, y, width, 4, 0.7, "rgba(255, 255, 255, 0.35)");
+}
+
+function addHealthBars(batch, world, state, offsetX) {
+  for (const unit of world.units) {
+    if (unit.hidden) continue;
+    if (unit.hp >= unit.maxHp && !state.selected.has(unit.id)) continue;
+    const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
+    const mounted = MOUNTED_SET.has(unit.type);
+    addHealthBar(
+      batch,
+      point.x,
+      point.y - (mounted ? 50 : 36),
+      22,
+      unit.hp / unit.maxHp
+    );
+  }
+  for (const building of world.buildings) {
+    if (building.hp >= building.maxHp && state.selectedBuildingId !== building.id) continue;
+    const point = pointAt(
+      building.tx + building.w / 2,
+      building.ty + building.h / 2,
+      offsetX
+    );
+    const bodyHeight = buildingArtHeight(building);
+    const width = building.kind === "town" ? 58 : 40;
+    addHealthBar(
+      batch,
+      point.x,
+      point.y - bodyHeight - 6,
+      width,
+      building.hp / building.maxHp
+    );
+  }
+}
+
+function addRallyMarkerShapes(batch, building, offsetX, color) {
+  if (!building.rally) return;
+  const point = pointAt(
+    building.rally.x + 0.5,
+    building.rally.y + 0.5,
+    offsetX
+  );
+  batch.ellipseStroke(point.x, point.y + 2, 9, 4, 1, "rgba(255, 255, 255, 0.5)", 20);
+  batch.line(point.x, point.y + 2, point.x, point.y - 24, 2, "#3d2c1c");
+  batch.polygon(
+    [
+      { x: point.x, y: point.y - 24 },
+      { x: point.x + 11, y: point.y - 20 },
+      { x: point.x, y: point.y - 16 }
+    ],
+    color
+  );
+}
+
+function addNodeStatusShapes(batch, object, offsetX) {
+  const node = object.node;
+  if (!node) return;
+  const point = pointAt(object.tx, object.ty, offsetX);
+  if (node.tier === "rich" && !node.depleted) {
+    batch.ellipseStroke(
+      point.x,
+      point.y + 1,
+      12,
+      5,
+      1.5,
+      "rgba(226, 192, 107, 0.75)",
+      24
+    );
+  }
+  if (node.depleted && node.source !== "mine") {
+    batch.ellipseStroke(point.x, point.y + 1, 12, 5, 2, "rgba(220, 90, 70, 0.9)", 24);
+    const color = "rgba(240, 200, 120, 0.95)";
+    batch.rect(point.x - 1.2, point.y - 37, 2.4, 6, color);
+    batch.rect(point.x - 1.2, point.y - 29.5, 2.4, 2.6, color);
+    return;
+  }
+  if (!node.infinite && node.maxAmount > 0 && node.amount / node.maxAmount < 0.3) {
+    const ratio = Math.max(0, node.amount / node.maxAmount);
+    batch.rect(point.x - 9, point.y - 24, 18, 3, "rgba(0, 0, 0, 0.65)");
+    batch.rect(
+      point.x - 9,
+      point.y - 24,
+      18 * ratio,
+      3,
+      ratio > 0.15 ? "#d8b44d" : "#c75a4a"
+    );
+  }
+}
+
+function addBuildingProgressShapes(batch, building, offsetX) {
+  const point = pointAt(
+    building.tx + building.w / 2,
+    building.ty + building.h / 2,
+    offsetX
+  );
+  const width = 40;
+  const height = 5;
+  const y = point.y - buildingArtHeight(building) - 4;
+  batch.rect(point.x - width / 2, y, width, height, "rgba(0, 0, 0, 0.65)");
+  batch.rect(
+    point.x - width / 2,
+    y,
+    width * (building.progress / BUILD_PROGRESS_MAX),
+    height,
+    "#7fd05c"
+  );
+  batch.rectStroke(
+    point.x - width / 2,
+    y,
+    width,
+    height,
+    1,
+    "rgba(255, 255, 255, 0.45)"
+  );
+}
+
+function diamondPoints(x, y) {
+  return [
+    { x, y },
+    { x: x + TILE_W / 2, y: y + TILE_H / 2 },
+    { x, y: y + TILE_H },
+    { x: x - TILE_W / 2, y: y + TILE_H / 2 }
+  ];
+}
+
+function addResourceSelectionShapes(batch, node, offsetX, zoom) {
+  const point = tileToProjected(node.tx, node.ty);
+  const points = diamondPoints(point.x + offsetX, point.y);
+  batch.polygon(points, "rgba(255, 224, 138, 0.13)");
+  batch.polygonStroke(points, 2 / zoom, "rgba(255, 224, 138, 0.95)", true);
+}
+
+function addTileSelectionShapes(batch, tile, offsetX, zoom) {
+  const point = tileToProjected(tile.x, tile.y);
+  const points = diamondPoints(point.x + offsetX, point.y);
+  batch.polygon(points, "rgba(255, 224, 138, 0.08)");
+  batch.dashedPolyline(
+    points,
+    1.5 / zoom,
+    5 / zoom,
+    4 / zoom,
+    "rgba(255, 224, 138, 0.75)",
+    true
+  );
+}
+
+function addBuildingSelectionShapes(batch, building, offsetX) {
+  const top = pointAt(building.tx, building.ty, offsetX);
+  const right = pointAt(building.tx + building.w, building.ty, offsetX);
+  const bottom = pointAt(building.tx + building.w, building.ty + building.h, offsetX);
+  const left = pointAt(building.tx, building.ty + building.h, offsetX);
+  batch.polygonStroke(
+    [top, right, bottom, left],
+    2,
+    "rgba(255, 224, 138, 0.95)",
+    true
+  );
+}
+
+function addPlacementGhostShapes(batch, placement, offsetX, zoom) {
+  const fill = placement.valid
+    ? "rgba(120, 220, 120, 0.3)"
+    : "rgba(220, 90, 70, 0.32)";
+  const stroke = placement.valid
+    ? "rgba(160, 255, 160, 0.95)"
+    : "rgba(255, 120, 100, 0.95)";
+  for (let y = placement.ty; y < placement.ty + placement.h; y++) {
+    for (let x = placement.tx; x < placement.tx + placement.w; x++) {
+      const point = tileToProjected(x, y);
+      const points = diamondPoints(point.x + offsetX, point.y);
+      batch.polygon(points, fill);
+      batch.polygonStroke(points, 1.5 / zoom, stroke, true);
+    }
+  }
+}
+
+function addHoverShapes(batch, hover, offsetX, zoom) {
+  const point = tileToProjected(hover.x, hover.y);
+  const points = diamondPoints(point.x + offsetX, point.y);
+  batch.polygon(points, "rgba(255, 224, 138, 0.14)");
+  batch.polygonStroke(points, 2 / zoom, "rgba(255, 224, 138, 0.95)", true);
+}
+
+function addMarkerShapes(batch, marker, offsetX, now) {
+  const point = pointAt(marker.x / SUB, marker.y / SUB, offsetX);
+  const pulse = 0.5 + 0.5 * Math.sin(now * 0.012);
+  const color = marker.attack ? "255, 110, 90" : "255, 224, 138";
+  batch.ellipseStroke(
+    point.x,
+    point.y,
+    10 + pulse * 4,
+    5 + pulse * 2,
+    2,
+    `rgba(${color}, ${0.35 + pulse * 0.45})`,
+    24
+  );
+  batch.line(
+    point.x,
+    point.y - 4,
+    point.x,
+    point.y - 24,
+    2,
+    `rgba(${color}, 0.9)`
+  );
+  batch.polygon(
+    [
+      { x: point.x, y: point.y - 24 },
+      { x: point.x + 10, y: point.y - 20 },
+      { x: point.x, y: point.y - 16 }
+    ],
+    `rgba(${color}, 0.9)`
+  );
+}
+
+function addSelectionBoxShapes(batch, view, camera, offsetX, zoom, rectangle) {
+  const toWorldX = (cssX) =>
+    (cssX - view.width / 2) / zoom + camera.x + offsetX;
+  const toWorldY = (cssY) => (cssY - view.height / 2) / zoom + camera.y;
+  const x0 = toWorldX(rectangle.x);
+  const y0 = toWorldY(rectangle.y);
+  const x1 = toWorldX(rectangle.x + rectangle.w);
+  const y1 = toWorldY(rectangle.y + rectangle.h);
+  const width = x1 - x0;
+  const height = y1 - y0;
+  batch.rect(x0, y0, width, height, "rgba(255, 224, 138, 0.08)");
+  batch.dashedRect(
+    x0,
+    y0,
+    width,
+    height,
+    1 / zoom,
+    5 / zoom,
+    4 / zoom,
+    "rgba(255, 224, 138, 0.9)"
+  );
+}
+
+function addEffectsGL(effects, offsetX, world, effectSprites, uiBatch) {
+  for (const effect of effects) {
+    const point = pointAt(effect.x1 / SUB, effect.y1 / SUB, offsetX);
+    const target = pointAt(effect.x2 / SUB, effect.y2 / SUB, offsetX);
+    const alpha = Math.max(0.15, effect.ttl / 5);
+
+    if (effect.type === "unitDeath") {
+      const key = `anim/${effect.unitType}/death`;
+      const box = getArtBox(key);
+      const sheet = getArt(key);
+      if (!sheet) {
+        if (box) requestArt(key);
+        continue;
+      }
+      if (box?.maskExt && !getMask(key)) {
+        requestMask(key);
+        continue;
+      }
+      if (!box?.frameW) continue;
+      const frames = box.frames || 1;
+      const progress = 1 - Math.max(0, effect.ttl) / 14;
+      const frame = Math.max(0, Math.min(frames - 1, Math.floor(progress * frames)));
+      const mounted = MOUNTED_SET.has(effect.unitType);
+      const fw = box.frameW;
+      const fh = box.frameH;
+      const dir = unitFacing.get(effect.unitId) ?? 0;
+      const bodyH = box.bodyH || fh;
+      const targetH = (mounted ? 46 : 32) * (fh / bodyH);
+      const targetW = targetH * (fw / fh);
+      const color = world ? ownerColor(world, effect.owner) : "#4f7fc9";
+      pushSheetSprite(
+        effectSprites,
+        key,
+        color,
+        frame,
+        dir,
+        targetW,
+        targetH,
+        point.x - targetW / 2,
+        point.y + 3 - targetH,
+        1,
+        unitTintRule(effect.unitType)
+      );
+      continue;
+    }
+
+    if (effect.type === "firework") {
+      const particles = 10;
+      const progress = Math.max(0, 9 - effect.ttl);
+      const radius = 3 + progress * 3;
+      const stroke = `rgba(255, 224, 138, ${Math.max(0.1, effect.ttl / 9)})`;
+      const fill = `rgba(255, 246, 200, ${Math.max(0.15, effect.ttl / 9)})`;
+      for (let index = 0; index < particles; index++) {
+        const angle = (Math.PI * 2 * index) / particles + progress * 0.08;
+        const x = target.x + Math.cos(angle) * radius;
+        const y = target.y - 12 + Math.sin(angle) * radius * 0.7;
+        uiBatch.ellipseFill(x, y, 1.8, 1.8, fill, 8);
+        uiBatch.line(
+          x,
+          y,
+          target.x + Math.cos(angle) * (radius + 4),
+          target.y - 12 + Math.sin(angle) * (radius + 4) * 0.7,
+          1.5,
+          stroke
+        );
+      }
+      continue;
+    }
+
+    if (effect.type === "arrow") {
+      const art = getArt("effect/arrow");
+      const box = getArtBox("effect/arrow");
+      if (art && box) {
+        const progress = 1 - effect.ttl / 5;
+        const x = point.x + (target.x - point.x) * progress;
+        const y = point.y + (target.y - point.y) * progress - 14;
+        const angle = Math.atan2(target.y - point.y, target.x - point.x) + Math.PI / 4;
+        const height = 14;
+        const width = height * (box.cw / box.ch);
+        const left = -width / 2;
+        const top = 7 - height;
+        const right = width / 2;
+        const bottom = 7;
+        const cs = Math.cos(angle);
+        const sn = Math.sin(angle);
+        const xf = (lx, ly) => ({
+          x: x + cs * lx - sn * ly,
+          y: y + sn * lx + cs * ly
+        });
+        const TL = xf(left, top);
+        const TR = xf(right, top);
+        const BL = xf(left, bottom);
+        const BR = xf(right, bottom);
+        const imgW = art.naturalWidth || box.w;
+        const imgH = art.naturalHeight || box.h;
+        effectSprites.push({
+          key: "effect/arrow",
+          useTint: false,
+          color: [1, 1, 1],
+          corners: [TL.x, TL.y, TR.x, TR.y, BL.x, BL.y, BR.x, BR.y],
+          u0: box.x / imgW,
+          u1: (box.x + box.cw) / imgW,
+          v0: box.y / imgH,
+          v1: (box.y + box.ch) / imgH,
+          alpha
+        });
+        continue;
+      }
+      uiBatch.line(
+        point.x,
+        point.y - 14,
+        target.x,
+        target.y - 12,
+        1.5,
+        `rgba(255, 236, 170, ${alpha})`
+      );
+      continue;
+    }
+
+    const radius = 7 + (3 - effect.ttl) * 2;
+    uiBatch.ellipseStroke(
+      target.x,
+      target.y - 10,
+      radius,
+      radius,
+      2,
+      `rgba(255, 180, 120, ${alpha})`,
+      24
+    );
   }
 }

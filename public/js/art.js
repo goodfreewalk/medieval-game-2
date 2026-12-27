@@ -116,10 +116,7 @@ export function getMask(key) {
 // Запросить ленивую загрузку ассета (например, листа анимации) и его маски.
 export function requestArt(key) {
   if (ready && !meta.assets?.[key]) return Promise.resolve(null);
-  const box = meta.assets?.[key];
-  const promise = loadImage(key);
-  if (box?.maskExt) loadMask(key);
-  return promise;
+  return loadImage(key);
 }
 
 export function requestMask(key) {

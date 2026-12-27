@@ -182,6 +182,11 @@ export function createPerfLogger({ getBuild, getContext }) {
       },
       render: {
         glActive: renderStats.glActive || 0,
+        glUploads: renderStats.glUploads || 0,
+        glUploadMs: round1(renderStats.glUploadMs || 0),
+        glUploadMB: round1(renderStats.glUploadMB || 0),
+        glDrawCalls: renderStats.glDrawCalls || 0,
+        glTextureMB: round1(renderStats.glTextureMB || 0),
         bucket: renderStats.bucket,
         pixelScale: round1(renderStats.pixelScale * 100) / 100,
         terrainAvgMs: round1(batch.render.terrain / Math.max(1, frames)),
