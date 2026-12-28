@@ -13,7 +13,7 @@ import { TILE_W, TILE_H } from "./shared/constants.js";
 import { tileToProjected } from "./shared/iso.js";
 
 const CHUNK_SIZE = 256;
-const TEXTURE_BUDGET = 260 * 1024 * 1024;
+const TEXTURE_BUDGET = 340 * 1024 * 1024;
 const MAX_TEXTURE_SIDE = 2048;
 // Крупные листы анимаций готовим в фоне через createImageBitmap (без блокировки
 // кадра), затем загружаем в GPU по одной текстуре за кадр.
