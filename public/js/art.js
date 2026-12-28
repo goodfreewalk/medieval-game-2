@@ -109,6 +109,15 @@ export function getArtBox(key) {
   return meta.assets?.[key] || null;
 }
 
+// URL исходника по метаданным: позволяет крупным листам анимаций сразу
+// готовиться в Worker, не декодируя полный исходник на главном потоке.
+export function getArtUrl(key) {
+  const box = meta.assets?.[key];
+  if (!box) return null;
+  const ext = box.ext || "png";
+  return new URL(`${key}.${ext}`, BASE).href;
+}
+
 // Ключи базовых ассетов (всё, кроме ленивых листов анимаций и иконок):
 // их можно заранее загрузить в GPU, чтобы новые здания/ресурсы не давали
 // задержек при первом появлении на карте.

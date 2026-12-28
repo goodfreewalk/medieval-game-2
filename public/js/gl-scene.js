@@ -1,7 +1,14 @@
 // WebGL2-рендер всей сцены: terrain-чанки, батчинг спрайтов (ресурсы, здания,
 // юниты, эффекты), перекраска командным цветом в шейдере (без масок и canvas-
 // композитинга), цветные фигуры UI/выделений и виньетка — один canvas.
-import { getArt, getCoreAssetKeys, isArtReady } from "./art.js";
+import {
+  getArt,
+  getArtBox,
+  getArtUrl,
+  getCoreAssetKeys,
+  isArtReady,
+  requestArt
+} from "./art.js";
 import { TILE_W, TILE_H } from "./shared/constants.js";
 import { tileToProjected } from "./shared/iso.js";
 
@@ -11,6 +18,9 @@ const MAX_TEXTURE_SIDE = 2048;
 // Крупные листы анимаций готовим в фоне через createImageBitmap (без блокировки
 // кадра), затем загружаем в GPU по одной текстуре за кадр.
 const LARGE_TEXTURE_PIXELS = 1200000;
+// Держим в готовых ImageBitmap не больше двух текстур: иначе на телефоне
+// одновременно висят десятки мегабайт листов, пока Worker готовит следующие.
+const MAX_READY_PREPARED = 2;
 
 function compileShader(gl, type, source) {
   const shader = gl.createShader(type);
@@ -293,28 +303,67 @@ export class GLSceneRenderer {
 
   // Готова ли текстура к отрисовке в этом кадре. Для крупных листов при первом
   // обращении запускает фоновую подготовку и возвращает false — рендер покажет
-  // запасную анимацию/статичный спрайт вместо подвисания кадра.
-  isTextureReady(key) {
+  // статичный спрайт вместо подвисания кадра. Метаданных из meta.json достаточно:
+  // Worker сам скачивает, уменьшает и декодирует исходник вне главного потока.
+  isTextureReady(key, box = null) {
     if (!this.isUsable()) return false;
     if (this.textures.has(key)) return true;
+    if (this.failedTextures.has(key)) {
+      // Worker не сработал — откатываемся на старую загрузку через art.js.
+      const img = getArt(key);
+      if (img) return Boolean(img.complete && img.naturalWidth);
+      if (box || getArtBox(key)) requestArt(key);
+      return false;
+    }
     const img = getArt(key);
-    if (!img || !img.complete || !img.naturalWidth) return false;
-    if (!this.isLargeTexture(img)) return true;
-    if (this.failedTextures.has(key)) return true;
-    this.startPrepare(key, img);
+    if (img) {
+      if (!img.complete || !img.naturalWidth) return false;
+      if (!this.isLargeTexture(img)) return true;
+      this.startPrepare(key, box || null);
+      return false;
+    }
+    const info = box || getArtBox(key);
+    if (!info) return false;
+    if ((info.w || 0) * (info.h || 0) > LARGE_TEXTURE_PIXELS) {
+      this.startPrepare(key, info);
+      return false;
+    }
+    requestArt(key);
     return false;
   }
 
-  startPrepare(key, img) {
+  // Заранее ставит крупный лист в очередь фоновой подготовки (например, для
+  // юнитов следующей волны «Набегов»), не дожидаясь его появления в кадре.
+  prefetch(key, box = null) {
+    if (!this.isUsable() || this.textures.has(key) || this.failedTextures.has(key)) {
+      return;
+    }
+    if (this.preparedTextures.has(key) || this.pendingTextures.has(key)) return;
+    const info = box || getArtBox(key);
+    if (!info) return;
+    if ((info.w || 0) * (info.h || 0) <= LARGE_TEXTURE_PIXELS) return;
+    this.startPrepare(key, info);
+  }
+
+  startPrepare(key, box = null) {
     if (
+      this.textures.has(key) ||
       this.preparedTextures.has(key) ||
       this.pendingTextures.has(key) ||
       this.failedTextures.has(key)
     ) {
       return;
     }
+    const img = getArt(key);
+    const readyImg = img && img.complete && img.naturalWidth ? img : null;
+    if (readyImg && !this.isLargeTexture(readyImg)) return;
+    const info = box || getArtBox(key);
+    const srcW = readyImg?.naturalWidth || info?.w || 0;
+    const srcH = readyImg?.naturalHeight || info?.h || 0;
+    const url = readyImg?.currentSrc || readyImg?.src || getArtUrl(key);
+    if (!url || !srcW || !srcH) return;
     this.pendingTextures.set(key, true);
-    this.prepareQueue.push({ key, img });
+    this.prepareQueue.push({ key, img: readyImg, url, srcW, srcH });
     this.pumpPrepareQueue();
   }
 
@@ -378,16 +427,17 @@ export class GLSceneRenderer {
       // Worker/createImageBitmap не смогли — грузим старым синхронным путём.
       this.failedTextures.add(job.key);
     }
-    this.pumpPrepareQueue();
+    if (this.preparedTextures.size < MAX_READY_PREPARED) this.pumpPrepareQueue();
   }
 
   pumpPrepareQueue() {
     if (this.prepareActive || this.prepareQueue.length === 0) return;
+    if (this.preparedTextures.size >= MAX_READY_PREPARED) return;
     const job = this.prepareQueue.shift();
     this.prepareActive = true;
     this.prepareActiveJob = job;
-    const srcW = job.img.naturalWidth || 1;
-    const srcH = job.img.naturalHeight || 1;
+    const srcW = job.srcW || 1;
+    const srcH = job.srcH || 1;
     let targetW = srcW;
     let targetH = srcH;
     const maxSide = Math.max(srcW, srcH);
@@ -404,7 +454,7 @@ export class GLSceneRenderer {
         worker.postMessage({
           id,
           key: job.key,
-          url: job.img.currentSrc || job.img.src,
+          url: job.url,
           srcW,
           srcH,
           targetW,
@@ -417,7 +467,7 @@ export class GLSceneRenderer {
     }
     // Fallback в главном потоке (если Worker недоступен): старый путь.
     try {
-      if (typeof createImageBitmap !== "function") {
+      if (typeof createImageBitmap !== "function" || !job.img) {
         this.finishPrepare(job, null);
         return;
       }
@@ -503,6 +553,7 @@ export class GLSceneRenderer {
     this.preparedTextures.delete(key);
     if (this.textures.has(key)) {
       prepared.source.close?.();
+      this.pumpPrepareQueue();
       return;
     }
     const start = performance.now();
@@ -522,6 +573,7 @@ export class GLSceneRenderer {
     this.frameUploadBytes += prepared.bytes;
     this.frameUploadMs += performance.now() - start;
     this.frameUploadKey = key;
+    this.pumpPrepareQueue();
   }
 
   getTexture(key) {
@@ -530,13 +582,23 @@ export class GLSceneRenderer {
       cached.lastFrame = this.frameId;
       return cached;
     }
-    const img = getArt(key);
-    if (!img || !img.complete || !img.naturalWidth) return null;
-    if (this.isLargeTexture(img) && !this.failedTextures.has(key)) {
-      this.startPrepare(key, img);
-      return null;
+    if (this.failedTextures.has(key)) {
+      const img = getArt(key);
+      if (!img || !img.complete || !img.naturalWidth) return null;
+      return this.uploadSync(key, img);
     }
-    return this.uploadSync(key, img);
+    const img = getArt(key);
+    if (img) {
+      if (!img.complete || !img.naturalWidth) return null;
+      if (this.isLargeTexture(img)) {
+        this.startPrepare(key, null);
+        return null;
+      }
+      return this.uploadSync(key, img);
+    }
+    const info = getArtBox(key);
+    if (info) this.startPrepare(key, info);
+    return null;
   }
 
   uploadSync(key, img) {

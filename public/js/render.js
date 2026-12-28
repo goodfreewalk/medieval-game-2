@@ -6,6 +6,8 @@ import {
   UNIT_DEFS,
   BUILDING_DEFS,
   BUILD_PROGRESS_MAX,
+  RAID_WAVE_PLAN,
+  RAID_WARNING_TICKS,
   canTeamSeeUnit,
   isUnitInForest
 } from "./shared/world.js";
@@ -2707,6 +2709,24 @@ export class WorldRenderer {
     effectSprites.length = 0;
     entries.length = 0;
 
+    // В «Набегах» заранее греем листы анимаций юнитов следующей волны:
+    // Worker готовит их в фоне, пока игрок ещё не видит врага.
+    const raids = this.world.mode === "raids" ? this.world.raids : null;
+    const nextTick = raids?.nextWaveTick;
+    const nextPlan = raids && nextTick != null ? RAID_WAVE_PLAN[raids.wave] : null;
+    if (
+      nextPlan?.units &&
+      nextTick - this.world.tick <= RAID_WARNING_TICKS + 200
+    ) {
+      for (const type of Object.keys(nextPlan.units)) {
+        for (const kind of ["walk", "attack"]) {
+          const key = `anim/${type}/${kind}`;
+          const box = getArtBox(key);
+          if (box) gl.prefetch(key, box);
+        }
+      }
+    }
+
     for (const unit of this.world.units) {
       if (unit.hidden) continue;
       if (state.selected.has(unit.id)) {
@@ -2991,9 +3011,11 @@ function pushSheetSprite(
 ) {
   const img = getArt(key);
   const box = getArtBox(key);
-  if (!img || !box?.frameW) return false;
-  const imgW = img.naturalWidth || box.w;
-  const imgH = img.naturalHeight || box.h;
+  if (!box?.frameW) return false;
+  // В WebGL лист может быть подготовлен в Worker без декодирования полного
+  // исходника в art.js — тогда размеры берём из meta.json.
+  const imgW = img?.naturalWidth || box.w;
+  const imgH = img?.naturalHeight || box.h;
   const fw = box.frameW;
   const fh = box.frameH;
   sprites.push({
@@ -3324,13 +3346,12 @@ function resolveUnitForScene(unit, selected, now, world, offsetX, glScene = null
     else animKind = "walk";
   }
   const key = `anim/${unit.type}/${animKind}`;
-  const sheet = getArt(key);
   const box = getArtBox(key);
-  if (!sheet && box) requestArt(key);
-  // Крупные листы грузятся в GPU асинхронно (через Worker):
-  // пока текстура готовится, рисуем статичный спрайт, не подвешивая кадр.
+  // Крупные листы готовятся сразу в Worker по метаданным (без art.js и без
+  // декодирования полного исходника на главном потоке) и грузятся в GPU
+  // асинхронно; пока текстура готовится, рисуем статичный спрайт.
   const sheetReady = Boolean(
-    sheet && box?.frameW > 0 && (!glScene || glScene.isTextureReady(key))
+    box?.frameW > 0 && glScene && glScene.isTextureReady(key, box)
   );
   let frame = 0;
   let targetH = 0;
@@ -3690,13 +3711,8 @@ function addEffectsGL(effects, offsetX, world, effectSprites, uiBatch, glScene =
     if (effect.type === "unitDeath") {
       const key = `anim/${effect.unitType}/death`;
       const box = getArtBox(key);
-      const sheet = getArt(key);
-      if (!sheet) {
-        if (box) requestArt(key);
-        continue;
-      }
       if (!box?.frameW) continue;
-      if (glScene && !glScene.isTextureReady(key)) continue;
+      if (!glScene || !glScene.isTextureReady(key, box)) continue;
       const frames = box.frames || 1;
       const progress = 1 - Math.max(0, effect.ttl) / 14;
       const frame = Math.max(0, Math.min(frames - 1, Math.floor(progress * frames)));
