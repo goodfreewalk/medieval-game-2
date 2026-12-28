@@ -46,7 +46,7 @@
 - `public/js/perf-log.js` — диагностика `?perf=1` (батчи кадров/рендера на сервер).
 - `public/js/art.js` — ленивая загрузка спрайтов/листов (`requestArt`, `requestMask`,
   `getMask`, `img.decode()` до отдачи в рендер), поддерживает `ext` (`webp`/`png`).
-- `public/js/build.js` — версия сборки (сейчас `2026.12.27-m63`).
+- `public/js/build.js` — версия сборки (сейчас `2026.12.28-m64`).
 - `public/js/texture-worker.js` — Worker для фонового скачивания/декодирования/
   уменьшения крупных листов анимаций (возвращает готовый `ImageBitmap`).
 - `server/server.js` — снимок состояния: у юнита в snapshot добавлено поле `cooldown`
