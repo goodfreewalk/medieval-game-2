@@ -70,6 +70,9 @@ const MAX_PLAYERS = 6;
 const MAX_SPECTATORS = 4;
 const MAX_ROOMS = 50;
 const SNAPSHOT_EVERY = 2;
+// Если сокет не успевает принимать снапшоты (медленный канал), не копим
+// устаревшие кадры в очереди: пропускаем обычные снапшоты до её разгрузки.
+const SNAPSHOT_BACKLOG_LIMIT = 32 * 1024;
 const DISCONNECT_GRACE_MS = 60_000;
 const BOT_TRUCE_TICKS = 6000;
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -395,7 +398,18 @@ const httpServer = app.listen(PORT, () => {
   console.log(`[v2] сохранения: ${SAVES_DIR}`);
 });
 
-const wss = new WebSocketServer({ server: httpServer, maxPayload: 64 * 1024 });
+const wss = new WebSocketServer({
+  server: httpServer,
+  maxPayload: 64 * 1024,
+  // Снапшоты — повторяющийся JSON; сжатие сильно уменьшает трафик на мобильных
+  // и медленных каналах (браузер поддерживает permessage-deflate автоматически).
+  perMessageDeflate: {
+    threshold: 512,
+    zlibDeflateOptions: { level: 1 },
+    clientNoContextTakeover: true,
+    serverNoContextTakeover: true
+  }
+});
 
 function send(socket, message) {
   if (socket && socket.readyState === 1) {
@@ -700,6 +714,9 @@ function snapshotMessage(room, fullResources = false) {
     effects: world.effects.map((effect) => ({ ...effect })),
     result: world.result,
     checksum: worldChecksum(world),
+    commandAcks: room.ackedCommands?.size
+      ? Object.fromEntries(room.ackedCommands)
+      : undefined,
     mapTiles: fullResources ? Array.from(world.map.tiles) : undefined,
     resources: fullResources
       ? world.resourceNodes.map((node) => ({
@@ -725,11 +742,23 @@ function snapshotMessage(room, fullResources = false) {
 function broadcastSnapshot(room, fullResources = false) {
   if (!room.world) return;
   const message = snapshotMessage(room, fullResources);
+  const raw = JSON.stringify(message);
+  const deliver = (socket) => {
+    if (!socket || socket.readyState !== 1) return;
+    if (
+      !fullResources &&
+      !message.result &&
+      (socket.bufferedAmount || 0) > SNAPSHOT_BACKLOG_LIMIT
+    ) {
+      return;
+    }
+    socket.send(raw);
+  };
   for (const player of room.players) {
-    if (player.connected) send(player.ws, message);
+    if (player.connected) deliver(player.ws);
   }
   for (const spectator of room.spectators) {
-    if (spectator.connected) send(spectator.ws, message);
+    if (spectator.connected) deliver(spectator.ws);
   }
 }
 
@@ -1205,6 +1234,7 @@ function startMatch(room, resumeWorld = null) {
   room.resumeMode = false;
   room.world = world;
   room.pending = [];
+  room.ackedCommands = new Map();
   room.prevResources = new Map();
   room.tickCounter = 0;
   room.resultSent = false;
@@ -1483,6 +1513,19 @@ function applyPendingCommands(room) {
     } catch (error) {
       console.error(`[v2] ошибка команды: ${error.message}`);
     }
+    if (Number.isInteger(entry.seq)) {
+      if (!room.ackedCommands) room.ackedCommands = new Map();
+      const slot = entry.player?.slot;
+      const prev = room.ackedCommands.get(slot);
+      const session = entry.session || null;
+      if (
+        !prev ||
+        prev.session !== session ||
+        entry.seq > prev.seq
+      ) {
+        room.ackedCommands.set(slot, { session, seq: entry.seq });
+      }
+    }
   }
 }
 
@@ -1537,6 +1580,7 @@ function handleCreateRoom(socket, message) {
     world: null,
     interval: null,
     pending: [],
+    ackedCommands: new Map(),
     prevResources: new Map(),
     tickCounter: 0,
     resultSent: false,
@@ -1776,6 +1820,7 @@ function handleLoadSave(socket, message) {
     resumeMode: true,
     interval: null,
     pending: [],
+    ackedCommands: new Map(),
     prevResources: new Map(),
     tickCounter: 0,
     resultSent: false,
@@ -3042,7 +3087,15 @@ wss.on("connection", (socket) => {
     if (message.type === "command") {
       if (!room.world || room.world.result || !player.connected) return;
       if (room.pending.length >= 120) return;
-      room.pending.push({ player, command: message.command });
+      room.pending.push({
+        player,
+        command: message.command,
+        session:
+          typeof message.session === "string"
+            ? message.session.slice(0, 64)
+            : null,
+        seq: Number.isInteger(message.seq) ? message.seq : null
+      });
       return;
     }
   });

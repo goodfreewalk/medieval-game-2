@@ -950,9 +950,61 @@ function commandAt(point) {
   }
 }
 
+const onlineCommandSession = `${Date.now().toString(36)}-${Math.random()
+  .toString(36)
+  .slice(2, 10)}`;
+let onlineCommandSeq = 0;
+let lastOnlineCommandSeq = 0;
+let lastSnapshotAt = 0;
+const pendingOptimistic = [];
+
 function sendOnlineCommand(command) {
   if (mode !== "online") return false;
-  return sendMessage({ type: "command", command });
+  const seq = ++onlineCommandSeq;
+  const sent = sendMessage({
+    type: "command",
+    session: onlineCommandSession,
+    seq,
+    command
+  });
+  if (!sent) return false;
+  lastOnlineCommandSeq = seq;
+  return true;
+}
+
+function optimisticApply(op) {
+  if (op.kind === "train") {
+    return queueUnit(world, op.buildingId, op.unitType);
+  }
+  if (op.kind === "cancelTrain") {
+    return cancelQueueUnit(world, op.buildingId, op.unitType);
+  }
+  if (op.kind === "helper") {
+    return applyHelperCommand(world, localSeat, op.helper, op.action, op.payload);
+  }
+  return false;
+}
+
+function rememberOptimistic(seq, op) {
+  pendingOptimistic.push({ ...op, seq });
+}
+
+function pruneOptimistic(ackSeq) {
+  for (let index = pendingOptimistic.length - 1; index >= 0; index--) {
+    if (pendingOptimistic[index].seq <= ackSeq) {
+      pendingOptimistic.splice(index, 1);
+    }
+  }
+}
+
+function reapplyOptimistic() {
+  for (const op of pendingOptimistic) {
+    optimisticApply(op);
+  }
+}
+
+function clearOptimistic() {
+  pendingOptimistic.length = 0;
 }
 
 function tileDistance(unit, tx, ty) {
@@ -1535,8 +1587,16 @@ function sendHelperCommand(helper, action, payload = {}) {
       action === "settings" ||
       action === "manual" ||
       (helper === "organizer" && action === "setCount");
-    if (optimistic) {
-      applyHelperCommand(world, localSeat, helper, action, payload);
+    if (
+      optimistic &&
+      applyHelperCommand(world, localSeat, helper, action, payload)
+    ) {
+      rememberOptimistic(lastOnlineCommandSeq, {
+        kind: "helper",
+        helper,
+        action,
+        payload
+      });
     }
     return sent;
   }
@@ -2103,6 +2163,7 @@ function showLobbyPanel() {
 
 function startLocalMode() {
   showLoadingOverlay();
+  clearOptimistic();
   if (onlineSession) {
     sendMessage({ type: "leaveRoom" });
     clearOnlineSession();
@@ -2161,11 +2222,15 @@ function enterOnlineMatch(message) {
     onlineMode = message.mode === "raids" ? "raids" : "standard";
     onlineMatch.snapshots = [];
     onlineMatch.lastChecksum = null;
+    clearOptimistic();
+    lastSnapshotAt = 0;
     startMenu.classList.add("hidden");
     gameMenu.classList.add("hidden");
     if (loadingState) hideLoadingOverlay();
     return;
   }
+  clearOptimistic();
+  lastSnapshotAt = 0;
   showLoadingOverlay();
   if (message.map?.seed) {
     resetMap(
@@ -2629,6 +2694,8 @@ function handleRoomClosed(message) {
     clearTimeout(offlineMenuTimer);
     offlineMenuTimer = null;
   }
+  clearOptimistic();
+  lastSnapshotAt = 0;
   clearOnlineSession();
   onlineMatch = null;
   currentLobby = null;
@@ -3607,19 +3674,27 @@ commandPanel.addEventListener("click", (event) => {
   if (target.dataset.cancelUnit) {
     if (!selectedBuildingId) return;
     const unitType = target.dataset.cancelUnit;
+    const buildingId = selectedBuildingId;
     if (mode === "online") {
       if (
         !sendOnlineCommand({
           action: "cancelTrain",
-          buildingId: selectedBuildingId,
+          buildingId,
           unitType
         })
       ) {
         showToast(t("toast.noConnection"));
         return;
       }
-      if (cancelQueueUnit(world, selectedBuildingId, unitType)) syncCommandPanel();
-    } else if (cancelQueueUnit(world, selectedBuildingId, unitType)) {
+      if (cancelQueueUnit(world, buildingId, unitType)) {
+        rememberOptimistic(lastOnlineCommandSeq, {
+          kind: "cancelTrain",
+          buildingId,
+          unitType
+        });
+        syncCommandPanel();
+      }
+    } else if (cancelQueueUnit(world, buildingId, unitType)) {
       syncCommandPanel();
     }
     return;
@@ -3773,24 +3848,32 @@ commandPanel.addEventListener("click", (event) => {
 
   if (action === "train" && selectedBuildingId) {
     const unitType = target.dataset.unit;
+    const buildingId = selectedBuildingId;
     if (mode === "online") {
       if (
         !sendOnlineCommand({
           action: "train",
-          buildingId: selectedBuildingId,
+          buildingId,
           unitType
         })
       ) {
         showToast(t("toast.noConnection"));
         return;
       }
-      // Мгновенно показываем постановку в очередь; снапшот сервера подтвердит
-      // или откатит изменение, если команда не прошла.
-      if (queueUnit(world, selectedBuildingId, unitType)) syncCommandPanel();
+      // Мгновенно показываем постановку в очередь; подтверждённые команды
+      // убираются по commandAcks, неподтверждённые переживают устаревшие снапшоты.
+      if (queueUnit(world, buildingId, unitType)) {
+        rememberOptimistic(lastOnlineCommandSeq, {
+          kind: "train",
+          buildingId,
+          unitType
+        });
+        syncCommandPanel();
+      }
       return;
     }
 
-    if (queueUnit(world, selectedBuildingId, unitType)) {
+    if (queueUnit(world, buildingId, unitType)) {
       syncCommandPanel();
     }
   }
@@ -3836,6 +3919,11 @@ const perfLog = createPerfLogger({
     dpr: view.dpr,
     quality: qualitySettings.level,
     qualityMode: qualitySettings.mode,
+    snapshotAgeMs:
+      mode === "online" && lastSnapshotAt
+        ? Math.round(performance.now() - lastSnapshotAt)
+        : null,
+    pendingCommands: pendingOptimistic.length,
     localTeam,
     localSeat,
     loading: Boolean(loadingState)
@@ -4407,7 +4495,17 @@ connectNetwork({
       case "snapshot":
         if (Number.isInteger(message.hostSlot)) hostSlot = message.hostSlot;
         if (onlineMatch) {
+          lastSnapshotAt = performance.now();
           onlineMatch.applySnapshot(message);
+          const ack = message.commandAcks?.[localSeat];
+          if (
+            ack &&
+            ack.session === onlineCommandSession &&
+            Number.isInteger(ack.seq)
+          ) {
+            pruneOptimistic(ack.seq);
+          }
+          if (pendingOptimistic.length) reapplyOptimistic();
           panelDirty = true;
         }
         break;
