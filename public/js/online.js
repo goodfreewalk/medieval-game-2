@@ -50,10 +50,42 @@ export class OnlineMatch {
   }
 
   setMapTiles(tiles) {
-    this.map.tiles = Uint8Array.from(tiles);
+    const next = Uint8Array.from(tiles);
+    const prev = this.map.tiles;
+    const sameLength = Boolean(prev) && prev.length === next.length;
+    if (sameLength) {
+      let same = true;
+      for (let index = 0; index < next.length; index++) {
+        if (prev[index] !== next[index]) {
+          same = false;
+          break;
+        }
+      }
+      // Полный снапшот при реконнекте/входе часто приходит с той же картой:
+      // перепекать terrain заново не нужно.
+      if (same) return;
+    }
+    const changes = [];
+    if (sameLength) {
+      for (let index = 0; index < next.length; index++) {
+        if (prev[index] !== next[index]) {
+          changes.push({
+            x: index % this.map.width,
+            y: Math.floor(index / this.map.width)
+          });
+        }
+      }
+    }
+    const fullRebake = !sameLength || changes.length > 64;
+    this.map.tiles = next;
     this.world.terrainVersion += 1;
-    this.world.terrainChanges = [];
-    this.world.forceTerrainRebake = true;
+    if (fullRebake) {
+      this.world.terrainChanges = [];
+      this.world.forceTerrainRebake = true;
+    } else {
+      this.world.terrainChanges = changes;
+      this.world.forceTerrainRebake = false;
+    }
   }
 
   removeResourceNode(node) {

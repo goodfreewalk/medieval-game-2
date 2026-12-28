@@ -13,8 +13,8 @@ import { TILE_W, TILE_H } from "./shared/constants.js";
 import { tileToProjected } from "./shared/iso.js";
 
 const CHUNK_SIZE = 256;
-const TEXTURE_BUDGET = 340 * 1024 * 1024;
-const MAX_TEXTURE_SIDE = 2048;
+const DEFAULT_TEXTURE_BUDGET = 340 * 1024 * 1024;
+const DEFAULT_MAX_TEXTURE_SIDE = 2048;
 // Крупные листы анимаций готовим в фоне через createImageBitmap (без блокировки
 // кадра), затем загружаем в GPU по одной текстуре за кадр.
 const LARGE_TEXTURE_PIXELS = 1200000;
@@ -152,6 +152,9 @@ export class GLSceneRenderer {
     this.chunks = [];
     this.textures = new Map();
     this.textureBytes = 0;
+    this.textureBudget = DEFAULT_TEXTURE_BUDGET;
+    this.maxTextureSide = DEFAULT_MAX_TEXTURE_SIDE;
+    this.qualityGeneration = 0;
     this.preparedTextures = new Map();
     this.pendingTextures = new Map();
     this.prepareQueue = [];
@@ -272,6 +275,41 @@ export class GLSceneRenderer {
     return this.available && this.gl && !this.gl.isContextLost();
   }
 
+  // Настройки уровня графики. DPR применяет main.js через resize(); при смене
+  // размера листов старые анимационные текстуры сбрасываются и готовятся заново.
+  applyQuality(settings = {}) {
+    const side = Number(settings.maxTextureSide);
+    const budgetMB = Number(settings.textureBudgetMB);
+    const nextSide = Number.isFinite(side)
+      ? Math.max(512, Math.min(4096, Math.round(side)))
+      : DEFAULT_MAX_TEXTURE_SIDE;
+    const nextBudget = Number.isFinite(budgetMB)
+      ? Math.round(Math.max(64, Math.min(1024, budgetMB)) * 1024 * 1024)
+      : DEFAULT_TEXTURE_BUDGET;
+    const sideChanged = nextSide !== this.maxTextureSide;
+    this.maxTextureSide = nextSide;
+    this.textureBudget = nextBudget;
+    if (sideChanged) this.resetAnimationTextures();
+  }
+
+  resetAnimationTextures() {
+    const gl = this.gl;
+    this.qualityGeneration += 1;
+    for (const [key, entry] of this.textures) {
+      if (!key.startsWith("anim/")) continue;
+      if (gl) gl.deleteTexture(entry.tex);
+      this.textureBytes = Math.max(0, this.textureBytes - entry.bytes);
+      this.textures.delete(key);
+    }
+    for (const prepared of this.preparedTextures.values()) {
+      prepared.source?.close?.();
+    }
+    this.preparedTextures.clear();
+    this.pendingTextures.clear();
+    this.prepareQueue.length = 0;
+    // Активная задача Worker досчитается и будет отброшена по qualityGeneration.
+  }
+
   uploadTexture(source, mipmap = true) {
     const gl = this.gl;
     const tex = gl.createTexture();
@@ -363,7 +401,14 @@ export class GLSceneRenderer {
     const url = readyImg?.currentSrc || readyImg?.src || getArtUrl(key);
     if (!url || !srcW || !srcH) return;
     this.pendingTextures.set(key, true);
-    this.prepareQueue.push({ key, img: readyImg, url, srcW, srcH });
+    this.prepareQueue.push({
+      key,
+      img: readyImg,
+      url,
+      srcW,
+      srcH,
+      generation: this.qualityGeneration
+    });
     this.pumpPrepareQueue();
   }
 
@@ -408,6 +453,13 @@ export class GLSceneRenderer {
   finishPrepare(job, bitmap) {
     this.prepareActive = false;
     this.prepareActiveJob = null;
+    if (job.generation !== undefined && job.generation !== this.qualityGeneration) {
+      // Пока готовился лист, пользователь сменил уровень графики — результат
+      // старого размера отбрасываем, очередь уже пересобрана под новый размер.
+      bitmap?.close?.();
+      this.pumpPrepareQueue();
+      return;
+    }
     this.pendingTextures.delete(job.key);
     if (bitmap) {
       if (this.textures.has(job.key)) {
@@ -441,8 +493,8 @@ export class GLSceneRenderer {
     let targetW = srcW;
     let targetH = srcH;
     const maxSide = Math.max(srcW, srcH);
-    if (maxSide > MAX_TEXTURE_SIDE) {
-      const scale = MAX_TEXTURE_SIDE / maxSide;
+    if (maxSide > this.maxTextureSide) {
+      const scale = this.maxTextureSide / maxSide;
       targetW = Math.max(1, Math.round(srcW * scale));
       targetH = Math.max(1, Math.round(srcH * scale));
     }
@@ -539,7 +591,9 @@ export class GLSceneRenderer {
       pending: this.preparedTextures.size + this.pendingTextures.size,
       prepared: this.preparedTextures.size,
       preparing: this.prepareActive ? 1 : 0,
-      textures: this.textures.size
+      textures: this.textures.size,
+      maxTextureSide: this.maxTextureSide,
+      textureBudgetMB: Math.round(this.textureBudget / 1048576)
     };
   }
 
@@ -612,8 +666,8 @@ export class GLSceneRenderer {
     // в 2.5–4 раза меньше GPU-памяти и времени загрузки/мипмапов, при этом
     // на экране с DPR 2 запас чёткости сохраняется (тело ~128/190 px).
     const maxSide = Math.max(srcW, srcH);
-    if (maxSide > MAX_TEXTURE_SIDE) {
-      const scale = MAX_TEXTURE_SIDE / maxSide;
+    if (maxSide > this.maxTextureSide) {
+      const scale = this.maxTextureSide / maxSide;
       width = Math.max(1, Math.round(srcW * scale));
       height = Math.max(1, Math.round(srcH * scale));
       const canvas = document.createElement("canvas");
@@ -640,7 +694,7 @@ export class GLSceneRenderer {
 
   evictIfNeeded(extraBytes, currentKey) {
     const gl = this.gl;
-    while (this.textureBytes + extraBytes > TEXTURE_BUDGET) {
+    while (this.textureBytes + extraBytes > this.textureBudget) {
       let oldest = null;
       let oldestKey = null;
       for (const [key, entry] of this.textures) {

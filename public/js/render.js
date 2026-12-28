@@ -2232,6 +2232,11 @@ export class WorldRenderer {
     }
   }
 
+  // Настройки уровня графики (размер листов анимаций и бюджет GPU-текстур).
+  applyQuality(settings) {
+    if (this.glScene) this.glScene.applyQuality(settings);
+  }
+
   // Прогрев базовых текстур в WebGL (в меню/на экране загрузки).
   preloadStep(budgetMs = 4) {
     if (this.glScene) return this.glScene.preloadStep(budgetMs);

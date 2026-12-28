@@ -60,6 +60,11 @@ import { createPerfLogger } from "./perf-log.js";
 import { createInput } from "./input.js";
 import { connectNetwork, sendMessage, stopNetwork } from "./network.js";
 import { OnlineMatch } from "./online.js";
+import {
+  QUALITY_STORAGE_KEY,
+  QUALITY_MODES,
+  resolveQualitySettings
+} from "./quality.js";
 import { worldToScreen, screenToWorld } from "./view.js";
 import { tileToProjected } from "./shared/iso.js";
 import { Minimap } from "./minimap.js";
@@ -106,11 +111,29 @@ let lastRaidWave = 0;
 let lastRaidBonusCount = 0;
 let raidNoticeReady = false;
 
+function loadQualityMode() {
+  try {
+    return localStorage.getItem(QUALITY_STORAGE_KEY) || "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+function qualityDeviceInfo() {
+  return {
+    deviceMemory: navigator.deviceMemory,
+    hardwareConcurrency: navigator.hardwareConcurrency
+  };
+}
+
+let qualitySettings = resolveQualitySettings(loadQualityMode(), qualityDeviceInfo());
+
 const camera = new Camera();
 camera.centerOn(10, 10);
 if (window.innerWidth < 720) camera.zoom = 0.8;
 
 const renderer = new WorldRenderer(map, world, canvas);
+renderer.applyQuality(qualitySettings);
 const view = { width: 0, height: 0, dpr: 1 };
 const selected = new Set();
 let selectedBuildingId = null;
@@ -120,6 +143,7 @@ let placement = null;
 let marker = null;
 let tickAccumulator = 0;
 let panelTimer = 0;
+let panelDirty = false;
 let lastPanelKey = null;
 
 const buildLine = document.getElementById("buildLine");
@@ -162,6 +186,8 @@ const organizerMenu = document.getElementById("organizerMenu");
 const managerMenu = document.getElementById("managerMenu");
 const warlordMenu = document.getElementById("warlordMenu");
 const languageSelectGame = document.getElementById("languageSelectGame");
+const qualitySelectMenu = document.getElementById("qualitySelectMenu");
+const qualitySelectGame = document.getElementById("qualitySelectGame");
 const disconnectPanel = document.getElementById("disconnectPanel");
 const hostDialogs = document.getElementById("hostDialogs");
 const readyBtn = document.getElementById("readyBtn");
@@ -1493,12 +1519,26 @@ function setSelectedUnits(units) {
 
 function sendHelperCommand(helper, action, payload = {}) {
   if (mode === "online") {
-    return sendOnlineCommand({
+    const sent = sendOnlineCommand({
       action: "helper",
       helper,
       command: action,
       payload
     });
+    if (!sent) {
+      showToast(t("toast.noConnection"));
+      return false;
+    }
+    // Мгновенный отклик: локально применяем настройки/ручные счётчики,
+    // авторитетный снапшот сервера придёт следом и всё равно всё перезапишет.
+    const optimistic =
+      action === "settings" ||
+      action === "manual" ||
+      (helper === "organizer" && action === "setCount");
+    if (optimistic) {
+      applyHelperCommand(world, localSeat, helper, action, payload);
+    }
+    return sent;
   }
   return applyHelperCommand(world, localSeat, helper, action, payload);
 }
@@ -1948,6 +1988,7 @@ function refreshLanguageUI() {
   applyDocumentLanguage();
   languageSelectMenu.value = getLanguage();
   languageSelectGame.value = getLanguage();
+  updateQualitySelects();
   updateBuildLine();
   lastResourceBar = "";
   lastTileInfo = "";
@@ -2108,6 +2149,23 @@ function enterOnlineMatch(message) {
     clearTimeout(offlineMenuTimer);
     offlineMenuTimer = null;
   }
+  // Реконнект в тот же идущий матч: не пересоздаём карту/мир/камеру и не
+  // перепекаем terrain заново — полный снапшот придёт следом и обновит состояние.
+  if (isReconnectToActiveMatch(message)) {
+    localSeat = Number.isInteger(message.seat) ? message.seat : localSeat;
+    localTeam = Number.isInteger(message.team) ? message.team : localTeam;
+    hostSlot = Number.isInteger(message.hostSlot) ? message.hostSlot : hostSlot;
+    mode = "online";
+    gameStarted = true;
+    currentLobby = null;
+    onlineMode = message.mode === "raids" ? "raids" : "standard";
+    onlineMatch.snapshots = [];
+    onlineMatch.lastChecksum = null;
+    startMenu.classList.add("hidden");
+    gameMenu.classList.add("hidden");
+    if (loadingState) hideLoadingOverlay();
+    return;
+  }
   showLoadingOverlay();
   if (message.map?.seed) {
     resetMap(
@@ -2176,11 +2234,34 @@ function enterOnlineMatch(message) {
   syncCommandPanel();
 }
 
+function isReconnectToActiveMatch(message) {
+  if (!gameStarted || !onlineMatch || !onlineSession) return false;
+  const oldCode = String(onlineSession.roomCode || "").toUpperCase();
+  const newCode = String(message?.roomCode || "").toUpperCase();
+  if (!oldCode || oldCode !== newCode) return false;
+  const incoming = message?.map;
+  if (!incoming) return true;
+  if (Number(incoming.width) && Number(incoming.width) !== map.width) return false;
+  if (Number(incoming.height) && Number(incoming.height) !== map.height) return false;
+  const oldId = onlineMapId || map.id || null;
+  const newId = incoming.id || null;
+  if (newId && oldId && newId !== oldId) return false;
+  if (
+    incoming.seed != null &&
+    map.seed != null &&
+    Number(incoming.seed) !== Number(map.seed)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function handleRoomJoined(message) {
   if (offlineMenuTimer) {
     clearTimeout(offlineMenuTimer);
     offlineMenuTimer = null;
   }
+  const reconnecting = isReconnectToActiveMatch(message);
   localSeat = Number.isInteger(message.seat) ? message.seat : null;
   localTeam = Number.isInteger(message.team) ? message.team : null;
   isSpectator = message.spectatorId != null;
@@ -2190,7 +2271,7 @@ function handleRoomJoined(message) {
     seatToken: message.seatToken
   });
   lobbyCode.textContent = String(message.roomCode || "").toUpperCase();
-  showLobbyPanel();
+  if (!reconnecting) showLobbyPanel();
   lobbyStatus.textContent = isSpectator ? t("lobby.watching") : t("lobby.connected");
 }
 
@@ -2808,6 +2889,43 @@ leaveLobbyBtn.addEventListener("click", leaveOnline);
 
 
 
+function qualityLevelLabel(level) {
+  return t(`quality.${level}`);
+}
+
+function updateQualitySelects() {
+  const autoLevel = resolveQualitySettings("auto", qualityDeviceInfo()).level;
+  const options = QUALITY_MODES.map((mode) => {
+    const label =
+      mode === "auto"
+        ? t("quality.autoLevel", { level: qualityLevelLabel(autoLevel) })
+        : qualityLevelLabel(mode);
+    return `<option value="${mode}">${escapeHtml(label)}</option>`;
+  }).join("");
+  qualitySelectMenu.innerHTML = options;
+  qualitySelectGame.innerHTML = options;
+  qualitySelectMenu.value = qualitySettings.mode;
+  qualitySelectGame.value = qualitySettings.mode;
+  qualitySelectMenu.title = t("quality.label");
+  qualitySelectGame.title = t("quality.label");
+}
+
+function applyQualityMode(mode) {
+  qualitySettings = resolveQualitySettings(mode, qualityDeviceInfo());
+  try {
+    localStorage.setItem(QUALITY_STORAGE_KEY, qualitySettings.mode);
+  } catch {
+    // ignore
+  }
+  renderer.applyQuality(qualitySettings);
+  resize();
+  updateQualitySelects();
+  if (helperMenuOpen) {
+    lastHelperHtml = "";
+    renderHelperMenus();
+  }
+}
+
 const languageOptions = LANGUAGES.map(
   (language) => `<option value="${language.id}">${language.name}</option>`
 ).join("");
@@ -2822,6 +2940,13 @@ languageSelectMenu.addEventListener("change", () => {
 });
 languageSelectGame.addEventListener("change", () => {
   setLanguage(languageSelectGame.value);
+});
+updateQualitySelects();
+qualitySelectMenu.addEventListener("change", () => {
+  applyQualityMode(qualitySelectMenu.value);
+});
+qualitySelectGame.addEventListener("change", () => {
+  applyQualityMode(qualitySelectGame.value);
 });
 onLanguageChange(() => {
   languageSelectMenu.title = t("language.label");
@@ -3483,11 +3608,17 @@ commandPanel.addEventListener("click", (event) => {
     if (!selectedBuildingId) return;
     const unitType = target.dataset.cancelUnit;
     if (mode === "online") {
-      sendOnlineCommand({
-        action: "cancelTrain",
-        buildingId: selectedBuildingId,
-        unitType
-      });
+      if (
+        !sendOnlineCommand({
+          action: "cancelTrain",
+          buildingId: selectedBuildingId,
+          unitType
+        })
+      ) {
+        showToast(t("toast.noConnection"));
+        return;
+      }
+      if (cancelQueueUnit(world, selectedBuildingId, unitType)) syncCommandPanel();
     } else if (cancelQueueUnit(world, selectedBuildingId, unitType)) {
       syncCommandPanel();
     }
@@ -3641,23 +3772,32 @@ commandPanel.addEventListener("click", (event) => {
   }
 
   if (action === "train" && selectedBuildingId) {
+    const unitType = target.dataset.unit;
     if (mode === "online") {
-      sendOnlineCommand({
-        action: "train",
-        buildingId: selectedBuildingId,
-        unitType: target.dataset.unit
-      });
+      if (
+        !sendOnlineCommand({
+          action: "train",
+          buildingId: selectedBuildingId,
+          unitType
+        })
+      ) {
+        showToast(t("toast.noConnection"));
+        return;
+      }
+      // Мгновенно показываем постановку в очередь; снапшот сервера подтвердит
+      // или откатит изменение, если команда не прошла.
+      if (queueUnit(world, selectedBuildingId, unitType)) syncCommandPanel();
       return;
     }
 
-    if (queueUnit(world, selectedBuildingId, target.dataset.unit)) {
+    if (queueUnit(world, selectedBuildingId, unitType)) {
       syncCommandPanel();
     }
   }
 });
 
 function resize() {
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const dpr = Math.min(qualitySettings.dprCap, window.devicePixelRatio || 1);
   view.width = canvas.clientWidth;
   view.height = canvas.clientHeight;
   view.dpr = dpr;
@@ -3694,6 +3834,8 @@ const perfLog = createPerfLogger({
     viewW: view.width,
     viewH: view.height,
     dpr: view.dpr,
+    quality: qualitySettings.level,
+    qualityMode: qualitySettings.mode,
     localTeam,
     localSeat,
     loading: Boolean(loadingState)
@@ -3902,8 +4044,9 @@ function updateHud(dt) {
   }
 
   panelTimer += dt;
-  if (panelTimer >= 0.2) {
+  if (panelDirty || panelTimer >= 0.2) {
     panelTimer = 0;
+    panelDirty = false;
     if (panelKey() !== lastPanelKey) renderCommandPanel();
     refreshCommandPanel();
     if (helperMenuOpen) {
@@ -4263,7 +4406,10 @@ connectNetwork({
 
       case "snapshot":
         if (Number.isInteger(message.hostSlot)) hostSlot = message.hostSlot;
-        if (onlineMatch) onlineMatch.applySnapshot(message);
+        if (onlineMatch) {
+          onlineMatch.applySnapshot(message);
+          panelDirty = true;
+        }
         break;
 
       case "notice":
