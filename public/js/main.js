@@ -65,6 +65,7 @@ import {
   QUALITY_MODES,
   resolveQualitySettings
 } from "./quality.js";
+import { savedGameCardState } from "./menu-cards.js";
 import { worldToScreen, screenToWorld } from "./view.js";
 import { tileToProjected } from "./shared/iso.js";
 import { Minimap } from "./minimap.js";
@@ -1400,6 +1401,11 @@ function renderCards() {
   if (!cardsPanel) return;
   const cards = [];
   const returnCard = readReturnCard();
+  const returnLoadedSave = returnCard
+    ? savedGames.find(
+        (save) => save.roomCode === returnCard.roomCode && save.loaded
+      ) || null
+    : null;
   if (returnCard) {
     const seconds = Math.max(
       0,
@@ -1408,9 +1414,11 @@ function renderCards() {
     cards.push(`<div class="start-card-card">
       <b>${t("menu.returnCard")} · ${escapeHtml(returnCard.mapName || returnCard.roomCode)}</b>
       <span>${
-        seconds > 0
-          ? t("menu.returnNote", { seconds })
-          : t("menu.returnExpired")
+        returnLoadedSave
+          ? t("menu.returnLoaded")
+          : seconds > 0
+            ? t("menu.returnNote", { seconds })
+            : t("menu.returnExpired")
       }</span>
       <button data-return-card="${escapeHtml(returnCard.roomCode)}">${t("menu.returnCard")}</button>
     </div>`);
@@ -1420,12 +1428,16 @@ function renderCards() {
     if (readHiddenSaves()[save.roomCode]) continue;
     const token = readSaveTokens()[save.roomCode];
     const saveSeatToken = readSaveSeatTokens()[save.roomCode];
-    const canLoad = Boolean(token) && !save.active && !save.loaded;
-    const canJoin = Boolean(
-      save.loaded && !token && (saveSeatToken || (save.openSeats || 0) > 0)
-    );
-    const loadedNoSeat = Boolean(save.loaded && !token && !canJoin);
-    const activeForHost = Boolean(token) && (save.active || save.loaded);
+    const cardState = savedGameCardState(save, {
+      hostToken: token,
+      saveSeatToken,
+      returnRoomCode: returnCard?.roomCode || null,
+      returnSeatToken: returnCard?.seatToken || null
+    });
+    const canLoad = cardState.canLoad;
+    const canJoin = cardState.canJoin;
+    const loadedNoSeat = cardState.loadedNoSeat;
+    const activeForHost = cardState.activeForHost;
     cards.push(`<div class="start-card-card ${canLoad || canJoin ? "" : "is-disabled"}">
       <b>${t("menu.saveCard")} · ${escapeHtml(save.mapName || save.mapId)} · ${escapeHtml(
         save.roomCode
@@ -2882,7 +2894,17 @@ cardsPanel.addEventListener("click", (event) => {
   if (joinButton) {
     const name = playerNameInput.value.trim() || t("player.default");
     const roomCode = joinButton.dataset.joinSave;
-    const saveToken = readSaveSeatTokens()[roomCode];
+    const save = savedGames.find((item) => item.roomCode === roomCode);
+    const card = readReturnCard();
+    const cardState = save
+      ? savedGameCardState(save, {
+          hostToken: readSaveTokens()[roomCode],
+          saveSeatToken: readSaveSeatTokens()[roomCode],
+          returnRoomCode: card?.roomCode || null,
+          returnSeatToken: card?.seatToken || null
+        })
+      : null;
+    const saveToken = cardState?.resumeToken || "";
     localStorage.setItem(PLAYER_NAME_KEY, name);
     if (sendMessage({ type: "joinRoom", roomCode, name, saveToken })) {
       setMenuStatus(t("toast.joiningRoom"));
