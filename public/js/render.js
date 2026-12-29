@@ -1974,7 +1974,8 @@ function drawEffects(ctx, effects, offsetX, world = null) {
         ctx.globalAlpha = alpha;
         ctx.translate(x, y);
         // Нарисованная стрела смотрит вправо-вверх, то есть под -45°.
-        ctx.rotate(angle + Math.PI / 4);
+        // Переворачиваем на 180°, чтобы наконечник летел вперёд к цели.
+        ctx.rotate(angle + Math.PI / 4 + Math.PI);
         drawSprite(ctx, art, 0, 7);
         ctx.restore();
         continue;
@@ -3775,7 +3776,10 @@ function addEffectsGL(effects, offsetX, world, effectSprites, uiBatch, glScene =
         const progress = 1 - effect.ttl / 5;
         const x = point.x + (target.x - point.x) * progress;
         const y = point.y + (target.y - point.y) * progress - 14;
-        const angle = Math.atan2(target.y - point.y, target.x - point.x) + Math.PI / 4;
+        const angle =
+          Math.atan2(target.y - point.y, target.x - point.x) +
+          Math.PI / 4 +
+          Math.PI;
         const height = 14;
         const width = height * (box.cw / box.ch);
         const left = -width / 2;

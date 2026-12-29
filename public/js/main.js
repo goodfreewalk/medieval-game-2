@@ -112,6 +112,58 @@ let lastRaidWave = 0;
 let lastRaidBonusCount = 0;
 let raidNoticeReady = false;
 
+// Wake Lock: не даём экрану гаснуть во время матча. Если API недоступен
+// (например, не secure context), молча пропускаем — игра работает как раньше.
+let wakeLockSentinel = null;
+let wakeLockPending = false;
+
+async function requestWakeLock() {
+  if (!gameStarted || mode === "menu") return;
+  if (document.visibilityState === "hidden") return;
+  if (wakeLockSentinel || wakeLockPending) return;
+  if (!navigator.wakeLock || typeof navigator.wakeLock.request !== "function") return;
+  wakeLockPending = true;
+  try {
+    const sentinel = await navigator.wakeLock.request("screen");
+    if (!gameStarted || mode === "menu" || document.visibilityState === "hidden") {
+      try {
+        await sentinel.release();
+      } catch {
+        // Игнорируем отказ release.
+      }
+      return;
+    }
+    wakeLockSentinel = sentinel;
+    if (typeof sentinel.addEventListener === "function") {
+      sentinel.addEventListener("release", () => {
+        if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+      });
+    }
+  } catch {
+    // Нет поддержки или запрос отклонён браузером — ничего не делаем.
+  } finally {
+    wakeLockPending = false;
+  }
+}
+
+function releaseWakeLock() {
+  const sentinel = wakeLockSentinel;
+  wakeLockSentinel = null;
+  if (!sentinel) return;
+  try {
+    const result = sentinel.release();
+    if (result && typeof result.catch === "function") result.catch(() => {});
+  } catch {
+    // Игнорируем ошибки освобождения.
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") releaseWakeLock();
+  else if (gameStarted && mode !== "menu") requestWakeLock();
+});
+window.addEventListener("pagehide", releaseWakeLock);
+
 function loadQualityMode() {
   try {
     return localStorage.getItem(QUALITY_STORAGE_KEY) || "auto";
@@ -1620,7 +1672,6 @@ function renderHelperMenus() {
   const manager = settings.manager;
   const warlord = settings.warlord;
   const organizer = settings.organizer;
-  const free = freeOwnVillagers().length;
   const ownTeam = localTeam;
   let managerHtml = "";
   let warlordHtml = "";
@@ -1647,10 +1698,6 @@ function renderHelperMenus() {
           ? `<p class="helper-note">${t("helper.overrideNote")}</p>`
           : ""
       }
-      <p class="helper-note">${t("helper.freeVillagers", { n: free })}</p>
-      <button class="helper-action" data-helper-action="manager:selectIdle">${icon(
-        "villager"
-      )}${t("helper.selectIdle")}</button>
       <button class="helper-action" data-helper-action="manager:distribute">${icon(
         "food"
       )}${t("helper.distribute")}</button>
@@ -1669,11 +1716,9 @@ function renderHelperMenus() {
       <label class="helper-toggle"><input type="checkbox" data-manager-toggle="autoEconomy" ${
         manager.autoEconomy ? "checked" : ""
       }>${t("helper.autoEconomy")}</label>
-      <div class="helper-row"><span>${t(
-        "helper.reserve"
-      )}</span><input type="number" min="0" max="6" value="${
-        manager.reserveBuilders
-      }" data-manager-reserve></div>
+      <label class="helper-toggle"><input type="checkbox" data-manager-toggle="autoMilitary" ${
+        manager.autoMilitary ? "checked" : ""
+      }>${t("helper.autoMilitary")}</label>
       <p class="helper-note">${t("helper.priorities")}</p>
       <div class="helper-priorities">${priorities}</div>`;
   }
@@ -1692,7 +1737,7 @@ function renderHelperMenus() {
       `<button class="helper-action ${
         active && warlord.mode === mode ? "is-active" : ""
       }" data-helper-mode="${mode}">${icon(
-        mode === "attack" ? "sword" : mode === "split" ? "shield" : "crown"
+        mode === "attack" ? "sword" : mode === "split" || mode === "split50" ? "shield" : "crown"
       )}${label}</button>`;
     const modeNote = active
       ? t(
@@ -1700,7 +1745,9 @@ function renderHelperMenus() {
             ? "helper.modeAttack"
             : warlord.mode === "split"
               ? "helper.modeSplit"
-              : "helper.modeDefend"
+              : warlord.mode === "split50"
+                ? "helper.modeSplit50"
+                : "helper.modeDefend"
         )
       : t("helper.modeHold");
     warlordHtml = `<div class="helper-title">${icon("warlord")}${t(
@@ -1710,15 +1757,12 @@ function renderHelperMenus() {
     )}</span></div>
       <button class="helper-action ${active ? "is-active" : ""}" data-helper-action="warlord:toggle">${icon(
         active ? "x" : "check"
-      )}${t(active ? "helper.disable" : "helper.enable")}</button>
+      )}${t(active ? "helper.disableManual" : "helper.enable")}</button>
       <p class="helper-note">${modeNote}</p>
-      <button class="helper-action" data-helper-action="warlord:selectAll">${icon(
-        "sword"
-      )}${t("helper.selectTroops")}</button>
       ${modeButton("defend", t("helper.defend"))}
       ${modeButton("attack", t("helper.attackMode"))}
       ${modeButton("split", t("helper.split"))}
-      ${modeButton("hold", t("helper.hold"))}
+      ${modeButton("split50", t("helper.split50"))}
       <div class="organizer-row organizer-manual-row">
         <span class="organizer-name">${icon("manual", 14)}${t(
           "helper.warlordManual",
@@ -1907,20 +1951,6 @@ function handleHelperMenuClick(event) {
   }
 
   const action = target.dataset.helperAction;
-  if (action === "manager:selectIdle") {
-    setSelectedUnits(freeOwnVillagers());
-    return;
-  }
-  if (action === "warlord:selectAll") {
-    setSelectedUnits(
-      world.units.filter(
-        (unit) =>
-          unit.owner === localSeat &&
-          UNIT_DEFS[unit.type]?.military
-      )
-    );
-    return;
-  }
   if (action === "warlord:selectManual") {
     setSelectedUnits(
       world.units.filter(
@@ -1985,11 +2015,6 @@ managerMenu.addEventListener("change", (event) => {
   if (target.matches("[data-manager-toggle]")) {
     sendHelperCommand("manager", "settings", {
       [target.dataset.managerToggle]: target.checked
-    });
-    lastHelperHtml = "";
-  } else if (target.matches("[data-manager-reserve]")) {
-    sendHelperCommand("manager", "settings", {
-      reserveBuilders: Number(target.value)
     });
     lastHelperHtml = "";
   } else if (target.matches("[data-manager-priority]")) {
@@ -2151,6 +2176,7 @@ function updateLoadingOverlay(now, textureStatus, preload) {
 }
 
 function showModes() {
+  releaseWakeLock();
   hideLoadingOverlay();
   startMenu.classList.remove("hidden");
   onlinePanel.classList.remove("hidden");
@@ -2215,6 +2241,7 @@ function startLocalMode() {
   camera.zoom = window.innerWidth < 720 ? 0.8 : 1;
   camera.clamp();
   syncCommandPanel();
+  requestWakeLock();
 }
 
 function enterOnlineMatch(message) {
@@ -2239,6 +2266,7 @@ function enterOnlineMatch(message) {
     startMenu.classList.add("hidden");
     gameMenu.classList.add("hidden");
     if (loadingState) hideLoadingOverlay();
+    requestWakeLock();
     return;
   }
   clearOptimistic();
@@ -2309,6 +2337,7 @@ function enterOnlineMatch(message) {
   camera.zoom = window.innerWidth < 720 ? 0.8 : 1;
   camera.clamp();
   syncCommandPanel();
+  requestWakeLock();
 }
 
 function isReconnectToActiveMatch(message) {
@@ -2655,6 +2684,14 @@ function renderLobby(state) {
 
   readyBtnText.textContent = me?.ready ? t("notReady") : t("ready");
   readyBtnText.dataset.i18n = me?.ready ? "notReady" : "ready";
+  const readyIcon = readyBtn.querySelector("[data-icon]");
+  if (readyIcon) {
+    const readyIconName = me?.ready ? "check" : "x";
+    if (readyIcon.dataset.icon !== readyIconName) {
+      readyIcon.dataset.icon = readyIconName;
+      readyIcon.innerHTML = icon(readyIconName, 14);
+    }
+  }
   readyBtn.classList.toggle("hidden", isSpectator);
   startGameBtn.classList.toggle("hidden", !isHost || isSpectator);
   startGameBtn.disabled = !canStart;

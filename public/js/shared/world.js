@@ -23,6 +23,8 @@ export const AUTO_ASSIST_RADIUS = 10;
 export const MAX_UNITS_PER_TILE = 5;
 export const UNIT_SEPARATION = 10;
 export const FOREST_RANGED_DAMAGE_MULTIPLIER = 0.5;
+// Ближний бой: удар вплотную (в пределах ~1.25 подтайла), а не через клетку.
+export const MELEE_ATTACK_RANGE = 20;
 export const ENEMY_TOWN_BUILD_RADIUS = 16;
 export const MARKET_LOT = 10;
 export const MARKET_COOLDOWN_TICKS = 40;
@@ -1372,7 +1374,8 @@ export function createHelperSettings() {
       autoRepair: false,
       autoHouse: false,
       autoEconomy: false,
-      reserveBuilders: 1,
+      autoMilitary: false,
+      reserveBuilders: 0,
       priorities: { food: 1.4, wood: 1.2, gold: 1, stone: 0.8, iron: 0.8 }
     },
     warlord: {
@@ -1398,10 +1401,12 @@ export function ensureHelpers(player) {
     existing?.manager &&
     typeof existing.manager.enabled === "boolean" &&
     typeof existing.manager.autoEconomy === "boolean" &&
+    typeof existing.manager.autoMilitary === "boolean" &&
     existing.manager.priorities &&
     existing.warlord &&
     existing.organizer
   ) {
+    existing.manager.reserveBuilders = 0;
     return existing;
   }
   const defaults = createHelperSettings();
@@ -1421,6 +1426,8 @@ export function ensureHelpers(player) {
     ...defaults.manager,
     ...rawManager,
     enabled: managerEnabled,
+    // Оставлять свободных крестьян больше не нужно — управляющий распределяет всех.
+    reserveBuilders: 0,
     priorities: {
       ...defaults.manager.priorities,
       ...(rawManager.priorities || {})
@@ -2343,6 +2350,7 @@ function freeUnits(world, owner, military = null) {
       (unit) =>
         unit.owner === owner &&
         !unit.manual &&
+        !unit.defenseMode &&
         !unit.task &&
         unit.path.length === 0 &&
         (military === null ||
@@ -2562,7 +2570,13 @@ function organizerPickLessImportantVillager(world, owner) {
   if (!player) return null;
   const priorities = ensureHelpers(player).manager.priorities || {};
   const candidates = world.units
-    .filter((unit) => unit.owner === owner && unit.type === "villager" && !unit.manual)
+    .filter(
+      (unit) =>
+        unit.owner === owner &&
+        unit.type === "villager" &&
+        !unit.manual &&
+        !unit.defenseMode
+    )
     .sort((first, second) => first.id - second.id);
   if (candidates.length === 0) return null;
   const counts = {};
@@ -2591,7 +2605,13 @@ function organizerPickLessImportantVillager(world, owner) {
 
 function organizerPickManualToRelease(world, owner) {
   const candidates = world.units
-    .filter((unit) => unit.owner === owner && unit.type === "villager" && unit.manual)
+    .filter(
+      (unit) =>
+        unit.owner === owner &&
+        unit.type === "villager" &&
+        unit.manual &&
+        !unit.defenseMode
+    )
     .sort((first, second) => first.id - second.id);
   if (candidates.length === 0) return null;
   const rank = (unit) => {
@@ -2725,6 +2745,7 @@ export function organizerDistributeAll(world, owner) {
         unit.owner === owner &&
         unit.type === "villager" &&
         !unit.manual &&
+        !unit.defenseMode &&
         unit.task?.type !== "build"
     )
     .sort((first, second) => first.id - second.id);
@@ -2766,15 +2787,23 @@ function tryAutoHouse(world, owner) {
   const missing = needed - underConstruction;
   if (missing <= 0) return 0;
 
-  const freeBuilders = freeUnits(world, owner, false).length;
-  if (freeBuilders <= 0) return 0;
+  const availableBuilders = world.units.filter(
+    (unit) =>
+      unit.owner === owner &&
+      unit.type === "villager" &&
+      !unit.manual &&
+      !unit.defenseMode &&
+      unit.task?.type !== "build"
+  ).length;
+  if (availableBuilders <= 0) return 0;
 
   const houseDef = BUILDING_DEFS.house;
   const wood = getResources(world, owner)?.wood || 0;
   const affordable = houseDef.cost?.wood
     ? Math.floor(wood / houseDef.cost.wood)
     : 1;
-  let remaining = Math.min(missing, freeBuilders, affordable);
+  // Не больше двух домов за один заход, чтобы не заказывать лишние пачкой.
+  let remaining = Math.min(missing, availableBuilders, affordable, 2);
   if (remaining <= 0) return 0;
 
   const town = world.buildings.find(
@@ -2795,7 +2824,11 @@ function tryAutoHouse(world, owner) {
         x++
       ) {
         if (!canPlaceBuilding(world, "house", x, y, owner)) continue;
-        if (!placeBuilding(world, owner, "house", x, y)) continue;
+        const builders = managerPickBuilders(world, owner, x, y, 1);
+        if (builders.length === 0) continue;
+        const building = placeBuilding(world, owner, "house", x, y);
+        if (!building) continue;
+        issueBuild(world, builders, building.id);
         placed++;
         remaining--;
       }
@@ -2811,6 +2844,7 @@ function managerPickBuilders(world, owner, tx, ty, count = 2) {
         unit.owner === owner &&
         unit.type === "villager" &&
         !unit.manual &&
+        !unit.defenseMode &&
         unit.task?.type !== "build"
     )
     .sort((first, second) => {
@@ -3135,9 +3169,207 @@ function tryManagerEconomy(world, owner) {
   return false;
 }
 
+// Направления вероятных атак для башен: вражеские ратуши, стороны набегов
+// или ближайшие видимые враги. Башни ставятся в эту сторону, а не кругом.
+function managerMilitaryDirections(world, owner, town, player) {
+  const centerX = town.tx + town.w / 2;
+  const centerY = town.ty + town.h / 2;
+  const directions = [];
+  const addDirection = (angle) => {
+    if (!Number.isFinite(angle)) return;
+    const duplicate = directions.some((existing) => {
+      const diff = Math.atan2(Math.sin(angle - existing), Math.cos(angle - existing));
+      return Math.abs(diff) < 0.25;
+    });
+    if (!duplicate) directions.push(angle);
+  };
+
+  const enemyTowns = world.buildings
+    .filter((building) => building.kind === "town" && building.team !== player.team)
+    .sort(
+      (first, second) =>
+        Math.hypot(
+          first.tx + first.w / 2 - centerX,
+          first.ty + first.h / 2 - centerY
+        ) -
+          Math.hypot(
+            second.tx + second.w / 2 - centerX,
+            second.ty + second.h / 2 - centerY
+          ) || first.id - second.id
+    );
+  for (const enemyTown of enemyTowns.slice(0, 3)) {
+    addDirection(
+      Math.atan2(
+        enemyTown.ty + enemyTown.h / 2 - centerY,
+        enemyTown.tx + enemyTown.w / 2 - centerX
+      )
+    );
+  }
+
+  if (world.mode === "raids" && world.raids) {
+    const sides = new Set();
+    for (const wave of world.raids.waves || []) {
+      for (const side of wave.sides || []) sides.add(side);
+    }
+    for (const side of sides) {
+      const tile = raidSideTile(world, side, 0, 0);
+      addDirection(Math.atan2(tile.y - centerY, tile.x - centerX));
+    }
+  }
+
+  if (directions.length === 0) {
+    let nearest = null;
+    let bestDistance = Infinity;
+    for (const unit of world.units) {
+      if (unit.team === player.team) continue;
+      if (!canTeamSeeUnit(world, unit, player.team)) continue;
+      const tile = unitTile(unit);
+      const distance = Math.hypot(tile.x - centerX, tile.y - centerY);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        nearest = tile;
+      }
+    }
+    if (nearest) {
+      addDirection(Math.atan2(nearest.y - centerY, nearest.x - centerX));
+    }
+  }
+
+  if (directions.length === 0) addDirection(-Math.PI / 2);
+  return directions;
+}
+
+function managerFindTowerSpot(world, owner, town, angle) {
+  const centerX = town.tx + town.w / 2;
+  const centerY = town.ty + town.h / 2;
+  const offsets = [0, 0.25, -0.25, 0.5, -0.5];
+  const radii = [7, 6, 8, 9, 10, 11, 5];
+  for (const offset of offsets) {
+    const direction = angle + offset;
+    for (const radius of radii) {
+      const tx = Math.round(centerX + Math.cos(direction) * radius);
+      const ty = Math.round(centerY + Math.sin(direction) * radius);
+      if (canPlaceBuilding(world, "tower", tx, ty, owner)) return { tx, ty };
+    }
+  }
+  return null;
+}
+
+// «Строить военные постройки»: экономно, без спама казарм/конюшен,
+// башни — в сторону вероятного подхода врага, с запасом ресурсов на экономику.
+function tryManagerMilitary(world, owner) {
+  const player = getPlayer(world, owner);
+  if (!player) return false;
+  const town = world.buildings.find(
+    (building) => building.owner === owner && building.kind === "town"
+  );
+  if (!town) return false;
+  const villagers = world.units.filter(
+    (unit) => unit.owner === owner && unit.type === "villager"
+  ).length;
+  if (villagers < 4) return false;
+
+  const age = player.age || 0;
+  const countKind = (kind) =>
+    world.buildings.filter(
+      (building) => building.owner === owner && building.kind === kind
+    ).length;
+  const resources = getResources(world, owner) || {};
+  const canBuildMilitary = (kind) => {
+    const def = BUILDING_DEFS[kind];
+    if (!def) return false;
+    if (!canAfford(world, owner, def.cost || {})) return false;
+    const woodCost = def.cost?.wood || 0;
+    const stoneCost = def.cost?.stone || 0;
+    // Не тратим последние ресурсы, нужные на экономику и оборону.
+    if ((resources.wood || 0) < woodCost + 50) return false;
+    if (stoneCost > 0 && (resources.stone || 0) < stoneCost + 15) return false;
+    return true;
+  };
+  const center = {
+    x: town.tx + Math.floor(town.w / 2),
+    y: town.ty + Math.floor(town.h / 2)
+  };
+
+  const plans = [];
+  const desiredBarracks = age >= 1 && villagers >= 12 ? 2 : 1;
+  if (countKind("barracks") < desiredBarracks) {
+    plans.push({
+      kind: "barracks",
+      findSpot: () => managerFindBuildSpot(world, owner, "barracks", center.x, center.y, 10)
+    });
+  }
+  if (age >= 1 && countKind("stable") < 1) {
+    plans.push({
+      kind: "stable",
+      findSpot: () => managerFindBuildSpot(world, owner, "stable", center.x, center.y, 10)
+    });
+  }
+  if (age >= 1) {
+    const desiredTowers = villagers >= 18 ? 3 : villagers >= 10 ? 2 : 1;
+    const towerCount = countKind("tower");
+    if (towerCount < desiredTowers) {
+      const directions = managerMilitaryDirections(world, owner, town, player);
+      plans.push({
+        kind: "tower",
+        findSpot: () => {
+          for (let attempt = 0; attempt < directions.length; attempt++) {
+            const angle = directions[(towerCount + attempt) % directions.length];
+            const spot = managerFindTowerSpot(world, owner, town, angle);
+            if (spot) return spot;
+          }
+          return null;
+        }
+      });
+    }
+  }
+
+  for (const plan of plans) {
+    if (!canBuildMilitary(plan.kind)) continue;
+    const spot = plan.findSpot();
+    if (!spot) continue;
+    const def = BUILDING_DEFS[plan.kind];
+    const builders = managerPickBuilders(
+      world,
+      owner,
+      spot.tx + Math.floor((def.w - 1) / 2),
+      spot.ty + Math.floor((def.h - 1) / 2),
+      plan.kind === "tower" ? 1 : 2
+    );
+    if (builders.length === 0) continue;
+    const building = placeBuilding(world, owner, plan.kind, spot.tx, spot.ty);
+    if (!building) continue;
+    issueBuild(world, builders, building.id);
+    return true;
+  }
+  return false;
+}
+
+// Приоритет целей для военных: 1) военные юниты, 2) крестьяне, 3) башни,
+// 4) здания, производящие войска, 5) остальные здания/цели.
+export function targetPriority(kind, entity) {
+  if (kind === "unit") {
+    const def = UNIT_DEFS[entity?.type];
+    if (def?.military) return 1;
+    if (entity?.type === "villager") return 2;
+    return 5;
+  }
+  if (entity?.kind === "tower") return 3;
+  const def = BUILDING_DEFS[entity?.kind];
+  if (def?.trains?.some((type) => UNIT_DEFS[type]?.military)) return 4;
+  return 5;
+}
+
+function betterPriorityTarget(candidate, best) {
+  if (!best) return true;
+  if (candidate.priority !== best.priority) return candidate.priority < best.priority;
+  if (candidate.distance !== best.distance) return candidate.distance < best.distance;
+  if (candidate.entity.id !== best.entity.id) return candidate.entity.id < best.entity.id;
+  return candidate.kind < best.kind;
+}
+
 function nearestEnemy(world, team, tx, ty, maxRadius = Infinity) {
   let best = null;
-  let bestDistance = Infinity;
 
   for (const unit of world.units) {
     if (unit.team === team) continue;
@@ -3145,23 +3377,28 @@ function nearestEnemy(world, team, tx, ty, maxRadius = Infinity) {
     const tile = unitTile(unit);
     const distance = Math.max(Math.abs(tile.x - tx), Math.abs(tile.y - ty));
     if (distance > maxRadius) continue;
-    if (distance < bestDistance) {
-      best = { kind: "unit", entity: unit, distance };
-      bestDistance = distance;
-    }
+    const candidate = {
+      kind: "unit",
+      entity: unit,
+      distance,
+      priority: targetPriority("unit", unit)
+    };
+    if (betterPriorityTarget(candidate, best)) best = candidate;
   }
 
   for (const building of world.buildings) {
     if (building.team === team) continue;
-    const distance = Math.max(
-      Math.abs(building.tx - tx),
-      Math.abs(building.ty - ty)
-    );
+    const dx = Math.max(building.tx - tx, 0, tx - (building.tx + building.w - 1));
+    const dy = Math.max(building.ty - ty, 0, ty - (building.ty + building.h - 1));
+    const distance = Math.max(dx, dy);
     if (distance > maxRadius) continue;
-    if (distance + 1 < bestDistance) {
-      best = { kind: "building", entity: building, distance };
-      bestDistance = distance + 1;
-    }
+    const candidate = {
+      kind: "building",
+      entity: building,
+      distance,
+      priority: targetPriority("building", building)
+    };
+    if (betterPriorityTarget(candidate, best)) best = candidate;
   }
 
   return best;
@@ -3239,6 +3476,20 @@ function warlordPickManualToRelease(world, owner) {
 
 // Меняет число военных с ручным управлением (аналог organizerSetManualCount):
 // + забирает у военачальника бойцов, − возвращает их военачальнику.
+// Переводит всех военных владельца в ручной режим или возвращает военачальнику.
+function warlordSetAllManual(world, owner, manual) {
+  const flag = Boolean(manual);
+  for (const unit of world.units) {
+    if (unit.owner !== owner || !isMilitaryUnit(unit)) continue;
+    if (unit.manual === flag) continue;
+    unit.manual = flag;
+    unit.task = null;
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+  }
+}
+
 export function warlordSetManualCount(world, owner, target) {
   const counts = warlordCounts(world, owner);
   const goal = Math.max(0, Math.min(counts.total, Math.floor(Number(target) || 0)));
@@ -3323,36 +3574,37 @@ function warlordTarget(world, player, settings, center) {
       (item) => item.id === settings.targetPlayer && item.team !== player.team
     );
     if (targetPlayer) {
-      const buildings = world.buildings
-        .filter((building) => building.team === targetPlayer.team)
-        .sort(
-          (first, second) =>
-            tileDistanceToBuilding(center, first) -
-              tileDistanceToBuilding(center, second) ||
-            first.id - second.id
+      let best = null;
+      const consider = (kind, entity, distance) => {
+        const candidate = {
+          kind,
+          entity,
+          distance,
+          priority: targetPriority(kind, entity)
+        };
+        if (betterPriorityTarget(candidate, best)) best = candidate;
+      };
+      for (const building of world.buildings) {
+        if (building.team !== targetPlayer.team) continue;
+        const cx = building.tx + building.w / 2;
+        const cy = building.ty + building.h / 2;
+        consider(
+          "building",
+          building,
+          Math.abs(cx - center.x) + Math.abs(cy - center.y)
         );
-      if (buildings.length > 0) {
-        return { kind: "building", entity: buildings[0] };
       }
-      const enemies = world.units
-        .filter(
-          (unit) =>
-            unit.team === targetPlayer.team &&
-            canTeamSeeUnit(world, unit, player.team)
-        )
-        .sort((first, second) => {
-          const firstTile = unitTile(first);
-          const secondTile = unitTile(second);
-          const firstDistance =
-            Math.abs(firstTile.x - center.x) + Math.abs(firstTile.y - center.y);
-          const secondDistance =
-            Math.abs(secondTile.x - center.x) +
-            Math.abs(secondTile.y - center.y);
-          return firstDistance - secondDistance || first.id - second.id;
-        });
-      if (enemies.length > 0) {
-        return { kind: "unit", entity: enemies[0] };
+      for (const unit of world.units) {
+        if (unit.team !== targetPlayer.team) continue;
+        if (!canTeamSeeUnit(world, unit, player.team)) continue;
+        const tile = unitTile(unit);
+        consider(
+          "unit",
+          unit,
+          Math.abs(tile.x - center.x) + Math.abs(tile.y - center.y)
+        );
       }
+      if (best) return { kind: best.kind, entity: best.entity };
     }
   }
   const near = nearestEnemy(world, player.team, center.x, center.y);
@@ -3456,6 +3708,83 @@ function defensePost(world, town, baseAngle, radius, index) {
   };
 }
 
+const DEFENSE_THREAT_RADIUS = 6;
+
+// Ищет угрозу по всей территории: видимые враги, которые атакуют наши войска
+// или постройки либо подошли к ним (дальние лагеря, шахты, фермы, крестьяне).
+function findDefenseThreat(world, player, base, settings) {
+  const ownBuildings = world.buildings.filter((building) => building.team === player.team);
+  const ownUnits = world.units.filter(
+    (unit) => unit.team === player.team && !unit.hidden
+  );
+  let best = null;
+  const better = (candidate, current) => {
+    if (!current) return true;
+    if (candidate.priority !== current.priority) {
+      return candidate.priority < current.priority;
+    }
+    if (candidate.attackedUs !== current.attackedUs) {
+      return candidate.attackedUs;
+    }
+    if (candidate.distance !== current.distance) {
+      return candidate.distance < current.distance;
+    }
+    return candidate.entity.id < current.entity.id;
+  };
+
+  for (const enemy of world.units) {
+    if (enemy.team === player.team) continue;
+    if (!canTeamSeeUnit(world, enemy, player.team)) continue;
+    const attackTask = enemy.task?.type === "attack" ? enemy.task : null;
+    if (!UNIT_DEFS[enemy.type]?.military && !attackTask) continue;
+    let attackedUs = false;
+    if (attackTask) {
+      if (attackTask.targetKind === "unit") {
+        const target = world.units.find((unit) => unit.id === attackTask.targetId);
+        attackedUs = Boolean(target && target.team === player.team);
+      } else {
+        const target = buildingById(world, attackTask.targetId);
+        attackedUs = Boolean(target && target.team === player.team);
+      }
+    }
+    const tile = unitTile(enemy);
+    let minDistance = Infinity;
+    for (const building of ownBuildings) {
+      const dx = Math.max(building.tx - tile.x, 0, tile.x - (building.tx + building.w - 1));
+      const dy = Math.max(building.ty - tile.y, 0, tile.y - (building.ty + building.h - 1));
+      minDistance = Math.min(minDistance, Math.max(dx, dy));
+      if (minDistance === 0) break;
+    }
+    if (minDistance > DEFENSE_THREAT_RADIUS) {
+      for (const unit of ownUnits) {
+        const other = unitTile(unit);
+        minDistance = Math.min(
+          minDistance,
+          Math.max(Math.abs(other.x - tile.x), Math.abs(other.y - tile.y))
+        );
+        if (minDistance <= DEFENSE_THREAT_RADIUS) break;
+      }
+    }
+    const nearBase =
+      Math.max(Math.abs(tile.x - base.x), Math.abs(tile.y - base.y)) <=
+      settings.radius;
+    if (!attackedUs && !nearBase && minDistance > DEFENSE_THREAT_RADIUS) continue;
+    const distance = Math.min(
+      minDistance,
+      Math.max(Math.abs(tile.x - base.x), Math.abs(tile.y - base.y))
+    );
+    const candidate = {
+      kind: "unit",
+      entity: enemy,
+      priority: targetPriority("unit", enemy),
+      attackedUs,
+      distance
+    };
+    if (better(candidate, best)) best = candidate;
+  }
+  return best;
+}
+
 function tickWarlord(world, player) {
   const settings = ensureHelpers(player).warlord;
   if (!settings.enabled || settings.mode === "hold") return;
@@ -3480,14 +3809,16 @@ function tickWarlord(world, player) {
     defenders = [];
     attackers = army;
     settings.defenderIds = [];
-  } else if (settings.mode === "split") {
+  } else if (settings.mode === "split" || settings.mode === "split50") {
+    const defenseRatio =
+      settings.mode === "split50" ? 0.5 : settings.defenseRatio ?? 0.3;
     let count =
       army.length >= 3
         ? Math.max(
             1,
             Math.min(
               army.length - 1,
-              Math.floor(army.length * settings.defenseRatio)
+              Math.floor(army.length * defenseRatio)
             )
           )
         : 0;
@@ -3517,7 +3848,7 @@ function tickWarlord(world, player) {
     settings.defenderIds = [];
   }
 
-  const enemyNear = nearestEnemy(world, player.team, base.x, base.y, settings.radius);
+  const threat = findDefenseThreat(world, player, base, settings);
   const enemyTown = world.buildings
     .filter((building) => building.kind === "town" && building.team !== player.team)
     .sort(
@@ -3536,15 +3867,38 @@ function tickWarlord(world, player) {
   const defenseRadius = Math.max(6, settings.radius - 1);
 
   if (defenders.length > 0) {
-    if (enemyNear) {
-      // Отражаем врага отрядом, а не одиночками.
-      orderWarlordAttack(
-        world,
-        defenders,
-        enemyNear.kind,
-        enemyNear.entity.id
-      );
+    if (threat) {
+      // Отражаем врага ближайшим отрядом, даже если цель далеко от ратуши.
+      const threatTile = unitTile(threat.entity);
+      const squads = splitSquads(defenders, 3).sort((first, second) => {
+        const distance = (squad) =>
+          Math.min(
+            ...squad.map((unit) => {
+              const tile = unitTile(unit);
+              return Math.max(
+                Math.abs(tile.x - threatTile.x),
+                Math.abs(tile.y - threatTile.y)
+              );
+            })
+          );
+        return distance(first) - distance(second) || first[0].id - second[0].id;
+      });
+      for (const squad of squads) {
+        if (squad.length === 1 && defenders.length >= 2) continue;
+        if (orderWarlordAttack(world, squad, threat.kind, threat.entity.id)) {
+          break;
+        }
+      }
     } else {
+      // Угроз нет — возвращаем отряды на оборонительные позиции.
+      for (const unit of defenders) {
+        if (unit.task?.type === "attack") {
+          unit.task = null;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.moveCharge = 0;
+        }
+      }
       // Держим позиции группами по 2–3 бойца.
       const squads = splitSquads(defenders, 3);
       squads.forEach((squad, squadIndex) => {
@@ -3667,7 +4021,7 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
     if (action === "settings") {
       const manager = payload || {};
       if (typeof manager.enabled === "boolean") settings.manager.enabled = manager.enabled;
-      for (const key of ["autoBalance", "autoRepair", "autoHouse", "autoEconomy"]) {
+      for (const key of ["autoBalance", "autoRepair", "autoHouse", "autoEconomy", "autoMilitary"]) {
         if (typeof manager[key] === "boolean") settings.manager[key] = manager[key];
       }
       // Согласованность: управляющий включён ровно тогда, когда включён хотя бы
@@ -3676,12 +4030,14 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
         settings.manager.autoBalance ||
         settings.manager.autoRepair ||
         settings.manager.autoHouse ||
-        settings.manager.autoEconomy;
+        settings.manager.autoEconomy ||
+        settings.manager.autoMilitary;
       if (manager.enabled === false) {
         settings.manager.autoBalance = false;
         settings.manager.autoRepair = false;
         settings.manager.autoHouse = false;
         settings.manager.autoEconomy = false;
+        settings.manager.autoMilitary = false;
         settings.manager.enabled = false;
       } else if (anyAuto) {
         settings.manager.enabled = true;
@@ -3691,9 +4047,8 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
       } else {
         settings.manager.enabled = false;
       }
-      if (Number.isInteger(manager.reserveBuilders)) {
-        settings.manager.reserveBuilders = Math.max(0, Math.min(6, manager.reserveBuilders));
-      }
+      // Старые сохранения/клиенты могли передавать reserveBuilders — не используем.
+      settings.manager.reserveBuilders = 0;
       if (manager.priorities && typeof manager.priorities === "object") {
         for (const type of HELPER_RESOURCES) {
           const value = Number(manager.priorities[type]);
@@ -3708,8 +4063,10 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
 
   if (helper === "warlord" && action === "settings") {
     const warlord = payload || {};
+    const wasEnabled = Boolean(settings.warlord.enabled);
+    const requestedDisable = warlord.enabled === false || warlord.mode === "hold";
     if (typeof warlord.enabled === "boolean") settings.warlord.enabled = warlord.enabled;
-    if (["hold", "defend", "attack", "split"].includes(warlord.mode)) {
+    if (["hold", "defend", "attack", "split", "split50"].includes(warlord.mode)) {
       settings.warlord.mode = warlord.mode;
       settings.warlord.enabled = warlord.mode !== "hold";
       settings.warlord.defenderIds = [];
@@ -3722,6 +4079,17 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
     }
     if (typeof warlord.retreat === "boolean") settings.warlord.retreat = warlord.retreat;
     if (typeof warlord.replenish === "boolean") settings.warlord.replenish = warlord.replenish;
+    if (requestedDisable || !settings.warlord.enabled) {
+      // Отключили военачальника — все войска переходят на ручное управление.
+      if (requestedDisable || wasEnabled) {
+        settings.warlord.enabled = false;
+        warlordSetAllManual(world, owner, true);
+      }
+    } else if (!wasEnabled) {
+      // Включили военачальника (или выбрали режим) — войска снова под его управлением.
+      settings.warlord.enabled = true;
+      warlordSetAllManual(world, owner, false);
+    }
     return true;
   }
 
@@ -3786,11 +4154,9 @@ export function tickHelpers(world) {
       if (manager.autoRepair) {
         managerSendToConstruction(world, player.id, Infinity, true);
       }
-      if (manager.autoBalance) {
-        const free = freeUnits(world, player.id, false).length;
-        const reserve = Math.max(0, manager.reserveBuilders || 0);
-        managerDistributeFree(world, player.id, Math.max(0, free - reserve));
-      }
+      // reserveBuilders больше не учитываем: все не-ручные крестьяне работают,
+      // даже если отдельный переключатель автобаланса выключен.
+      managerDistributeFree(world, player.id);
     }
     if (activeManager && manager.autoHouse && world.tick % 60 === 0) {
       tryAutoHouse(world, player.id);
@@ -3798,15 +4164,318 @@ export function tickHelpers(world) {
     if (activeManager && manager.autoEconomy && world.tick % 90 === 0) {
       tryManagerEconomy(world, player.id);
     }
+    if (activeManager && manager.autoMilitary && world.tick % 90 === 0) {
+      tryManagerMilitary(world, player.id);
+    }
 
     if (settings.warlord.enabled) tickWarlord(world, player);
+  }
+}
+
+const VILLAGER_THREAT_RADIUS = 6;
+
+function isTowerBuilder(world, unit) {
+  if (unit?.task?.type !== "build") return false;
+  const building = buildingById(world, unit.task.buildingId);
+  return Boolean(
+    building &&
+      building.kind === "tower" &&
+      building.team === unit.team
+  );
+}
+
+// Есть ли видимый враг, который атакует наши объекты или подошёл к ним.
+function teamHasEnemyThreat(world, player) {
+  const ownBuildings = world.buildings.filter(
+    (building) => building.team === player.team
+  );
+  const ownUnits = world.units.filter(
+    (unit) => unit.team === player.team && !unit.hidden
+  );
+  for (const enemy of world.units) {
+    if (enemy.team === player.team) continue;
+    if (!canTeamSeeUnit(world, enemy, player.team)) continue;
+    const attackTask = enemy.task?.type === "attack" ? enemy.task : null;
+    if (attackTask) {
+      if (attackTask.targetKind === "unit") {
+        const target = world.units.find((unit) => unit.id === attackTask.targetId);
+        if (target && target.team === player.team) return true;
+      } else {
+        const target = buildingById(world, attackTask.targetId);
+        if (target && target.team === player.team) return true;
+      }
+    }
+    if (!UNIT_DEFS[enemy.type]?.military) continue;
+    const tile = unitTile(enemy);
+    for (const building of ownBuildings) {
+      const dx = Math.max(building.tx - tile.x, 0, tile.x - (building.tx + building.w - 1));
+      const dy = Math.max(building.ty - tile.y, 0, tile.y - (building.ty + building.h - 1));
+      if (Math.max(dx, dy) <= VILLAGER_THREAT_RADIUS) return true;
+    }
+    for (const unit of ownUnits) {
+      const other = unitTile(unit);
+      if (
+        Math.max(Math.abs(other.x - tile.x), Math.abs(other.y - tile.y)) <=
+        VILLAGER_THREAT_RADIUS
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function findVillagerGroupEnemy(world, team, centerTile) {
+  let best = null;
+  for (const enemy of world.units) {
+    if (enemy.team === team) continue;
+    if (!canTeamSeeUnit(world, enemy, team)) continue;
+    const hostile =
+      UNIT_DEFS[enemy.type]?.military || enemy.task?.type === "attack";
+    if (!hostile) continue;
+    const tile = unitTile(enemy);
+    const candidate = {
+      kind: "unit",
+      entity: enemy,
+      distance: Math.max(
+        Math.abs(tile.x - centerTile.x),
+        Math.abs(tile.y - centerTile.y)
+      ),
+      priority: targetPriority("unit", enemy)
+    };
+    if (betterPriorityTarget(candidate, best)) best = candidate;
+  }
+  return best ? best.entity : null;
+}
+
+function beginVillagerDefense(world, unit) {
+  const task = unit.task;
+  let resume = null;
+  if (task?.type === "gather" && task.resourceId != null) {
+    resume = { type: "gather", resourceId: task.resourceId };
+  } else if (task?.type === "build" && task.buildingId != null) {
+    resume = { type: "build", buildingId: task.buildingId };
+  }
+  unit.defenseResume = resume;
+  unit.task = null;
+  unit.path = [];
+  unit.pathIndex = 0;
+  unit.moveCharge = 0;
+  unit.hidden = false;
+}
+
+function recoverVillagerDefense(world, unit) {
+  const resume = unit.defenseResume || null;
+  const manual = Boolean(unit.manual);
+  if (unit.task?.type === "flee" || unit.task?.type === "attack") {
+    unit.task = null;
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+  }
+  unit.defenseMode = null;
+  unit.defenseResume = null;
+  if (!resume || manual) return;
+  if (resume.type === "gather") {
+    issueGather(world, [unit.id], resume.resourceId);
+  } else if (resume.type === "build") {
+    issueBuild(world, [unit.id], resume.buildingId);
+  }
+}
+
+function startVillagerFlee(world, unit, point) {
+  if (unit.task?.type === "attack") {
+    unit.task = null;
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+  }
+  if (unit.path.length > 0) return;
+  if (unit.task?.type === "flee") {
+    unit.task = null;
+    return;
+  }
+  const issued = issueMove(world, [unit.id], point.x, point.y);
+  unit.task = issued ? { type: "flee" } : null;
+}
+
+function holdVillagerNearTown(unit) {
+  if (unit.task?.type === "flee") unit.task = null;
+  if (unit.task?.type === "attack" || unit.path.length > 0) {
+    if (unit.task?.type !== "attack") return;
+    unit.task = null;
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+  }
+}
+
+// Крестьяне (включая ручных): при угрозе бросают работу и уходят к ратуше/
+// под защиту воинов; если защитников рядом нет — собираются у ратуши
+// отрядами 2–3 и атакуют врага. Строители башен не убегают и не отбиваются.
+function tickVillagerDefense(world) {
+  for (const player of world.players) {
+    if (player.bot || player.raider) continue;
+    const villagers = world.units.filter(
+      (unit) => unit.owner === player.id && unit.type === "villager"
+    );
+    if (villagers.length === 0) continue;
+    const town = world.buildings.find(
+      (building) => building.owner === player.id && building.kind === "town"
+    );
+    const gatherPoint = town
+      ? {
+          x: town.tx + Math.floor(town.w / 2),
+          y: town.ty + Math.floor(town.h / 2)
+        }
+      : (() => {
+          const base = world.buildings.find((building) => building.owner === player.id);
+          return base
+            ? {
+                x: base.tx + Math.floor(base.w / 2),
+                y: base.ty + Math.floor(base.h / 2)
+              }
+            : null;
+        })();
+    if (!gatherPoint) continue;
+    const nearTown = (unit) => {
+      if (town) return tileDistanceToBuilding(unitTile(unit), town) <= 3;
+      const tile = unitTile(unit);
+      return (
+        Math.max(
+          Math.abs(tile.x - gatherPoint.x),
+          Math.abs(tile.y - gatherPoint.y)
+        ) <= 4
+      );
+    };
+    const hasDefender = town
+      ? world.units.some((unit) => {
+          if (unit.team !== player.team || unit.hidden) return false;
+          if (!UNIT_DEFS[unit.type]?.military) return false;
+          return tileDistanceToBuilding(unitTile(unit), town) <= 12;
+        })
+      : world.units.some(
+          (unit) =>
+            unit.team === player.team &&
+            !unit.hidden &&
+            UNIT_DEFS[unit.type]?.military
+        );
+    const threatened = teamHasEnemyThreat(world, player);
+
+    for (const unit of villagers) {
+      if (isTowerBuilder(world, unit)) {
+        // Строители/ремонтники башен остаются на стройке даже под атакой.
+        unit.defenseMode = null;
+        unit.defenseResume = null;
+        continue;
+      }
+      if (!threatened) {
+        if (unit.defenseMode) recoverVillagerDefense(world, unit);
+        continue;
+      }
+      if (!unit.defenseMode) {
+        beginVillagerDefense(world, unit);
+        unit.defenseMode = "alert";
+      }
+    }
+
+    if (!threatened) continue;
+    const defending = villagers.filter(
+      (unit) => unit.defenseMode && !isTowerBuilder(world, unit)
+    );
+    if (defending.length === 0) continue;
+
+    if (hasDefender) {
+      for (const unit of defending) {
+        unit.defenseMode = "flee";
+        if (nearTown(unit)) {
+          holdVillagerNearTown(unit);
+        } else {
+          startVillagerFlee(world, unit, gatherPoint);
+        }
+      }
+      continue;
+    }
+
+    // Защитников рядом нет — собираемся у ратуши и атакуем отрядами 2–3.
+    const centerTile = { x: gatherPoint.x, y: gatherPoint.y };
+    const target = findVillagerGroupEnemy(world, player.team, centerTile);
+    const nearUnits = [];
+    for (const unit of defending) {
+      if (!nearTown(unit)) {
+        unit.defenseMode = "group";
+        if (unit.task?.type === "attack") {
+          unit.task = null;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.moveCharge = 0;
+        }
+        if (unit.path.length === 0 && unit.task?.type !== "flee") {
+          const issued = issueMove(world, [unit.id], gatherPoint.x, gatherPoint.y);
+          unit.task = issued ? { type: "flee" } : null;
+        }
+        continue;
+      }
+      // У ратуши: останавливаемся и ждём группу.
+      if (unit.task?.type !== "attack" && unit.path.length > 0) {
+        unit.task = null;
+        unit.path = [];
+        unit.pathIndex = 0;
+        unit.moveCharge = 0;
+      }
+      if (unit.task?.type === "flee") unit.task = null;
+      if (unit.task?.type === "attack") {
+        const current = world.units.find(
+          (enemy) =>
+            enemy.id === unit.task.targetId &&
+            canTeamSeeUnit(world, enemy, unit.team)
+        );
+        if (!current) {
+          unit.task = null;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.moveCharge = 0;
+        }
+      }
+      nearUnits.push(unit);
+    }
+
+    if (!target) {
+      for (const unit of nearUnits) {
+        if (unit.task?.type !== "attack") unit.defenseMode = "group";
+      }
+      continue;
+    }
+
+    const minGroup = defending.length >= 2 ? 2 : 1;
+    // Уже сражающиеся отряды не трогаем; новички ждут хотя бы 2–3 у ратуши.
+    const ready = nearUnits.filter((unit) => unit.task?.type !== "attack");
+    for (const unit of nearUnits) {
+      if (unit.task?.type === "attack") unit.defenseMode = "fight";
+    }
+    if (ready.length < minGroup) {
+      for (const unit of ready) unit.defenseMode = "group";
+      continue;
+    }
+    for (const group of splitSquads(ready, 3)) {
+      if (group.length < minGroup) continue;
+      const issued = issueAttack(
+        world,
+        group.map((unit) => unit.id),
+        "unit",
+        target.id
+      );
+      if (!issued) continue;
+      for (const unit of group) {
+        if (unit.task?.type === "attack") unit.defenseMode = "fight";
+      }
+    }
   }
 }
 
 function nearestEnemyUnit(world, unit, radius) {
   const tile = unitTile(unit);
   let best = null;
-  let bestDistance = Infinity;
 
   for (const other of world.units) {
     if (other.team === unit.team) continue;
@@ -3816,35 +4485,59 @@ function nearestEnemyUnit(world, unit, radius) {
       Math.abs(otherTile.x - tile.x),
       Math.abs(otherTile.y - tile.y)
     );
-    if (distance <= radius && distance < bestDistance) {
-      best = other;
-      bestDistance = distance;
-    }
+    if (distance > radius) continue;
+    const candidate = {
+      kind: "unit",
+      entity: other,
+      distance,
+      priority: targetPriority("unit", other)
+    };
+    if (betterPriorityTarget(candidate, best)) best = candidate;
   }
 
-  return best;
+  return best ? best.entity : null;
 }
 
-function nearestEnemyEntity(world, unit, radius) {
-  const enemyUnit = nearestEnemyUnit(world, unit, radius);
-  if (enemyUnit) return { kind: "unit", id: enemyUnit.id, entity: enemyUnit };
-
+function nearestEnemyEntity(world, unit, radius, exclude = null) {
   const tile = unitTile(unit);
   let best = null;
-  let bestDistance = Infinity;
+  const consider = (kind, entity, distance) => {
+    if (distance > radius) return;
+    if (exclude && exclude.kind === kind && exclude.id === entity.id) return;
+    const candidate = {
+      kind,
+      entity,
+      distance,
+      priority: targetPriority(kind, entity)
+    };
+    if (betterPriorityTarget(candidate, best)) best = candidate;
+  };
+
+  for (const other of world.units) {
+    if (other.team === unit.team) continue;
+    if (!canTeamSeeUnit(world, other, unit.team)) continue;
+    const otherTile = unitTile(other);
+    consider(
+      "unit",
+      other,
+      Math.max(Math.abs(otherTile.x - tile.x), Math.abs(otherTile.y - tile.y))
+    );
+  }
 
   for (const building of world.buildings) {
     if (building.team === unit.team) continue;
     const bx = Math.max(building.tx, Math.min(building.tx + building.w - 1, tile.x));
     const by = Math.max(building.ty, Math.min(building.ty + building.h - 1, tile.y));
-    const distance = Math.max(Math.abs(bx - tile.x), Math.abs(by - tile.y));
-    if (distance <= radius && distance < bestDistance) {
-      best = building;
-      bestDistance = distance;
-    }
+    consider(
+      "building",
+      building,
+      Math.max(Math.abs(bx - tile.x), Math.abs(by - tile.y))
+    );
   }
 
-  return best ? { kind: "building", id: best.id, entity: best } : null;
+  return best
+    ? { kind: best.kind, id: best.entity.id, entity: best.entity, priority: best.priority }
+    : null;
 }
 
 function nearestBuildingTile(unit, building) {
@@ -3856,12 +4549,29 @@ function nearestBuildingTile(unit, building) {
 }
 
 function inAttackRange(unit, target, targetKind) {
-  const tile = unitTile(unit);
-  const targetTile = targetKind === "unit" ? unitTile(target) : nearestBuildingTile(unit, target);
   const range = UNIT_DEFS[unit.type]?.range ?? 1;
-  return (
-    Math.max(Math.abs(tile.x - targetTile.x), Math.abs(tile.y - targetTile.y)) <= range
-  );
+  if (range > 1) {
+    const tile = unitTile(unit);
+    const targetTile =
+      targetKind === "unit" ? unitTile(target) : nearestBuildingTile(unit, target);
+    return (
+      Math.max(Math.abs(tile.x - targetTile.x), Math.abs(tile.y - targetTile.y)) <= range
+    );
+  }
+
+  if (targetKind === "unit") {
+    const dx = Math.abs(unit.x - target.x);
+    const dy = Math.abs(unit.y - target.y);
+    return Math.max(dx, dy) <= MELEE_ATTACK_RANGE;
+  }
+  // Ближний бой по зданию: расстояние в подтайлах до прямоугольника здания.
+  const left = target.tx * SUB;
+  const top = target.ty * SUB;
+  const right = (target.tx + target.w) * SUB - 1;
+  const bottom = (target.ty + target.h) * SUB - 1;
+  const dx = Math.max(left - unit.x, 0, unit.x - right);
+  const dy = Math.max(top - unit.y, 0, unit.y - bottom);
+  return Math.max(dx, dy) <= MELEE_ATTACK_RANGE;
 }
 
 function pathToAttackTarget(world, unit, target, targetKind) {
@@ -3869,6 +4579,16 @@ function pathToAttackTarget(world, unit, target, targetKind) {
 
   if (targetKind === "unit") {
     const tile = unitTile(target);
+    const range = UNIT_DEFS[unit.type]?.range ?? 1;
+    // Ближний бой: подходим вплотную (в клетку цели, если там есть место),
+    // чтобы удар не приходился через край соседней клетки.
+    if (
+      range <= 1 &&
+      unitCountAtTile(world, tile.x, tile.y, unit) < MAX_UNITS_PER_TILE &&
+      moveUnitTo(world, unit, tile.x, tile.y)
+    ) {
+      return true;
+    }
     adjacent = findAdjacentTile(world, tile.x, tile.y, 1, 1, unit.id);
   } else {
     adjacent = findAdjacentTile(world, target.tx, target.ty, target.w, target.h, unit.id);
@@ -4231,16 +4951,20 @@ function tickCombat(world) {
         continue;
       }
 
-      if (task.targetKind === "building") {
-        const defender = nearestEnemyUnit(world, unit, 3);
-        if (defender) {
-          task.targetKind = "unit";
-          task.targetId = defender.id;
-          target = defender;
-          unit.path = [];
-          unit.pathIndex = 0;
-          unit.moveCharge = 0;
-        }
+      // Если рядом появилась более приоритетная цель (военный, крестьянин,
+      // башня, военная постройка) — переключаемся на неё.
+      const currentPriority = targetPriority(task.targetKind, target);
+      const candidate = nearestEnemyEntity(world, unit, 3, {
+        kind: task.targetKind,
+        id: target.id
+      });
+      if (candidate && candidate.priority < currentPriority) {
+        task.targetKind = candidate.kind;
+        task.targetId = candidate.id;
+        target = candidate.entity;
+        unit.path = [];
+        unit.pathIndex = 0;
+        unit.moveCharge = 0;
       }
 
       if (inAttackRange(unit, target, task.targetKind)) {
@@ -4558,7 +5282,15 @@ function aiTryResearch(world, ai, player) {
 
 function nearestEnemyTarget(world, ai, from) {
   let best = null;
-  let bestDistance = Infinity;
+  const consider = (kind, entity, distance) => {
+    const candidate = {
+      kind,
+      entity,
+      distance,
+      priority: targetPriority(kind, entity)
+    };
+    if (betterPriorityTarget(candidate, best)) best = candidate;
+  };
 
   for (const building of world.buildings) {
     if (building.team === ai.team) continue;
@@ -4566,10 +5298,7 @@ function nearestEnemyTarget(world, ai, from) {
       Math.abs(building.tx + building.w / 2 - from.x) +
       Math.abs(building.ty + building.h / 2 - from.y) -
       (building.kind === "town" ? 4 : 0);
-    if (distance < bestDistance) {
-      best = { kind: "building", entity: building };
-      bestDistance = distance;
-    }
+    consider("building", building, distance);
   }
 
   for (const unit of world.units) {
@@ -4577,13 +5306,10 @@ function nearestEnemyTarget(world, ai, from) {
     if (!canTeamSeeUnit(world, unit, ai.team)) continue;
     const tile = unitTile(unit);
     const distance = Math.abs(tile.x - from.x) + Math.abs(tile.y - from.y);
-    if (distance < bestDistance) {
-      best = { kind: "unit", entity: unit };
-      bestDistance = distance;
-    }
+    consider("unit", unit, distance);
   }
 
-  return best;
+  return best ? { kind: best.kind, entity: best.entity } : null;
 }
 
 function aiNextResourceType(world, owner, priorities, planned) {
@@ -5207,6 +5933,7 @@ function autoAssignBuilders(world, building, builders) {
       (unit) =>
         unit.type === "villager" &&
         !unit.manual &&
+        !unit.defenseMode &&
         !unit.task &&
         unit.path.length === 0 &&
         !unit.hidden
@@ -5298,6 +6025,7 @@ function tickAutoAssist(world) {
     (unit) =>
       unit.type === "villager" &&
       !unit.manual &&
+      !unit.defenseMode &&
       !unit.task &&
       unit.path.length === 0 &&
       !(world.passiveOwners?.has?.(unit.owner))
@@ -5626,6 +6354,7 @@ export function tickWorld(world) {
   tickUnitTasks(world);
   tickCombat(world);
   tickTowers(world);
+  tickVillagerDefense(world);
   tickConstruction(world);
   tickProduction(world);
   tickAutoAssist(world);
