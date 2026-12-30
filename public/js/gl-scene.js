@@ -17,7 +17,7 @@ const DEFAULT_TEXTURE_BUDGET = 340 * 1024 * 1024;
 const DEFAULT_MAX_TEXTURE_SIDE = 2048;
 // Крупные листы анимаций готовим в фоне через createImageBitmap (без блокировки
 // кадра), затем загружаем в GPU по одной текстуре за кадр.
-const LARGE_TEXTURE_PIXELS = 1200000;
+const LARGE_TEXTURE_PIXELS = 250000;
 // Держим в готовых ImageBitmap не больше двух текстур: иначе на телефоне
 // одновременно висят десятки мегабайт листов, пока Worker готовит следующие.
 const MAX_READY_PREPARED = 2;

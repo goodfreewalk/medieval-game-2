@@ -29,6 +29,10 @@ const TILE_COLORS = {
 
 // Какая текстура лежит под каждым типом местности.
 // Лес, камни и руды рисуются поверх обычной земли спрайтами-ресурсами.
+// Деревья, за которыми стоят свои юниты, остаются хорошо видимыми,
+// но не скрывают юнита полностью.
+const OCCLUDING_TREE_ALPHA = 0.6;
+
 const TILE_ART = {
   [TERRAIN.GRASS]: "terrain/grass",
   [TERRAIN.GRASS_DARK]: "terrain/grassDark",
@@ -1683,14 +1687,19 @@ function drawUnit(ctx, object, offsetX, selected, color, now = 0, world = null) 
   }
 
   const carriage = unit.type === "villager" && (unit.carry || 0) > 0 && hasSheet("carry");
-  let animKind = "walk";
+  let animKind = "idle";
   if (attacking) animKind = "attack";
   else if (attackingWalk) animKind = "attack_walk";
   else if (moving) animKind = carriage ? "carry" : "walk";
   else if (work && hasSheet(work.action)) animKind = work.action;
-  else if (carriage) animKind = "carry";
+  else if (carriage) animKind = hasSheet("idle_carry") ? "idle_carry" : "carry";
+  else animKind = hasSheet("idle") ? "idle" : "walk";
   if (!hasSheet(animKind)) {
-    if (animKind === "attack_walk" && hasSheet("walk")) animKind = "walk";
+    if (animKind === "idle") {
+      animKind = hasSheet("walk") ? "walk" : "idle";
+    } else if (animKind === "idle_carry") {
+      animKind = hasSheet("carry") ? "carry" : "walk";
+    } else if (animKind === "attack_walk" && hasSheet("walk")) animKind = "walk";
     else if (hasSheet("attack")) animKind = "attack";
     else animKind = "walk";
   }
@@ -2469,7 +2478,9 @@ export class WorldRenderer {
           drawBuildingProgress(ctx, object, this.offsetX);
         }
       } else if (object.type === "tree") {
-        const treeAlpha = occludingTrees.has(object.node?.id) ? 0.3 : 1;
+        const treeAlpha = occludingTrees.has(object.node?.id)
+          ? OCCLUDING_TREE_ALPHA
+          : 1;
         ctx.globalAlpha = treeAlpha;
         drawTree(ctx, object, this.offsetX);
         ctx.globalAlpha = 1;
@@ -3072,7 +3083,7 @@ function addResourceToScene(
     const flip = hash2(tx * 7 + 3, ty * 11 + 5) >= 0.5;
     const alpha =
       occludingTrees && resource.node && occludingTrees.has(resource.node.id)
-        ? 0.3
+        ? OCCLUDING_TREE_ALPHA
         : 1;
     pushSpriteFromBox(
       sprites,
@@ -3340,14 +3351,19 @@ function resolveUnitForScene(unit, selected, now, world, offsetX, glScene = null
 
   const carriage =
     unit.type === "villager" && (unit.carry || 0) > 0 && sheetExists("carry");
-  let animKind = "walk";
+  let animKind = "idle";
   if (attacking) animKind = "attack";
   else if (attackingWalk) animKind = "attack_walk";
   else if (moving) animKind = carriage ? "carry" : "walk";
   else if (work && sheetExists(work.action)) animKind = work.action;
-  else if (carriage) animKind = "carry";
+  else if (carriage) animKind = sheetExists("idle_carry") ? "idle_carry" : "carry";
+  else animKind = sheetExists("idle") ? "idle" : "walk";
   if (!sheetExists(animKind)) {
-    if (animKind === "attack_walk" && sheetExists("walk")) animKind = "walk";
+    if (animKind === "idle") {
+      animKind = sheetExists("walk") ? "walk" : "idle";
+    } else if (animKind === "idle_carry") {
+      animKind = sheetExists("carry") ? "carry" : "walk";
+    } else if (animKind === "attack_walk" && sheetExists("walk")) animKind = "walk";
     else if (animKind !== "walk" && sheetExists("attack")) animKind = "attack";
     else animKind = "walk";
   }

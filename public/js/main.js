@@ -1766,7 +1766,7 @@ function renderHelperMenus() {
       <div class="organizer-row organizer-manual-row">
         <span class="organizer-name">${icon("manual", 14)}${t(
           "helper.warlordManual",
-          { n: troops.manual }
+          { n: troops.manual, total: troops.total }
         )}</span>
         <button type="button" data-warlord-manual-delta="-1" ${
           troops.manual <= 0 ? "disabled" : ""
@@ -2682,11 +2682,14 @@ function renderLobby(state) {
     ? humans.length >= 1 && humans.length <= 2 && allReady
     : !hasOpen && active.length >= 2 && teams.size >= 2 && allReady;
 
-  readyBtnText.textContent = me?.ready ? t("notReady") : t("ready");
-  readyBtnText.dataset.i18n = me?.ready ? "notReady" : "ready";
+  const ready = Boolean(me?.ready);
+  readyBtnText.textContent = ready ? t("ready") : t("notReady");
+  readyBtnText.dataset.i18n = ready ? "ready" : "notReady";
+  readyBtn.classList.toggle("is-ready", ready);
+  readyBtn.setAttribute("aria-pressed", ready ? "true" : "false");
   const readyIcon = readyBtn.querySelector("[data-icon]");
   if (readyIcon) {
-    const readyIconName = me?.ready ? "check" : "x";
+    const readyIconName = ready ? "check" : "x";
     if (readyIcon.dataset.icon !== readyIconName) {
       readyIcon.dataset.icon = readyIconName;
       readyIcon.innerHTML = icon(readyIconName, 14);

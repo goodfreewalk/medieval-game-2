@@ -4173,6 +4173,8 @@ export function tickHelpers(world) {
 }
 
 const VILLAGER_THREAT_RADIUS = 6;
+// Крестьяне защищают селение только в этих границах и не преследуют врага дальше.
+export const VILLAGE_DEFENSE_RADIUS = 8;
 
 function isTowerBuilder(world, unit) {
   if (unit?.task?.type !== "build") return false;
@@ -4184,7 +4186,28 @@ function isTowerBuilder(world, unit) {
   );
 }
 
-// Есть ли видимый враг, который атакует наши объекты или подошёл к ним.
+function enemyAttacksTeam(world, enemy, team) {
+  const task = enemy?.task;
+  if (task?.type !== "attack") return false;
+  if (task.targetKind === "unit") {
+    const target = world.units.find((unit) => unit.id === task.targetId);
+    return Boolean(target && target.team === team);
+  }
+  const target = buildingById(world, task.targetId);
+  return Boolean(target && target.team === team);
+}
+
+function tileInSettlement(townCenter, tile) {
+  return (
+    Math.max(
+      Math.abs(tile.x - townCenter.x),
+      Math.abs(tile.y - townCenter.y)
+    ) <= VILLAGE_DEFENSE_RADIUS
+  );
+}
+
+// Есть ли враг, который атакует наши объекты или подошёл к ним.
+// Атакующий враг считается угрозой даже в лесу — бой его раскрывает.
 function teamHasEnemyThreat(world, player) {
   const ownBuildings = world.buildings.filter(
     (building) => building.team === player.team
@@ -4194,17 +4217,8 @@ function teamHasEnemyThreat(world, player) {
   );
   for (const enemy of world.units) {
     if (enemy.team === player.team) continue;
+    if (enemyAttacksTeam(world, enemy, player.team)) return true;
     if (!canTeamSeeUnit(world, enemy, player.team)) continue;
-    const attackTask = enemy.task?.type === "attack" ? enemy.task : null;
-    if (attackTask) {
-      if (attackTask.targetKind === "unit") {
-        const target = world.units.find((unit) => unit.id === attackTask.targetId);
-        if (target && target.team === player.team) return true;
-      } else {
-        const target = buildingById(world, attackTask.targetId);
-        if (target && target.team === player.team) return true;
-      }
-    }
     if (!UNIT_DEFS[enemy.type]?.military) continue;
     const tile = unitTile(enemy);
     for (const building of ownBuildings) {
@@ -4225,21 +4239,25 @@ function teamHasEnemyThreat(world, player) {
   return false;
 }
 
-function findVillagerGroupEnemy(world, team, centerTile) {
+// Цель для отряда крестьян: только враг в границах селения (не гонимся за
+// убегающими в своё селение). Атакующий нас враг виден для отпора даже в лесу.
+function findVillagerGroupEnemy(world, team, townCenter) {
   let best = null;
   for (const enemy of world.units) {
     if (enemy.team === team) continue;
-    if (!canTeamSeeUnit(world, enemy, team)) continue;
+    const attacksUs = enemyAttacksTeam(world, enemy, team);
     const hostile =
       UNIT_DEFS[enemy.type]?.military || enemy.task?.type === "attack";
     if (!hostile) continue;
+    if (!canTeamSeeUnit(world, enemy, team) && !attacksUs) continue;
     const tile = unitTile(enemy);
+    if (!tileInSettlement(townCenter, tile)) continue;
     const candidate = {
       kind: "unit",
       entity: enemy,
       distance: Math.max(
-        Math.abs(tile.x - centerTile.x),
-        Math.abs(tile.y - centerTile.y)
+        Math.abs(tile.x - townCenter.x),
+        Math.abs(tile.y - townCenter.y)
       ),
       priority: targetPriority("unit", enemy)
     };
@@ -4266,8 +4284,13 @@ function beginVillagerDefense(world, unit) {
 
 function recoverVillagerDefense(world, unit) {
   const resume = unit.defenseResume || null;
-  const manual = Boolean(unit.manual);
-  if (unit.task?.type === "flee" || unit.task?.type === "attack") {
+  // Останавливаем оборонный приказ/путь (в том числе если tickCombat уже
+  // обнулил задачу атаки после смерти цели, а путь остался).
+  if (
+    !unit.task ||
+    unit.task.type === "flee" ||
+    unit.task.type === "attack"
+  ) {
     unit.task = null;
     unit.path = [];
     unit.pathIndex = 0;
@@ -4275,7 +4298,10 @@ function recoverVillagerDefense(world, unit) {
   }
   unit.defenseMode = null;
   unit.defenseResume = null;
-  if (!resume || manual) return;
+  if (!resume) return;
+  // Возвращаем к прерванной работе и ручных, и не-ручных крестьян (manual не
+  // меняется). Если работа больше невозможна (здание разрушено/достроено,
+  // ресурс исчерпан), issue* вернёт false — крестьянин останется на месте.
   if (resume.type === "gather") {
     issueGather(world, [unit.id], resume.resourceId);
   } else if (resume.type === "build") {
@@ -4311,8 +4337,9 @@ function holdVillagerNearTown(unit) {
 }
 
 // Крестьяне (включая ручных): при угрозе бросают работу и уходят к ратуше/
-// под защиту воинов; если защитников рядом нет — собираются у ратуши
-// отрядами 2–3 и атакуют врага. Строители башен не убегают и не отбиваются.
+// под защиту воинов; если защитников рядом нет — собираются у ратуши и
+// атакуют врага отрядом (2–3 — минимум, можно большим) в границах селения,
+// не преследуя убегающего врага. Строители башен не убегают и не отбиваются.
 function tickVillagerDefense(world) {
   for (const player of world.players) {
     if (player.bot || player.raider) continue;
@@ -4338,6 +4365,12 @@ function tickVillagerDefense(world) {
             : null;
         })();
     if (!gatherPoint) continue;
+    const townCenter = town
+      ? {
+          x: town.tx + (town.w - 1) / 2,
+          y: town.ty + (town.h - 1) / 2
+        }
+      : { x: gatherPoint.x, y: gatherPoint.y };
     const nearTown = (unit) => {
       if (town) return tileDistanceToBuilding(unitTile(unit), town) <= 3;
       const tile = unitTile(unit);
@@ -4348,6 +4381,7 @@ function tickVillagerDefense(world) {
         ) <= 4
       );
     };
+    const inSettlement = (unit) => tileInSettlement(townCenter, unitTile(unit));
     const hasDefender = town
       ? world.units.some((unit) => {
           if (unit.team !== player.team || unit.hidden) return false;
@@ -4360,7 +4394,10 @@ function tickVillagerDefense(world) {
             !unit.hidden &&
             UNIT_DEFS[unit.type]?.military
         );
-    const threatened = teamHasEnemyThreat(world, player);
+    const groupTarget = town
+      ? findVillagerGroupEnemy(world, player.team, townCenter)
+      : null;
+    const threatened = teamHasEnemyThreat(world, player) || Boolean(groupTarget);
 
     for (const unit of villagers) {
       if (isTowerBuilder(world, unit)) {
@@ -4397,78 +4434,70 @@ function tickVillagerDefense(world) {
       continue;
     }
 
-    // Защитников рядом нет — собираемся у ратуши и атакуем отрядами 2–3.
-    const centerTile = { x: gatherPoint.x, y: gatherPoint.y };
-    const target = findVillagerGroupEnemy(world, player.team, centerTile);
+    // Защитников рядом нет — собираемся у ратуши и атакуем отрядом
+    // в границах селения (не преследуем врага за его пределами).
     const nearUnits = [];
     for (const unit of defending) {
-      if (!nearTown(unit)) {
+      if (!inSettlement(unit)) {
+        // Ушли слишком далеко от ратуши — возвращаем в селение.
+        unit.task = null;
+        unit.path = [];
+        unit.pathIndex = 0;
+        unit.moveCharge = 0;
         unit.defenseMode = "group";
-        if (unit.task?.type === "attack") {
-          unit.task = null;
-          unit.path = [];
-          unit.pathIndex = 0;
-          unit.moveCharge = 0;
-        }
-        if (unit.path.length === 0 && unit.task?.type !== "flee") {
-          const issued = issueMove(world, [unit.id], gatherPoint.x, gatherPoint.y);
-          unit.task = issued ? { type: "flee" } : null;
-        }
+        const issued = issueMove(world, [unit.id], gatherPoint.x, gatherPoint.y);
+        unit.task = issued ? { type: "flee" } : null;
         continue;
       }
-      // У ратуши: останавливаемся и ждём группу.
-      if (unit.task?.type !== "attack" && unit.path.length > 0) {
+      if (unit.task?.type === "attack") {
+        const current = world.units.find(
+          (enemy) => enemy.id === unit.task.targetId
+        );
+        const valid =
+          current &&
+          current.team !== unit.team &&
+          (canTeamSeeUnit(world, current, unit.team) ||
+            enemyAttacksTeam(world, current, unit.team)) &&
+          tileInSettlement(townCenter, unitTile(current));
+        if (valid) {
+          unit.defenseMode = "fight";
+          continue;
+        }
         unit.task = null;
         unit.path = [];
         unit.pathIndex = 0;
         unit.moveCharge = 0;
       }
-      if (unit.task?.type === "flee") unit.task = null;
-      if (unit.task?.type === "attack") {
-        const current = world.units.find(
-          (enemy) =>
-            enemy.id === unit.task.targetId &&
-            canTeamSeeUnit(world, enemy, unit.team)
-        );
-        if (!current) {
-          unit.task = null;
-          unit.path = [];
-          unit.pathIndex = 0;
-          unit.moveCharge = 0;
+      if (!nearTown(unit)) {
+        unit.defenseMode = "group";
+        if (unit.path.length === 0) {
+          const issued = issueMove(world, [unit.id], gatherPoint.x, gatherPoint.y);
+          unit.task = issued ? { type: "flee" } : null;
         }
+        continue;
       }
+      // У ратуши: останавливаемся и ждём отряд.
+      unit.task = null;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.moveCharge = 0;
+      unit.defenseMode = "group";
       nearUnits.push(unit);
     }
 
-    if (!target) {
-      for (const unit of nearUnits) {
-        if (unit.task?.type !== "attack") unit.defenseMode = "group";
-      }
-      continue;
-    }
-
+    if (!groupTarget) continue;
     const minGroup = defending.length >= 2 ? 2 : 1;
-    // Уже сражающиеся отряды не трогаем; новички ждут хотя бы 2–3 у ратуши.
-    const ready = nearUnits.filter((unit) => unit.task?.type !== "attack");
+    if (nearUnits.length < minGroup) continue;
+    // Атакуем всем собравшимся отрядом: 2–3 — минимум, большим отрядом можно.
+    const issued = issueAttack(
+      world,
+      nearUnits.map((unit) => unit.id),
+      "unit",
+      groupTarget.id
+    );
+    if (!issued) continue;
     for (const unit of nearUnits) {
       if (unit.task?.type === "attack") unit.defenseMode = "fight";
-    }
-    if (ready.length < minGroup) {
-      for (const unit of ready) unit.defenseMode = "group";
-      continue;
-    }
-    for (const group of splitSquads(ready, 3)) {
-      if (group.length < minGroup) continue;
-      const issued = issueAttack(
-        world,
-        group.map((unit) => unit.id),
-        "unit",
-        target.id
-      );
-      if (!issued) continue;
-      for (const unit of group) {
-        if (unit.task?.type === "attack") unit.defenseMode = "fight";
-      }
     }
   }
 }
