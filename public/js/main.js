@@ -66,6 +66,7 @@ import {
   resolveQualitySettings
 } from "./quality.js";
 import { savedGameCardState } from "./menu-cards.js";
+import { canInspectEnemyUnit, enemyUnitInfo } from "./enemy-info.js";
 import { worldToScreen, screenToWorld } from "./view.js";
 import { tileToProjected } from "./shared/iso.js";
 import { Minimap } from "./minimap.js";
@@ -190,6 +191,7 @@ renderer.applyQuality(qualitySettings);
 const view = { width: 0, height: 0, dpr: 1 };
 const selected = new Set();
 let selectedBuildingId = null;
+let selectedEnemyUnitId = null;
 // После выбора здания первый клик по клетке ставит точку сбора, следующие — выбирают клетку.
 let rallyClickPending = false;
 let placement = null;
@@ -351,6 +353,7 @@ const input = createInput(canvas, camera, () => view, {
 
       lastUnitClick = { id: unit.id, time: now };
       selectedBuildingId = null;
+      selectedEnemyUnitId = null;
       rallyClickPending = false;
       selectedResourceId = null;
       selectedTile = null;
@@ -369,6 +372,25 @@ const input = createInput(canvas, camera, () => view, {
     }
 
     lastUnitClick = null;
+
+    // Видимый вражеский юнит: выбор для просмотра информации (на тач-экране
+    // при уже выбранных своих войсках тап по врагу — это приказ атаки).
+    const enemyUnit = pickEnemyUnitAtScreen(point);
+    if (enemyUnit && !isSpectator) {
+      if (isTouch && selected.size > 0) {
+        commandAt(point);
+        return;
+      }
+      const same = selectedEnemyUnitId === enemyUnit.id;
+      selected.clear();
+      selectedBuildingId = null;
+      rallyClickPending = false;
+      selectedResourceId = null;
+      selectedTile = null;
+      selectedEnemyUnitId = same && !additive ? null : enemyUnit.id;
+      syncCommandPanel();
+      return;
+    }
 
     if (isTouch && selected.size > 0) {
       const incompleteOwn =
@@ -397,6 +419,7 @@ const input = createInput(canvas, camera, () => view, {
         return;
       }
       selected.clear();
+      selectedEnemyUnitId = null;
       selectedResourceId = null;
       selectedTile = null;
       selectedBuildingId = targetBuilding.id;
@@ -420,6 +443,7 @@ const input = createInput(canvas, camera, () => view, {
       }
       selected.clear();
       selectedBuildingId = null;
+      selectedEnemyUnitId = null;
       rallyClickPending = false;
       selectedTile = null;
       selectedResourceId = node.id;
@@ -462,6 +486,7 @@ const input = createInput(canvas, camera, () => view, {
       }
       selected.clear();
       selectedBuildingId = null;
+      selectedEnemyUnitId = null;
       rallyClickPending = false;
       selectedResourceId = null;
       selectedTile = { x: target.tileX, y: target.tileY };
@@ -472,6 +497,7 @@ const input = createInput(canvas, camera, () => view, {
   onSelectBox(rectangle, additive) {
     if (placement) return;
     selectedBuildingId = null;
+    selectedEnemyUnitId = null;
     rallyClickPending = false;
     selectedResourceId = null;
     selectedTile = null;
@@ -542,6 +568,13 @@ function getSelectedBuilding() {
   return selectedBuildingId ? buildingById(world, selectedBuildingId) : null;
 }
 
+function getSelectedEnemyUnit() {
+  if (selectedEnemyUnitId == null) return null;
+  const unit = world.units.find((item) => item.id === selectedEnemyUnitId);
+  if (!canInspectEnemyUnit(world, unit, localTeam)) return null;
+  return unit;
+}
+
 function unitScreenHit(unit, point) {
   const screen = worldToScreen(unit.x, unit.y, camera, view, SUB);
   const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
@@ -578,8 +611,7 @@ function pickEnemyUnitAtScreen(point) {
   let bestDistance = Infinity;
 
   for (const unit of world.units) {
-    if (unit.team === localTeam || unit.hidden) continue;
-    if (!canTeamSeeUnit(world, unit, localTeam)) continue;
+    if (!canInspectEnemyUnit(world, unit, localTeam)) continue;
     const { hit, distance } = unitScreenHit(unit, point);
     if (hit && distance < bestDistance) {
       best = unit;
@@ -744,6 +776,7 @@ function selectSameTypeNearby(source) {
 
   selected.clear();
   selectedBuildingId = null;
+  selectedEnemyUnitId = null;
   rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
@@ -911,6 +944,7 @@ function setRallyAt(tx, ty) {
 function clearSelection() {
   selected.clear();
   selectedBuildingId = null;
+  selectedEnemyUnitId = null;
   rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
@@ -1625,6 +1659,7 @@ function setSelectedUnits(units) {
   selected.clear();
   for (const unit of units) selected.add(unit.id);
   selectedBuildingId = null;
+  selectedEnemyUnitId = null;
   rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
@@ -1833,7 +1868,7 @@ function renderHelperMenus() {
       <div class="organizer-row organizer-manual-row">
         <span class="organizer-name">${icon("manual", 14)}${t(
           "helper.organizerManual",
-          { n: counts.manual }
+          { n: counts.manual, total: counts.total }
         )}</span>
         <button type="button" data-organizer-manual-delta="-1" ${
           counts.manual <= 0 ? "disabled" : ""
@@ -2228,6 +2263,7 @@ function startLocalMode() {
   onlineMapId = null;
   selected.clear();
   selectedBuildingId = null;
+  selectedEnemyUnitId = null;
   rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
@@ -2312,6 +2348,7 @@ function enterOnlineMatch(message) {
   gameMenu.classList.add("hidden");
   selected.clear();
   selectedBuildingId = null;
+  selectedEnemyUnitId = null;
   rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
@@ -2735,6 +2772,7 @@ function leaveOnline() {
   localTeam = null;
   isSpectator = false;
   gameStarted = false;
+  selectedEnemyUnitId = null;
   onlineMode = "standard";
   mode = "menu";
   raidHud.classList.add("hidden");
@@ -2755,6 +2793,7 @@ function handleRoomClosed(message) {
   localTeam = null;
   isSpectator = false;
   gameStarted = false;
+  selectedEnemyUnitId = null;
   onlineMode = "standard";
   mode = "menu";
   raidHud.classList.add("hidden");
@@ -3137,6 +3176,7 @@ function isBuildLocked(kind, owner = localSeat) {
 
 function panelKey() {
   const building = getSelectedBuilding();
+  const selectedEnemy = getSelectedEnemyUnit();
   const buildingResource = buildingResourceInfo(building);
   const market =
     building?.kind === "market"
@@ -3152,6 +3192,9 @@ function panelKey() {
       .map((id) => (world.units.find((unit) => unit.id === id)?.manual ? 1 : 0))
       .join(""),
     building: selectedBuildingId,
+    enemyUnit: selectedEnemy
+      ? `${selectedEnemy.id}:${Math.ceil(selectedEnemy.hp)}:${selectedEnemy.maxHp}:${selectedEnemy.owner}`
+      : null,
     buildingResource: buildingResource
       ? `${buildingResource.resource}:${buildingResource.boosted}`
       : null,
@@ -3215,6 +3258,7 @@ function researchSectionHtml(buildingKind) {
 function renderCommandPanel() {
   const units = getSelectedUnits();
   const building = getSelectedBuilding();
+  const enemyUnit = getSelectedEnemyUnit();
   let html = "";
 
   if (isSpectator) {
@@ -3243,6 +3287,38 @@ function renderCommandPanel() {
       <div class="panel-note">${t("panel.placementHint")}</div>
       <div class="panel-buttons"><button class="cmd cmd-cancel" data-action="cancel">${icon("x")} ${t("panel.cancel")}</button></div>
     `;
+  } else if (enemyUnit) {
+    const stats = enemyUnitInfo(world, enemyUnit);
+    const owner = playerAt(enemyUnit.owner);
+    const ownerColorLabel = owner ? colorName(owner.color) : "";
+    const enemyIcon =
+      enemyUnit.type === "archer" || enemyUnit.type === "horseArcher"
+        ? "bow"
+        : enemyUnit.type === "villager"
+          ? "villager"
+          : "sword";
+    html += `<div class="panel-title">${icon(enemyIcon)} ${unitName(
+      enemyUnit.type
+    )}</div>`;
+    html += `<div class="panel-note">${t("panel.enemyUnit")}</div>`;
+    html += `<div class="panel-note"><span class="helper-target-dot" style="display:inline-block;vertical-align:-1px;margin-right:5px;background:${playerColorValue(
+      owner?.color
+    )}"></span>${t("panel.enemyOwner", {
+      name: playerLabel(owner, enemyUnit.owner),
+      color: ownerColorLabel
+    })}</div>`;
+    html += `<div class="panel-note" data-hp>${t("panel.health", {
+      hp: stats.hp,
+      maxHp: stats.maxHp
+    })}</div>`;
+    html += `<div class="panel-note">${t("panel.combatStats", {
+      attack: stats.attack,
+      armor: stats.armor
+    })}</div>`;
+    html += `<div class="panel-note">${t("panel.rangeCooldown", {
+      range: stats.range,
+      seconds: stats.cooldownSeconds.toFixed(1)
+    })}</div>`;
   } else if (selectedResourceId) {
     const node = world.resourceNodes.find((item) => item.id === selectedResourceId);
     if (!node) {
@@ -3596,10 +3672,17 @@ function refreshCommandPanel() {
 
   const building = getSelectedBuilding();
   const units = getSelectedUnits();
+  const enemyUnit = getSelectedEnemyUnit();
   const hpElement = commandPanel.querySelector("[data-hp]");
 
   if (building && hpElement) {
     hpElement.textContent = `${Math.max(0, Math.ceil(building.hp))}/${building.maxHp}`;
+  } else if (enemyUnit && hpElement) {
+    const info = enemyUnitInfo(world, enemyUnit);
+    hpElement.textContent = t("panel.health", {
+      hp: info.hp,
+      maxHp: info.maxHp
+    });
   } else if (units.length > 0 && hpElement) {
     const totalHp = units.reduce((sum, unit) => sum + Math.max(0, unit.hp), 0);
     const totalMaxHp = units.reduce((sum, unit) => sum + unit.maxHp, 0);
@@ -4254,6 +4337,14 @@ function pruneSelection() {
     changed = true;
   }
 
+  if (selectedEnemyUnitId != null) {
+    const enemy = world.units.find((item) => item.id === selectedEnemyUnitId);
+    if (!canInspectEnemyUnit(world, enemy, localTeam)) {
+      selectedEnemyUnitId = null;
+      changed = true;
+    }
+  }
+
   if (
     selectedResourceId &&
     !world.resourceNodes.some((node) => node.id === selectedResourceId)
@@ -4408,6 +4499,7 @@ function frame(now) {
   renderer.render(view, camera, {
     hover: input.hover,
     selected,
+    selectedEnemyUnitId,
     selectedBuildingId,
     selectedResourceId,
     selectedTile,
@@ -4897,12 +4989,22 @@ window.__bz2 = {
     selected.clear();
     for (const id of ids) selected.add(id);
     selectedBuildingId = null;
+    selectedEnemyUnitId = null;
     rallyClickPending = false;
+    syncCommandPanel();
+  },
+  selectEnemyUnit(id) {
+    selected.clear();
+    selectedBuildingId = null;
+    selectedResourceId = null;
+    selectedTile = null;
+    selectedEnemyUnitId = id;
     syncCommandPanel();
   },
   selectBuilding(id) {
     selected.clear();
     selectedBuildingId = id;
+    selectedEnemyUnitId = null;
     const building = buildingById(world, id);
     rallyClickPending = Boolean(
       building &&

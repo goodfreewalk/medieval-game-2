@@ -4245,11 +4245,10 @@ function findVillagerGroupEnemy(world, team, townCenter) {
   let best = null;
   for (const enemy of world.units) {
     if (enemy.team === team) continue;
-    const attacksUs = enemyAttacksTeam(world, enemy, team);
     const hostile =
       UNIT_DEFS[enemy.type]?.military || enemy.task?.type === "attack";
     if (!hostile) continue;
-    if (!canTeamSeeUnit(world, enemy, team) && !attacksUs) continue;
+    if (!canTeamSeeUnit(world, enemy, team)) continue;
     const tile = unitTile(enemy);
     if (!tileInSettlement(townCenter, tile)) continue;
     const candidate = {
@@ -4273,6 +4272,13 @@ function beginVillagerDefense(world, unit) {
     resume = { type: "gather", resourceId: task.resourceId };
   } else if (task?.type === "build" && task.buildingId != null) {
     resume = { type: "build", buildingId: task.buildingId };
+  } else if (!task && unit.path.length > 0) {
+    const finalPoint = unit.path[unit.path.length - 1];
+    resume = {
+      type: "move",
+      x: Math.floor(finalPoint.x / SUB),
+      y: Math.floor(finalPoint.y / SUB)
+    };
   }
   unit.defenseResume = resume;
   unit.task = null;
@@ -4306,7 +4312,32 @@ function recoverVillagerDefense(world, unit) {
     issueGather(world, [unit.id], resume.resourceId);
   } else if (resume.type === "build") {
     issueBuild(world, [unit.id], resume.buildingId);
+  } else if (resume.type === "move") {
+    issueMove(world, [unit.id], resume.x, resume.y);
   }
+}
+
+function villagerFightTargetValid(world, unit, townCenter) {
+  const task = unit.task;
+  if (task?.type !== "attack" || task.targetKind !== "unit") return false;
+  const target = world.units.find((item) => item.id === task.targetId);
+  if (!target || target.team === unit.team) return false;
+  if (!canTeamSeeUnit(world, target, unit.team)) return false;
+  const tile = unitTile(target);
+  const selfTile = unitTile(unit);
+  // В границах селения — отпор/помощь соседям; вне селения — только
+  // немедленная самозащита от напавшего рядом (без погони по карте).
+  return (
+    Math.max(
+      Math.abs(tile.x - townCenter.x),
+      Math.abs(tile.y - townCenter.y)
+    ) <=
+      VILLAGE_DEFENSE_RADIUS + 3 ||
+    Math.max(
+      Math.abs(tile.x - selfTile.x),
+      Math.abs(tile.y - selfTile.y)
+    ) <= 6
+  );
 }
 
 function startVillagerFlee(world, unit, point) {
@@ -4424,6 +4455,18 @@ function tickVillagerDefense(world) {
 
     if (hasDefender) {
       for (const unit of defending) {
+        // Атакованный крестьянин (и соседи, пришедшие на помощь) продолжает
+        // отбиваться от напавшего, а не убегает и не стоит.
+        if (villagerFightTargetValid(world, unit, townCenter)) {
+          unit.defenseMode = "fight";
+          continue;
+        }
+        if (unit.task?.type === "attack") {
+          unit.task = null;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.moveCharge = 0;
+        }
         unit.defenseMode = "flee";
         if (nearTown(unit)) {
           holdVillagerNearTown(unit);
@@ -4438,28 +4481,8 @@ function tickVillagerDefense(world) {
     // в границах селения (не преследуем врага за его пределами).
     const nearUnits = [];
     for (const unit of defending) {
-      if (!inSettlement(unit)) {
-        // Ушли слишком далеко от ратуши — возвращаем в селение.
-        unit.task = null;
-        unit.path = [];
-        unit.pathIndex = 0;
-        unit.moveCharge = 0;
-        unit.defenseMode = "group";
-        const issued = issueMove(world, [unit.id], gatherPoint.x, gatherPoint.y);
-        unit.task = issued ? { type: "flee" } : null;
-        continue;
-      }
       if (unit.task?.type === "attack") {
-        const current = world.units.find(
-          (enemy) => enemy.id === unit.task.targetId
-        );
-        const valid =
-          current &&
-          current.team !== unit.team &&
-          (canTeamSeeUnit(world, current, unit.team) ||
-            enemyAttacksTeam(world, current, unit.team)) &&
-          tileInSettlement(townCenter, unitTile(current));
-        if (valid) {
+        if (villagerFightTargetValid(world, unit, townCenter)) {
           unit.defenseMode = "fight";
           continue;
         }
@@ -4467,6 +4490,13 @@ function tickVillagerDefense(world) {
         unit.path = [];
         unit.pathIndex = 0;
         unit.moveCharge = 0;
+      }
+      if (!inSettlement(unit)) {
+        // Ушли слишком далеко от ратуши — возвращаем в селение.
+        unit.defenseMode = "group";
+        const issued = issueMove(world, [unit.id], gatherPoint.x, gatherPoint.y);
+        unit.task = issued ? { type: "flee" } : null;
+        continue;
       }
       if (!nearTown(unit)) {
         unit.defenseMode = "group";
@@ -4827,6 +4857,24 @@ function damageTarget(world, attacker, target, targetKind) {
   }
   target.hp -= damage;
   attacker.cooldown = attackDef?.cooldown ?? 30;
+  if (
+    targetKind === "unit" &&
+    attacker.id != null &&
+    target.team !== attacker.team
+  ) {
+    // Сигнал тревоги: атакованный и ближайшие свои сразу отвечают врагу.
+    const tile = unitTile(target);
+    if (!Array.isArray(world.combatAlerts)) world.combatAlerts = [];
+    world.combatAlerts.push({
+      victimId: target.id,
+      victimTeam: target.team,
+      victimX: tile.x,
+      victimY: tile.y,
+      attackerId: attacker.id,
+      attackerTeam: attacker.team,
+      tick: world.tick
+    });
+  }
 
   if (targetKind === "unit") {
     addEffect(
@@ -5013,16 +5061,177 @@ function tickCombat(world) {
       continue;
     }
 
-    if (!unit.task && unit.path.length === 0 && UNIT_DEFS[unit.type]?.military) {
+    if (!unit.task && UNIT_DEFS[unit.type]?.military) {
       const enemy = nearestEnemyEntity(world, unit, UNIT_DEFS[unit.type].aggro ?? 7);
       if (enemy) {
+        // Идущий воин при виде врага останавливается и вступает в бой,
+        // запомнив прежний маршрут, чтобы вернуться к нему после боя.
+        if (unit.path.length > 0) saveMilitaryOrder(world, unit);
         unit.task = { type: "attack", targetKind: enemy.kind, targetId: enemy.id };
-        if (!inAttackRange(unit, enemy.entity, enemy.kind)) {
-          if (!pathToAttackTarget(world, unit, enemy.entity, enemy.kind)) {
-            unit.task = null;
-          }
+        if (inAttackRange(unit, enemy.entity, enemy.kind)) {
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.moveCharge = 0;
+        } else if (!pathToAttackTarget(world, unit, enemy.entity, enemy.kind)) {
+          unit.task = null;
         }
       }
+    }
+  }
+}
+
+// Запоминает прерванный приказ воина (маршрут или атаку), чтобы вернуться к нему.
+function saveMilitaryOrder(world, unit) {
+  if (unit.combatResume) return;
+  const order = {};
+  if (unit.task?.type === "attack" && unit.task.targetKind && unit.task.targetId != null) {
+    order.task = {
+      type: "attack",
+      targetKind: unit.task.targetKind,
+      targetId: unit.task.targetId
+    };
+  } else if (unit.task?.type === "gather" && unit.task.resourceId != null) {
+    order.task = { type: "gather", resourceId: unit.task.resourceId };
+  } else if (unit.task?.type === "build" && unit.task.buildingId != null) {
+    order.task = { type: "build", buildingId: unit.task.buildingId };
+  }
+  if (!order.task && unit.path.length > 0) {
+    const finalPoint = unit.path[unit.path.length - 1];
+    order.move = {
+      x: Math.floor(finalPoint.x / SUB),
+      y: Math.floor(finalPoint.y / SUB)
+    };
+  }
+  unit.combatResume = order;
+}
+
+function orderCounterAttack(world, unit, attacker) {
+  if (!attacker || attacker.team === unit.team) return false;
+  if (!world.units.includes(attacker)) return false;
+  unit.hidden = false;
+  unit.task = { type: "attack", targetKind: "unit", targetId: attacker.id };
+  if (inAttackRange(unit, attacker, "unit")) {
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+    return true;
+  }
+  if (pathToAttackTarget(world, unit, attacker, "unit")) return true;
+  unit.task = null;
+  return false;
+}
+
+const ALLY_DEFEND_RADIUS = 6;
+
+// Обрабатывает сигналы нападения: атакованный юнит (даже крестьянин) и
+// ближайшие свои юниты сразу бросаются в ответную атаку на напавшего.
+function tickCombatResponse(world) {
+  const alerts = world.combatAlerts;
+  if (!Array.isArray(alerts) || alerts.length === 0) return;
+  world.combatAlerts = [];
+
+  for (const alert of alerts) {
+    const attacker = world.units.find((unit) => unit.id === alert.attackerId);
+    if (!attacker || attacker.team === alert.victimTeam) continue;
+    // Скрытый в лесу враг остаётся невидимым целью (правило скрытности).
+    if (!canTeamSeeUnit(world, attacker, alert.victimTeam)) continue;
+    const victim = world.units.find((unit) => unit.id === alert.victimId) || null;
+    const center = victim
+      ? unitTile(victim)
+      : { x: alert.victimX, y: alert.victimY };
+
+    const candidates = [];
+    for (const unit of world.units) {
+      if (unit.team !== alert.victimTeam) continue;
+      if (isTowerBuilder(world, unit)) continue;
+      const isVictim = unit.id === alert.victimId;
+      if (!isVictim) {
+        const military = Boolean(UNIT_DEFS[unit.type]?.military);
+        if (!military && unit.type !== "villager") continue;
+        const tile = unitTile(unit);
+        const distance = Math.max(
+          Math.abs(tile.x - center.x),
+          Math.abs(tile.y - center.y)
+        );
+        if (distance > ALLY_DEFEND_RADIUS) continue;
+      }
+      if (
+        unit.task?.type === "attack" &&
+        unit.task.targetKind === "unit" &&
+        unit.task.targetId === attacker.id
+      ) {
+        continue;
+      }
+      const tile = unitTile(unit);
+      candidates.push({
+        unit,
+        distance: Math.max(
+          Math.abs(tile.x - center.x),
+          Math.abs(tile.y - center.y)
+        ),
+        isVictim
+      });
+    }
+    candidates.sort(
+      (first, second) =>
+        Number(second.isVictim) - Number(first.isVictim) ||
+        first.distance - second.distance ||
+        first.unit.id - second.unit.id
+    );
+
+    for (const { unit } of candidates) {
+      if (unit.type === "villager") {
+        if (!unit.defenseMode) {
+          beginVillagerDefense(world, unit);
+        } else if (unit.task?.type !== "attack") {
+          unit.hidden = false;
+        }
+        unit.path = [];
+        unit.pathIndex = 0;
+        unit.moveCharge = 0;
+        unit.defenseMode = "fight";
+        orderCounterAttack(world, unit, attacker);
+      } else {
+        saveMilitaryOrder(world, unit);
+        unit.path = [];
+        unit.pathIndex = 0;
+        unit.moveCharge = 0;
+        orderCounterAttack(world, unit, attacker);
+      }
+    }
+  }
+}
+
+// Возвращает воинов к прерванному маршруту/атаке, когда бой закончился.
+function tickResumeOrders(world) {
+  for (const unit of world.units) {
+    if (!unit.combatResume) continue;
+    if (unit.task || unit.path.length > 0) continue;
+    if (UNIT_DEFS[unit.type]?.military) {
+      const enemy = nearestEnemyEntity(
+        world,
+        unit,
+        UNIT_DEFS[unit.type].aggro ?? 7
+      );
+      if (enemy) continue;
+    }
+    const resume = unit.combatResume;
+    unit.combatResume = null;
+    if (resume.task?.type === "attack") {
+      const target =
+        resume.task.targetKind === "unit"
+          ? world.units.find((item) => item.id === resume.task.targetId)
+          : buildingById(world, resume.task.targetId);
+      if (target && target.team !== unit.team) {
+        issueAttack(world, [unit.id], resume.task.targetKind, resume.task.targetId);
+      }
+    } else if (resume.task?.type === "gather") {
+      issueGather(world, [unit.id], resume.task.resourceId);
+    } else if (resume.task?.type === "build") {
+      issueBuild(world, [unit.id], resume.task.buildingId);
+    }
+    if (!unit.task && unit.path.length === 0 && resume.move) {
+      issueMove(world, [unit.id], resume.move.x, resume.move.y);
     }
   }
 }
@@ -6382,8 +6591,10 @@ export function tickWorld(world) {
   moveUnits(world);
   tickUnitTasks(world);
   tickCombat(world);
+  tickCombatResponse(world);
   tickTowers(world);
   tickVillagerDefense(world);
+  tickResumeOrders(world);
   tickConstruction(world);
   tickProduction(world);
   tickAutoAssist(world);

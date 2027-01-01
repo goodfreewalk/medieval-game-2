@@ -1588,15 +1588,26 @@ function drawPlacementGhost(ctx, placement, offsetX, zoom) {
   }
 }
 
-function drawUnit(ctx, object, offsetX, selected, color, now = 0, world = null) {
+function drawUnit(
+  ctx,
+  object,
+  offsetX,
+  selected,
+  color,
+  now = 0,
+  world = null,
+  selectedEnemy = false
+) {
   const unit = object.unit;
   const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
   const def = UNIT_DEFS[unit.type] || {};
   const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
   const scale = mounted ? 1.15 : 1;
 
-  if (selected) {
-    ctx.strokeStyle = "rgba(255, 224, 138, 0.95)";
+  if (selected || selectedEnemy) {
+    ctx.strokeStyle = selected
+      ? "rgba(255, 224, 138, 0.95)"
+      : "rgba(255, 107, 90, 0.95)";
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.ellipse(point.x, point.y, 9 * scale, 4.5 * scale, 0, 0, Math.PI * 2);
@@ -1880,7 +1891,13 @@ function drawHealthBars(ctx, world, state, offsetX) {
   for (const unit of world.units) {
     if (unit.hidden) continue;
     if (!canTeamSeeUnit(world, unit, state.localTeam)) continue;
-    if (unit.hp >= unit.maxHp && !state.selected.has(unit.id)) continue;
+    if (
+      unit.hp >= unit.maxHp &&
+      !state.selected.has(unit.id) &&
+      state.selectedEnemyUnitId !== unit.id
+    ) {
+      continue;
+    }
     const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
     const mounted = ["lightCavalry", "horseArcher", "knight"].includes(unit.type);
     drawHealthBar(ctx, point.x, point.y - (mounted ? 50 : 36), 22, unit.hp / unit.maxHp);
@@ -2505,7 +2522,8 @@ export class WorldRenderer {
           state.selected.has(object.unit.id),
           ownerColor(this.world, object.unit.owner),
           state.now,
-          this.world
+          this.world,
+          state.selectedEnemyUnitId === object.unit.id
         );
         const farm = findFarmForUnit(farmLayouts, object.unit);
         if (farm) {
@@ -2777,7 +2795,8 @@ export class WorldRenderer {
           this.offsetX,
           sceneSprites,
           groundBatch,
-          gl
+          gl,
+          state.selectedEnemyUnitId === item.unit.id
         );
         const farm = findFarmForUnit(farmLayouts, item.unit);
         if (farm) {
@@ -3417,17 +3436,20 @@ function addUnitToScene(
   offsetX,
   sprites,
   groundBatch,
-  glScene = null
+  glScene = null,
+  selectedEnemy = false
 ) {
   const info = resolveUnitForScene(unit, selected, now, world, offsetX, glScene);
-  if (selected) {
+  if (selected || selectedEnemy) {
     groundBatch.ellipseStroke(
       info.point.x,
       info.point.y,
       9 * info.scale,
       4.5 * info.scale,
       2,
-      "rgba(255, 224, 138, 0.95)",
+      selected
+        ? "rgba(255, 224, 138, 0.95)"
+        : "rgba(255, 107, 90, 0.95)",
       24
     );
   }
@@ -3492,7 +3514,13 @@ function addHealthBars(batch, world, state, offsetX) {
   for (const unit of world.units) {
     if (unit.hidden) continue;
     if (!canTeamSeeUnit(world, unit, state.localTeam)) continue;
-    if (unit.hp >= unit.maxHp && !state.selected.has(unit.id)) continue;
+    if (
+      unit.hp >= unit.maxHp &&
+      !state.selected.has(unit.id) &&
+      state.selectedEnemyUnitId !== unit.id
+    ) {
+      continue;
+    }
     const point = pointAt(unit.x / SUB, unit.y / SUB, offsetX);
     const mounted = MOUNTED_SET.has(unit.type);
     addHealthBar(

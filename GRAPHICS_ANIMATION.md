@@ -47,7 +47,7 @@
 - `public/js/art.js` — ленивая загрузка спрайтов/листов (`requestArt`, `requestMask`,
   `getMask`, `img.decode()` до отдачи в рендер), поддерживает `ext` (`webp`/`png`);
   `getArtUrl(key)` отдаёт URL исходника по `meta.json` без декодирования.
-- `public/js/build.js` — версия сборки (сейчас `2026.12.30-m71`, тест и прод).
+- `public/js/build.js` — версия сборки (сейчас `2027.01.01-m72`, тест).
 - `public/js/quality.js` — уровни графики (Низкое/Среднее/Высокое/Авто):
   `maxTextureSide`, `dprCap`, `textureBudgetMB` и автоопределение по памяти/ядрам.
 - `public/js/texture-worker.js` — Worker для фонового скачивания/декодирования/
@@ -296,7 +296,8 @@ powershell -NoProfile -Command "[Console]::OutputEncoding=[System.Text.Encoding]
   лобби и подпись карточки возврата, m70 — разворот спрайта стрелы на 180°
   в WebGL и 2D-fallback), m71 — idle-листы юнитов для стоящих (8 направлений,
   1 кадр, `anim/<unit>/idle`, `villager/idle_carry`) и менее прозрачные деревья
-  за своими юнитами (альфа 0.6)).
+  за своими юнитами (альфа 0.6), m72 — стальная иконка железа вырезана из
+  `resource/iron.png`, выделение выбранного вражеского юнита красным кольцом).
 
 ## 8. Текущее состояние (m68) и известные вопросы
 

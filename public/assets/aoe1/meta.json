@@ -393,10 +393,10 @@
       "variant": "v2",
       "w": 128,
       "h": 128,
-      "x": 1,
-      "y": 12,
-      "cw": 127,
-      "ch": 104
+      "x": 2,
+      "y": 15,
+      "cw": 124,
+      "ch": 97
     },
     "anim/villager/walk": {
       "kind": "sheet",
