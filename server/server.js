@@ -12,6 +12,7 @@ import { PLAYER_COLORS } from "../public/js/shared/constants.js";
 import { MAP_PRESETS, getMapPreset, createPresetMap } from "../public/js/shared/maps.js";
 import {
   BUILDING_DEFS,
+  UNIT_DEFS,
   BUILD_ORDER,
   TICK_MS,
   createDemoWorld,
@@ -21,6 +22,7 @@ import {
   issueGather,
   issueBuild,
   issueAttack,
+  issueDefend,
   placeBuilding,
   queueUnit,
   cancelQueueUnit,
@@ -1344,6 +1346,33 @@ function applyCommand(room, player, command) {
     if (!Number.isInteger(command.targetId)) return;
     const units = commandableUnits(world, player, command.unitIds);
     issueAttack(world, units.map((unit) => unit.id), targetKind, command.targetId);
+    return;
+  }
+
+  if (command.action === "defend") {
+    const units = commandableUnits(world, player, command.unitIds).filter(
+      (unit) => Boolean(UNIT_DEFS[unit.type]?.military)
+    );
+    if (units.length === 0) return;
+    const ids = units.map((unit) => unit.id);
+    if (command.targetKind === "building") {
+      const building = buildingById(world, Number(command.targetId));
+      if (!building || building.team !== player.team) return;
+      issueDefend(world, ids, { kind: "building", id: building.id });
+      return;
+    }
+    if (command.targetKind === "unit") {
+      const target = world.units.find(
+        (unit) => unit.id === Number(command.targetId) && unit.team === player.team
+      );
+      if (!target) return;
+      issueDefend(world, ids, { kind: "unit", id: target.id });
+      return;
+    }
+    const tx = Number(command.tx) | 0;
+    const ty = Number(command.ty) | 0;
+    if (tx < 0 || ty < 0 || tx >= world.map.width || ty >= world.map.height) return;
+    issueDefend(world, ids, { kind: "point", x: tx, y: ty });
     return;
   }
 

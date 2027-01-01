@@ -2177,7 +2177,13 @@ function isAdjacentToBuilding(unit, building) {
   );
 }
 
-export function issueMove(world, unitIds, targetTx, targetTy) {
+function clearPlayerOrders(unit) {
+  unit.defendOrder = null;
+  unit.combatResume = null;
+  unit.chaseAnchor = null;
+}
+
+function issueMoveInternal(world, unitIds, targetTx, targetTy, preserveOrders = false) {
   const selected = world.units
     .filter((unit) => unitIds.includes(unit.id))
     .sort((first, second) => first.id - second.id);
@@ -2200,10 +2206,57 @@ export function issueMove(world, unitIds, targetTx, targetTy) {
 
     if (!walkable(destination.x, destination.y)) destination = goal;
 
+    if (!preserveOrders) clearPlayerOrders(unit);
     unit.task = null;
     if (moveUnitTo(world, unit, destination.x, destination.y)) issued++;
   });
 
+  return issued > 0;
+}
+
+export function issueMove(world, unitIds, targetTx, targetTy) {
+  return issueMoveInternal(world, unitIds, targetTx, targetTy, false);
+}
+
+// Приказ «Оборонять»: точка, здание или юнит (крестьянина сопровождают).
+export function issueDefend(world, unitIds, target) {
+  if (!target) return false;
+  const ids = new Set((Array.isArray(unitIds) ? unitIds : []).map(Number));
+  const units = world.units
+    .filter((unit) => ids.has(unit.id) && isMilitaryUnit(unit))
+    .sort((first, second) => first.id - second.id);
+  if (units.length === 0) return false;
+
+  let order = null;
+  if (target.kind === "building") {
+    const building = buildingById(world, target.id ?? target.buildingId);
+    if (!building || building.team !== units[0].team) return false;
+    order = { kind: "building", buildingId: building.id };
+  } else if (target.kind === "unit") {
+    const unit = world.units.find((item) => item.id === (target.id ?? target.targetId));
+    if (!unit || unit.team !== units[0].team) return false;
+    order = { kind: "unit", targetId: unit.id };
+  } else {
+    const x = Math.floor(Number(target.x ?? target.tx));
+    const y = Math.floor(Number(target.y ?? target.ty));
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    order = {
+      kind: "point",
+      x: Math.max(0, Math.min(world.map.width - 1, x)),
+      y: Math.max(0, Math.min(world.map.height - 1, y))
+    };
+  }
+
+  let issued = 0;
+  for (const unit of units) {
+    clearPlayerOrders(unit);
+    unit.task = null;
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+    unit.defendOrder = { ...order };
+    issued++;
+  }
   return issued > 0;
 }
 
@@ -2219,6 +2272,7 @@ export function issueGather(world, unitIds, resourceId) {
   let issued = 0;
 
   villagers.forEach((unit, index) => {
+    clearPlayerOrders(unit);
     if (
       unit.task?.type === "gather" &&
       unit.task.resourceId === requested.id &&
@@ -2310,6 +2364,7 @@ export function issueBuild(world, unitIds, buildingId) {
   let issued = 0;
 
   villagers.forEach((unit, index) => {
+    clearPlayerOrders(unit);
     if (isAdjacentToBuilding(unit, building)) {
       unit.task = { type: "build", buildingId: building.id, phase: "building" };
       issued++;
@@ -2487,6 +2542,10 @@ export function applyManualControl(world, owner, unitIds, manual) {
     if (unit.owner !== owner || !ids.has(unit.id)) continue;
     if (unit.manual === flag) continue;
     unit.manual = flag;
+    unit.warlordDefense = false;
+    if (flag) {
+      unit.defendOrder = null;
+    }
     if (!flag) {
       unit.task = null;
       unit.path = [];
@@ -2812,27 +2871,34 @@ function tryAutoHouse(world, owner) {
   if (!town) return 0;
 
   let placed = 0;
-  for (let radius = 3; radius <= 9 && remaining > 0; radius++) {
-    for (
-      let y = town.ty - radius;
-      y <= town.ty + town.h + radius && remaining > 0;
-      y++
-    ) {
-      for (
-        let x = town.tx - radius;
-        x <= town.tx + town.w + radius && remaining > 0;
-        x++
-      ) {
-        if (!canPlaceBuilding(world, "house", x, y, owner)) continue;
-        const builders = managerPickBuilders(world, owner, x, y, 1);
-        if (builders.length === 0) continue;
-        const building = placeBuilding(world, owner, "house", x, y);
-        if (!building) continue;
-        issueBuild(world, builders, building.id);
-        placed++;
-        remaining--;
-      }
+  const anchorX = town.tx + Math.floor(town.w / 2);
+  const anchorY = town.ty + Math.floor(town.h / 2);
+  const candidates = collectBuildSpots(
+    world,
+    owner,
+    "house",
+    anchorX,
+    anchorY,
+    12
+  );
+  for (const candidate of candidates) {
+    if (remaining <= 0) break;
+    if (!canPlaceBuilding(world, "house", candidate.tx, candidate.ty, owner)) {
+      continue;
     }
+    const builders = managerPickBuilders(
+      world,
+      owner,
+      candidate.tx,
+      candidate.ty,
+      1
+    );
+    if (builders.length === 0) continue;
+    const building = placeBuilding(world, owner, "house", candidate.tx, candidate.ty);
+    if (!building) continue;
+    issueBuild(world, builders, building.id);
+    placed++;
+    remaining--;
   }
   return placed;
 }
@@ -2867,21 +2933,76 @@ function managerPickBuilders(world, owner, tx, ty, count = 2) {
     .map((unit) => unit.id);
 }
 
-function managerFindBuildSpot(world, owner, kind, anchorX, anchorY, maxRadius = 6) {
+// Бонус за выравнивание с уже стоящими своими зданиями: ряды домов/построек
+// вдоль общих линий и через одну улицу образуют параллельные/перпендикулярные улицы.
+function buildingAlignmentScore(world, owner, def, tx, ty) {
+  let score = 0;
+  for (const building of world.buildings) {
+    if (building.owner !== owner) continue;
+    const xAlign = tx === building.tx || tx + def.w === building.tx + building.w;
+    const yAlign = ty === building.ty || ty + def.h === building.ty + building.h;
+    if (xAlign) score += 2;
+    if (yAlign) score += 2;
+    const gapX = Math.max(building.tx - (tx + def.w), tx - (building.tx + building.w), 0);
+    const gapY = Math.max(building.ty - (ty + def.h), ty - (building.ty + building.h), 0);
+    const overlapX = tx < building.tx + building.w && tx + def.w > building.tx;
+    const overlapY = ty < building.ty + building.h && ty + def.h > building.ty;
+    if (gapX === 1 && overlapY) score += 2;
+    if (gapY === 1 && overlapX) score += 2;
+    if (gapX === 1 && yAlign) score += 1;
+    if (gapY === 1 && xAlign) score += 1;
+    if (building.kind === "town") {
+      if ((gapX === 2 && overlapY) || (gapY === 2 && overlapX)) score += 1;
+    }
+  }
+  return score;
+}
+
+function collectBuildSpots(world, owner, kind, anchorX, anchorY, maxRadius = 6) {
   const def = BUILDING_DEFS[kind];
-  if (!def) return null;
+  if (!def) return [];
   const centerX = Math.floor((def.w - 1) / 2);
   const centerY = Math.floor((def.h - 1) / 2);
-  for (let radius = 0; radius <= maxRadius; radius++) {
-    for (let dy = -radius; dy <= radius; dy++) {
-      for (let dx = -radius; dx <= radius; dx++) {
-        if (radius > 0 && Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
-        const tx = anchorX + dx - centerX;
-        const ty = anchorY + dy - centerY;
-        if (tx < 0 || ty < 0) continue;
-        if (tx + def.w > world.map.width || ty + def.h > world.map.height) continue;
-        if (canPlaceBuilding(world, kind, tx, ty, owner)) return { tx, ty };
-      }
+  const candidates = [];
+  for (let dy = -maxRadius; dy <= maxRadius; dy++) {
+    for (let dx = -maxRadius; dx <= maxRadius; dx++) {
+      const distance = Math.max(Math.abs(dx), Math.abs(dy));
+      if (distance > maxRadius) continue;
+      const tx = anchorX + dx - centerX;
+      const ty = anchorY + dy - centerY;
+      if (tx < 0 || ty < 0) continue;
+      if (tx + def.w > world.map.width || ty + def.h > world.map.height) continue;
+      const align = buildingAlignmentScore(world, owner, def, tx, ty);
+      candidates.push({
+        tx,
+        ty,
+        distance,
+        align,
+        score: align * 4 - distance
+      });
+    }
+  }
+  candidates.sort(
+    (first, second) =>
+      second.score - first.score ||
+      first.distance - second.distance ||
+      first.ty - second.ty ||
+      first.tx - second.tx
+  );
+  return candidates;
+}
+
+function managerFindBuildSpot(world, owner, kind, anchorX, anchorY, maxRadius = 6) {
+  for (const candidate of collectBuildSpots(
+    world,
+    owner,
+    kind,
+    anchorX,
+    anchorY,
+    maxRadius
+  )) {
+    if (canPlaceBuilding(world, kind, candidate.tx, candidate.ty, owner)) {
+      return { tx: candidate.tx, ty: candidate.ty };
     }
   }
   return null;
@@ -3483,6 +3604,7 @@ function warlordSetAllManual(world, owner, manual) {
     if (unit.owner !== owner || !isMilitaryUnit(unit)) continue;
     if (unit.manual === flag) continue;
     unit.manual = flag;
+    unit.warlordDefense = false;
     unit.task = null;
     unit.path = [];
     unit.pathIndex = 0;
@@ -3748,6 +3870,10 @@ function findDefenseThreat(world, player, base, settings) {
       }
     }
     const tile = unitTile(enemy);
+    // Оборона не тянется за пределы своей территории (около своих строений).
+    if (!tileWithinOwnTerritory(world, player.team, tile, WARLORD_DEFENSE_LEASH)) {
+      continue;
+    }
     let minDistance = Infinity;
     for (const building of ownBuildings) {
       const dx = Math.max(building.tx - tile.x, 0, tile.x - (building.tx + building.w - 1));
@@ -3846,6 +3972,10 @@ function tickWarlord(world, player) {
   } else {
     defenders = army;
     settings.defenderIds = [];
+  }
+  const defenderIdSet = new Set(defenders.map((unit) => unit.id));
+  for (const unit of army) {
+    unit.warlordDefense = defenderIdSet.has(unit.id);
   }
 
   const threat = findDefenseThreat(world, player, base, settings);
@@ -4079,6 +4209,13 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
     }
     if (typeof warlord.retreat === "boolean") settings.warlord.retreat = warlord.retreat;
     if (typeof warlord.replenish === "boolean") settings.warlord.replenish = warlord.replenish;
+    if (!settings.warlord.enabled || settings.warlord.mode === "attack") {
+      for (const unit of world.units) {
+        if (unit.owner === owner && isMilitaryUnit(unit)) {
+          unit.warlordDefense = false;
+        }
+      }
+    }
     if (requestedDisable || !settings.warlord.enabled) {
       // Отключили военачальника — все войска переходят на ручное управление.
       if (requestedDisable || wasEnabled) {
@@ -4187,14 +4324,23 @@ function isTowerBuilder(world, unit) {
 }
 
 function enemyAttacksTeam(world, enemy, team) {
+  return Boolean(enemyAttackTargetTile(world, enemy, team));
+}
+
+function enemyAttackTargetTile(world, enemy, team) {
   const task = enemy?.task;
-  if (task?.type !== "attack") return false;
+  if (task?.type !== "attack") return null;
   if (task.targetKind === "unit") {
     const target = world.units.find((unit) => unit.id === task.targetId);
-    return Boolean(target && target.team === team);
+    if (!target || target.team !== team) return null;
+    return unitTile(target);
   }
   const target = buildingById(world, task.targetId);
-  return Boolean(target && target.team === team);
+  if (!target || target.team !== team) return null;
+  return {
+    x: Math.round(target.tx + (target.w - 1) / 2),
+    y: Math.round(target.ty + (target.h - 1) / 2)
+  };
 }
 
 function tileInSettlement(townCenter, tile) {
@@ -4206,31 +4352,45 @@ function tileInSettlement(townCenter, tile) {
   );
 }
 
-// Есть ли враг, который атакует наши объекты или подошёл к ним.
-// Атакующий враг считается угрозой даже в лесу — бой его раскрывает.
-function teamHasEnemyThreat(world, player) {
-  const ownBuildings = world.buildings.filter(
-    (building) => building.team === player.team
-  );
-  const ownUnits = world.units.filter(
-    (unit) => unit.team === player.team && !unit.hidden
-  );
+function villagerDefenseCenters(world, unit) {
+  const centers = [unitTile(unit)];
+  const resume = unit.defenseResume;
+  if (resume) {
+    if (resume.type === "gather") {
+      const node = resourceById(world, resume.resourceId);
+      if (node) centers.push({ x: node.tx, y: node.ty });
+    } else if (resume.type === "build") {
+      const building = buildingById(world, resume.buildingId);
+      if (building) centers.push(entityTile("building", building));
+    } else if (resume.type === "move") {
+      centers.push({ x: resume.x, y: resume.y });
+    }
+  }
+  return centers;
+}
+
+// Угроза для конкретного крестьянина ограничена зоной видимости 6 клеток:
+// враг дальше не заставляет его бросать работу и бежать к ратуше.
+function villagerLocalThreat(world, player, unit) {
+  const centers = villagerDefenseCenters(world, unit);
   for (const enemy of world.units) {
     if (enemy.team === player.team) continue;
-    if (enemyAttacksTeam(world, enemy, player.team)) return true;
-    if (!canTeamSeeUnit(world, enemy, player.team)) continue;
-    if (!UNIT_DEFS[enemy.type]?.military) continue;
-    const tile = unitTile(enemy);
-    for (const building of ownBuildings) {
-      const dx = Math.max(building.tx - tile.x, 0, tile.x - (building.tx + building.w - 1));
-      const dy = Math.max(building.ty - tile.y, 0, tile.y - (building.ty + building.h - 1));
-      if (Math.max(dx, dy) <= VILLAGER_THREAT_RADIUS) return true;
-    }
-    for (const unit of ownUnits) {
-      const other = unitTile(unit);
+    const military = Boolean(UNIT_DEFS[enemy.type]?.military);
+    const attackTile = enemyAttackTargetTile(world, enemy, player.team);
+    const visible = canTeamSeeUnit(world, enemy, player.team);
+    if (!attackTile && !(visible && military)) continue;
+    const enemyTile = unitTile(enemy);
+    for (const center of centers) {
       if (
-        Math.max(Math.abs(other.x - tile.x), Math.abs(other.y - tile.y)) <=
-        VILLAGER_THREAT_RADIUS
+        visible &&
+        military &&
+        tileDistanceToTile(center, enemyTile) <= VILLAGER_THREAT_RADIUS
+      ) {
+        return true;
+      }
+      if (
+        attackTile &&
+        tileDistanceToTile(center, attackTile) <= VILLAGER_THREAT_RADIUS
       ) {
         return true;
       }
@@ -4425,11 +4585,6 @@ function tickVillagerDefense(world) {
             !unit.hidden &&
             UNIT_DEFS[unit.type]?.military
         );
-    const groupTarget = town
-      ? findVillagerGroupEnemy(world, player.team, townCenter)
-      : null;
-    const threatened = teamHasEnemyThreat(world, player) || Boolean(groupTarget);
-
     for (const unit of villagers) {
       if (isTowerBuilder(world, unit)) {
         // Строители/ремонтники башен остаются на стройке даже под атакой.
@@ -4437,7 +4592,11 @@ function tickVillagerDefense(world) {
         unit.defenseResume = null;
         continue;
       }
-      if (!threatened) {
+      const localThreat = villagerLocalThreat(world, player, unit);
+      const keepFighting =
+        Boolean(unit.defenseMode) &&
+        villagerFightTargetValid(world, unit, townCenter);
+      if (!localThreat && !keepFighting) {
         if (unit.defenseMode) recoverVillagerDefense(world, unit);
         continue;
       }
@@ -4447,11 +4606,13 @@ function tickVillagerDefense(world) {
       }
     }
 
-    if (!threatened) continue;
     const defending = villagers.filter(
       (unit) => unit.defenseMode && !isTowerBuilder(world, unit)
     );
     if (defending.length === 0) continue;
+    const groupTarget = town
+      ? findVillagerGroupEnemy(world, player.team, townCenter)
+      : null;
 
     if (hasDefender) {
       for (const unit of defending) {
@@ -4557,12 +4718,13 @@ function nearestEnemyUnit(world, unit, radius) {
   return best ? best.entity : null;
 }
 
-function nearestEnemyEntity(world, unit, radius, exclude = null) {
+function nearestEnemyEntity(world, unit, radius, exclude = null, accept = null) {
   const tile = unitTile(unit);
   let best = null;
   const consider = (kind, entity, distance) => {
     if (distance > radius) return;
     if (exclude && exclude.kind === kind && exclude.id === entity.id) return;
+    if (accept && !accept(kind, entity, distance)) return;
     const candidate = {
       kind,
       entity,
@@ -4919,6 +5081,8 @@ export function issueAttack(world, unitIds, targetKind, targetId) {
     ) {
       continue;
     }
+    clearPlayerOrders(unit);
+    unit.defendOrder = null;
     unit.task = { type: "attack", targetKind, targetId };
     if (inAttackRange(unit, target, targetKind)) {
       unit.path = [];
@@ -5028,6 +5192,43 @@ function tickCombat(world) {
         continue;
       }
 
+      // Марш с боем: далеко от точки перехвата врага не преследуем,
+      // возвращаемся к прежнему маршруту.
+      if (unit.chaseAnchor) {
+        const anchor = unit.chaseAnchor;
+        const targetTile = entityTile(task.targetKind, target);
+        const selfTile = unitTile(unit);
+        if (
+          tileDistanceToTile(anchor, targetTile) > MARCH_CHASE_RADIUS ||
+          tileDistanceToTile(anchor, selfTile) > MARCH_CHASE_RADIUS + 1
+        ) {
+          unit.task = null;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.moveCharge = 0;
+          continue;
+        }
+      }
+
+      // Оборона военачальника: не уходим за границу своей территории.
+      if (unit.warlordDefense) {
+        const targetTile = entityTile(task.targetKind, target);
+        if (
+          !tileWithinOwnTerritory(
+            world,
+            unit.team,
+            targetTile,
+            WARLORD_DEFENSE_LEASH
+          )
+        ) {
+          unit.task = null;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.moveCharge = 0;
+          continue;
+        }
+      }
+
       // Если рядом появилась более приоритетная цель (военный, крестьянин,
       // башня, военная постройка) — переключаемся на неё.
       const currentPriority = targetPriority(task.targetKind, target);
@@ -5061,8 +5262,36 @@ function tickCombat(world) {
       continue;
     }
 
-    if (!unit.task && UNIT_DEFS[unit.type]?.military) {
-      const enemy = nearestEnemyEntity(world, unit, UNIT_DEFS[unit.type].aggro ?? 7);
+    if (
+      !unit.task &&
+      !unit.defendOrder &&
+      UNIT_DEFS[unit.type]?.military
+    ) {
+      let enemy = nearestEnemyEntity(world, unit, UNIT_DEFS[unit.type].aggro ?? 7);
+      if (
+        enemy &&
+        unit.warlordDefense &&
+        !tileWithinOwnTerritory(
+          world,
+          unit.team,
+          entityTile(enemy.kind, enemy.entity),
+          WARLORD_DEFENSE_LEASH
+        )
+      ) {
+        enemy = nearestEnemyEntity(
+          world,
+          unit,
+          UNIT_DEFS[unit.type].aggro ?? 7,
+          null,
+          (kind, entity) =>
+            tileWithinOwnTerritory(
+              world,
+              unit.team,
+              entityTile(kind, entity),
+              WARLORD_DEFENSE_LEASH
+            )
+        );
+      }
       if (enemy) {
         // Идущий воин при виде врага останавливается и вступает в бой,
         // запомнив прежний маршрут, чтобы вернуться к нему после боя.
@@ -5075,6 +5304,173 @@ function tickCombat(world) {
         } else if (!pathToAttackTarget(world, unit, enemy.entity, enemy.kind)) {
           unit.task = null;
         }
+      }
+    }
+  }
+}
+
+const MARCH_CHASE_RADIUS = 4;
+const DEFEND_ORDER_RADIUS = 6;
+const WARLORD_DEFENSE_LEASH = 10;
+
+function entityTile(kind, entity) {
+  if (kind === "unit") return unitTile(entity);
+  return {
+    x: Math.round(entity.tx + (entity.w - 1) / 2),
+    y: Math.round(entity.ty + (entity.h - 1) / 2)
+  };
+}
+
+function tileDistanceToTile(first, second) {
+  return Math.max(
+    Math.abs(first.x - second.x),
+    Math.abs(first.y - second.y)
+  );
+}
+
+function tileWithinOwnTerritory(world, team, tile, radius) {
+  for (const building of world.buildings) {
+    if (building.team !== team) continue;
+    const dx = Math.max(building.tx - tile.x, 0, tile.x - (building.tx + building.w - 1));
+    const dy = Math.max(building.ty - tile.y, 0, tile.y - (building.ty + building.h - 1));
+    if (Math.max(dx, dy) <= radius) return true;
+  }
+  return false;
+}
+
+function defendAnchor(world, unit) {
+  const order = unit.defendOrder;
+  if (!order) return null;
+  if (order.kind === "point") {
+    return { kind: "point", tile: { x: order.x, y: order.y } };
+  }
+  if (order.kind === "unit") {
+    const target = world.units.find((item) => item.id === order.targetId);
+    if (!target) return null;
+    return { kind: "unit", target, tile: unitTile(target) };
+  }
+  if (order.kind === "building") {
+    const target = buildingById(world, order.buildingId);
+    if (!target) return null;
+    return { kind: "building", target, tile: entityTile("building", target) };
+  }
+  return null;
+}
+
+function nearestEnemyAroundTile(world, unit, centerTile, radius) {
+  const unitTilePos = unitTile(unit);
+  let best = null;
+  const consider = (kind, entity, tile) => {
+    if (tileDistanceToTile(centerTile, tile) > radius) return;
+    const candidate = {
+      kind,
+      entity,
+      distance: tileDistanceToTile(unitTilePos, tile),
+      priority: targetPriority(kind, entity)
+    };
+    if (betterPriorityTarget(candidate, best)) best = candidate;
+  };
+  for (const other of world.units) {
+    if (other.team === unit.team) continue;
+    if (!canTeamSeeUnit(world, other, unit.team)) continue;
+    consider("unit", other, unitTile(other));
+  }
+  for (const building of world.buildings) {
+    if (building.team === unit.team) continue;
+    consider("building", building, entityTile("building", building));
+  }
+  return best
+    ? { kind: best.kind, id: best.entity.id, entity: best.entity }
+    : null;
+}
+
+// Сопровождение/охрана точки, здания или подопечного крестьянина.
+function tickDefendOrders(world) {
+  for (const unit of world.units) {
+    if (!unit.defendOrder || !isMilitaryUnit(unit) || unit.hidden) continue;
+    const anchor = defendAnchor(world, unit);
+    if (!anchor) {
+      unit.defendOrder = null;
+      unit.task = null;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.moveCharge = 0;
+      continue;
+    }
+    if (unit.task?.type === "attack") {
+      const task = unit.task;
+      const target =
+        task.targetKind === "unit"
+          ? world.units.find((item) => item.id === task.targetId)
+          : buildingById(world, task.targetId);
+      if (target) {
+        const targetTile = entityTile(task.targetKind, target);
+        const unitTilePos = unitTile(unit);
+        if (
+          tileDistanceToTile(anchor.tile, targetTile) <= DEFEND_ORDER_RADIUS &&
+          tileDistanceToTile(anchor.tile, unitTilePos) <= DEFEND_ORDER_RADIUS + 1
+        ) {
+          continue;
+        }
+      }
+      unit.task = null;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.moveCharge = 0;
+    }
+    if (unit.task && unit.task.type !== "attack") {
+      unit.task = null;
+    }
+
+    const enemy = nearestEnemyAroundTile(
+      world,
+      unit,
+      anchor.tile,
+      DEFEND_ORDER_RADIUS
+    );
+    if (enemy) {
+      unit.task = { type: "attack", targetKind: enemy.kind, targetId: enemy.id };
+      if (inAttackRange(unit, enemy.entity, enemy.kind)) {
+        unit.path = [];
+        unit.pathIndex = 0;
+        unit.moveCharge = 0;
+      } else if (!pathToAttackTarget(world, unit, enemy.entity, enemy.kind)) {
+        unit.task = null;
+      }
+      continue;
+    }
+
+    if (unit.path.length > 0) continue;
+    const unitTilePos = unitTile(unit);
+    if (anchor.kind === "unit") {
+      const targetTile = unitTile(anchor.target);
+      if (tileDistanceToTile(unitTilePos, targetTile) > 3) {
+        issueMoveInternal(
+          world,
+          [unit.id],
+          targetTile.x,
+          targetTile.y,
+          true
+        );
+      }
+    } else if (anchor.kind === "building") {
+      const target = anchor.target;
+      const goal = {
+        x: Math.floor(target.tx + target.w / 2),
+        y: Math.floor(target.ty + target.h / 2)
+      };
+      if (tileDistanceToTile(unitTilePos, goal) > 3) {
+        issueMoveInternal(world, [unit.id], goal.x, goal.y, true);
+      }
+    } else {
+      if (tileDistanceToTile(unitTilePos, anchor.tile) > 2) {
+        issueMoveInternal(
+          world,
+          [unit.id],
+          anchor.tile.x,
+          anchor.tile.y,
+          true
+        );
       }
     }
   }
@@ -5101,6 +5497,10 @@ function saveMilitaryOrder(world, unit) {
       x: Math.floor(finalPoint.x / SUB),
       y: Math.floor(finalPoint.y / SUB)
     };
+    if (!unit.chaseAnchor) {
+      const tile = unitTile(unit);
+      unit.chaseAnchor = { x: tile.x, y: tile.y };
+    }
   }
   unit.combatResume = order;
 }
@@ -5192,7 +5592,7 @@ function tickCombatResponse(world) {
         unit.defenseMode = "fight";
         orderCounterAttack(world, unit, attacker);
       } else {
-        saveMilitaryOrder(world, unit);
+        if (!unit.defendOrder) saveMilitaryOrder(world, unit);
         unit.path = [];
         unit.pathIndex = 0;
         unit.moveCharge = 0;
@@ -5217,6 +5617,7 @@ function tickResumeOrders(world) {
     }
     const resume = unit.combatResume;
     unit.combatResume = null;
+    unit.chaseAnchor = null;
     if (resume.task?.type === "attack") {
       const target =
         resume.task.targetKind === "unit"
@@ -5319,20 +5720,16 @@ function aiNearestOre(world, owner, anchor) {
 }
 
 function aiFindBuildSpot(world, owner, kind, anchorX, anchorY, maxRadius = 10) {
-  const def = BUILDING_DEFS[kind];
-  if (!def) return null;
-  const centerX = Math.floor((def.w - 1) / 2);
-  const centerY = Math.floor((def.h - 1) / 2);
-  for (let radius = 0; radius <= maxRadius; radius++) {
-    for (let dy = -radius; dy <= radius; dy++) {
-      for (let dx = -radius; dx <= radius; dx++) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
-        const tx = anchorX + dx - centerX;
-        const ty = anchorY + dy - centerY;
-        if (tx < 0 || ty < 0) continue;
-        if (tx + def.w > world.map.width || ty + def.h > world.map.height) continue;
-        if (canPlaceBuilding(world, kind, tx, ty, owner)) return { tx, ty };
-      }
+  for (const candidate of collectBuildSpots(
+    world,
+    owner,
+    kind,
+    anchorX,
+    anchorY,
+    maxRadius
+  )) {
+    if (canPlaceBuilding(world, kind, candidate.tx, candidate.ty, owner)) {
+      return { tx: candidate.tx, ty: candidate.ty };
     }
   }
   return null;
@@ -6592,6 +6989,7 @@ export function tickWorld(world) {
   tickUnitTasks(world);
   tickCombat(world);
   tickCombatResponse(world);
+  tickDefendOrders(world);
   tickTowers(world);
   tickVillagerDefense(world);
   tickResumeOrders(world);

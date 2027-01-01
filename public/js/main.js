@@ -9,6 +9,7 @@ import {
   issueGather,
   issueBuild,
   issueAttack,
+  issueDefend,
   tickWorld,
   placeBuilding,
   canPlaceBuilding,
@@ -268,6 +269,7 @@ let currentLobby = null;
 let selectedResourceId = null;
 let selectedTile = null;
 let buildMenuOpen = false;
+let defendTargeting = false;
 let lastUnitClick = null;
 const disconnectStates = new Map();
 let hostTimeouts = [];
@@ -325,6 +327,10 @@ const input = createInput(canvas, camera, () => view, {
   onClick(point, additive, isTouch) {
     if (placement) {
       tryPlace(point);
+      return;
+    }
+    if (defendTargeting) {
+      issueDefendAt(point);
       return;
     }
 
@@ -496,6 +502,7 @@ const input = createInput(canvas, camera, () => view, {
 
   onSelectBox(rectangle, additive) {
     if (placement) return;
+    defendTargeting = false;
     selectedBuildingId = null;
     selectedEnemyUnitId = null;
     rallyClickPending = false;
@@ -526,12 +533,21 @@ const input = createInput(canvas, camera, () => view, {
       cancelPlacement();
       return;
     }
+    if (defendTargeting) {
+      defendTargeting = false;
+      syncCommandPanel();
+    }
     commandAt(point);
   },
 
   onEscape() {
     if (placement) {
       cancelPlacement();
+      return;
+    }
+    if (defendTargeting) {
+      defendTargeting = false;
+      syncCommandPanel();
       return;
     }
     clearSelection();
@@ -945,12 +961,78 @@ function clearSelection() {
   selected.clear();
   selectedBuildingId = null;
   selectedEnemyUnitId = null;
+  defendTargeting = false;
   rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
   lastUnitClick = null;
   placement = null;
   buildMenuOpen = false;
+  syncCommandPanel();
+}
+
+function issueDefendAt(point) {
+  if (isSpectator) {
+    defendTargeting = false;
+    syncCommandPanel();
+    return;
+  }
+  const military = getSelectedUnits().filter(
+    (unit) => unit.owner === localSeat && UNIT_DEFS[unit.type]?.military
+  );
+  if (military.length === 0) {
+    defendTargeting = false;
+    syncCommandPanel();
+    return;
+  }
+  const ids = military.map((unit) => unit.id);
+  const worldPoint = screenToWorld(point.x, point.y, camera, view, SUB);
+  const friendlyUnit = pickUnit(point);
+  const enemyUnit = friendlyUnit ? null : pickEnemyUnitAtScreen(point);
+  const silhouetteBuilding = pickBuildingAtScreen(point);
+  const tileBuilding = buildingAtTile(world, worldPoint.tileX, worldPoint.tileY);
+  const building = silhouetteBuilding || tileBuilding;
+
+  let target;
+  let markerTx = worldPoint.tileX;
+  let markerTy = worldPoint.tileY;
+  if (friendlyUnit && friendlyUnit.team === localTeam) {
+    target = { kind: "unit", id: friendlyUnit.id };
+    markerTx = Math.floor(friendlyUnit.x / SUB);
+    markerTy = Math.floor(friendlyUnit.y / SUB);
+  } else if (building && building.team === localTeam) {
+    target = { kind: "building", id: building.id };
+    markerTx = building.tx + Math.floor(building.w / 2);
+    markerTy = building.ty + Math.floor(building.h / 2);
+  } else {
+    if (enemyUnit) {
+      markerTx = Math.floor(enemyUnit.x / SUB);
+      markerTy = Math.floor(enemyUnit.y / SUB);
+    }
+    target = { kind: "point", x: markerTx, y: markerTy };
+  }
+
+  const handled =
+    mode === "online"
+      ? sendOnlineCommand({
+          action: "defend",
+          unitIds: ids,
+          targetKind: target.kind,
+          targetId: target.id,
+          tx: target.x,
+          ty: target.y
+        })
+      : issueDefend(world, ids, target);
+
+  if (handled) {
+    marker = {
+      x: markerTx * SUB + SUB / 2,
+      y: markerTy * SUB + SUB / 2,
+      until: performance.now() + 900,
+      attack: false
+    };
+  }
+  defendTargeting = false;
   syncCommandPanel();
 }
 
@@ -2264,6 +2346,7 @@ function startLocalMode() {
   selected.clear();
   selectedBuildingId = null;
   selectedEnemyUnitId = null;
+  defendTargeting = false;
   rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
@@ -2349,6 +2432,7 @@ function enterOnlineMatch(message) {
   selected.clear();
   selectedBuildingId = null;
   selectedEnemyUnitId = null;
+  defendTargeting = false;
   rallyClickPending = false;
   selectedResourceId = null;
   selectedTile = null;
@@ -2773,6 +2857,7 @@ function leaveOnline() {
   isSpectator = false;
   gameStarted = false;
   selectedEnemyUnitId = null;
+  defendTargeting = false;
   onlineMode = "standard";
   mode = "menu";
   raidHud.classList.add("hidden");
@@ -2794,6 +2879,7 @@ function handleRoomClosed(message) {
   isSpectator = false;
   gameStarted = false;
   selectedEnemyUnitId = null;
+  defendTargeting = false;
   onlineMode = "standard";
   mode = "menu";
   raidHud.classList.add("hidden");
@@ -3206,6 +3292,7 @@ function panelKey() {
     queue: building ? building.queue.map((item) => item.type).join(",") : "",
     rally: building?.rally ? `${building.rally.x}:${building.rally.y}` : null,
     placement: placement?.kind || null,
+    defendTargeting,
     resource: selectedResourceId,
     tile: selectedTile ? `${selectedTile.x}:${selectedTile.y}` : null,
     techs: getPlayerTechs(world, localSeat),
@@ -3349,6 +3436,25 @@ function renderCommandPanel() {
     } else {
       html += `<div class="panel-note">${t("panel.normal")}</div>`;
     }
+
+    if (
+      node.source === "map" &&
+      ["gold", "iron", "stone"].includes(node.type) &&
+      node.amount > 0
+    ) {
+      const owner = builderOwner();
+      const locked = isBuildLocked("mine", owner);
+      const cost = getBuildingCost(world, owner, "mine");
+      const canPlace =
+        !locked && canPlaceBuilding(world, "mine", node.tx, node.ty, owner);
+      const disabled = locked || !canPlace || !canAfford(world, owner, cost);
+      const label = locked
+        ? t("panel.locked", { name: t("panel.buildMine") })
+        : t("panel.buildMine");
+      html += `<div class="panel-buttons"><button class="cmd" data-action="build-mine" ${
+        disabled ? "disabled" : ""
+      }>${icon("iron")} ${label} <small>${formatCost(cost)}</small></button></div>`;
+    }
   } else if (selectedTile) {
     html += `<div class="panel-title">${t("panel.buildTitle", {
       x: selectedTile.x,
@@ -3387,6 +3493,11 @@ function renderCommandPanel() {
       0,
       Math.ceil(building.hp)
     )}/${building.maxHp}</span></div>`;
+    if (building.kind === "house") {
+      html += `<div class="panel-note" data-house-cap>${t("panel.houseCap", {
+        n: BUILDING_DEFS.house.pop
+      })}</div>`;
+    }
 
     const buildingResource = buildingResourceInfo(building);
     if (buildingResource) {
@@ -3631,6 +3742,11 @@ function renderCommandPanel() {
         })
         .join(" · ")}</div>`;
     }
+    if (units.some((unit) => UNIT_DEFS[unit.type]?.military)) {
+      html += `<div class="panel-note">${t(
+        defendTargeting ? "panel.defendPick" : "panel.militaryHint"
+      )}</div>`;
+    }
   } else {
     commandPanel.classList.add("hidden");
     lastPanelKey = panelKey();
@@ -3651,7 +3767,13 @@ function renderCommandPanel() {
       allManual ? "panel.manualOn" : "panel.manualOff"
     )}">${icon(allManual ? "manual" : "auto")} ${t(
       allManual ? "panel.manualShortOn" : "panel.manualShortOff"
-    )}</button></div>`;
+    )}</button>`;
+    if (ownSelectedUnits.some((unit) => UNIT_DEFS[unit.type]?.military)) {
+      html += `<button class="cmd ${
+        defendTargeting ? "is-active" : ""
+      }" data-action="defend">${icon("shield")} ${t("panel.defend")}</button>`;
+    }
+    html += `</div>`;
   }
   if (
     !isSpectator &&
@@ -3854,6 +3976,28 @@ commandPanel.addEventListener("click", (event) => {
 
   if (action === "toggle-build") {
     buildMenuOpen = !buildMenuOpen;
+    syncCommandPanel();
+    return;
+  }
+
+  if (action === "defend") {
+    const military = getSelectedUnits().filter(
+      (unit) => unit.owner === localSeat && UNIT_DEFS[unit.type]?.military
+    );
+    if (military.length === 0) return;
+    defendTargeting = !defendTargeting;
+    syncCommandPanel();
+    return;
+  }
+
+  if (action === "build-mine") {
+    const node = world.resourceNodes.find((item) => item.id === selectedResourceId);
+    if (!node || node.source !== "map") return;
+    if (!["gold", "iron", "stone"].includes(node.type)) return;
+    const owner = builderOwner();
+    if (isBuildLocked("mine", owner)) return;
+    if (!placeAtTile("mine", node.tx, node.ty)) return;
+    selectedResourceId = null;
     syncCommandPanel();
     return;
   }
@@ -4990,6 +5134,7 @@ window.__bz2 = {
     for (const id of ids) selected.add(id);
     selectedBuildingId = null;
     selectedEnemyUnitId = null;
+    defendTargeting = false;
     rallyClickPending = false;
     syncCommandPanel();
   },
@@ -4999,12 +5144,23 @@ window.__bz2 = {
     selectedResourceId = null;
     selectedTile = null;
     selectedEnemyUnitId = id;
+    defendTargeting = false;
+    syncCommandPanel();
+  },
+  selectResource(id) {
+    selected.clear();
+    selectedBuildingId = null;
+    selectedEnemyUnitId = null;
+    selectedTile = null;
+    selectedResourceId = id;
+    defendTargeting = false;
     syncCommandPanel();
   },
   selectBuilding(id) {
     selected.clear();
     selectedBuildingId = id;
     selectedEnemyUnitId = null;
+    defendTargeting = false;
     const building = buildingById(world, id);
     rallyClickPending = Boolean(
       building &&
