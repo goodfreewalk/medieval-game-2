@@ -13,6 +13,8 @@ import {
   issueBuild,
   issueDefend,
   applyHelperCommand,
+  warlordCounts,
+  warlordSetManualCount,
   getPopulation,
   getPopulationCap,
   SUB,
@@ -242,6 +244,39 @@ test("m73: воин на марше не преследует врага дал�
   }
   assert.equal(Math.floor(warrior.x / SUB), 32);
   assert.equal(Math.floor(warrior.y / SUB), 20);
+});
+
+test("m73: «Оборонять» переводит воина в ручные, а «−» снимает с обороны", () => {
+  const { world } = blankGrassWorld();
+  const town = ownTown(world);
+  const spots = walkableNear(world, town.tx + 2, town.ty + 2, 4).slice(0, 2);
+  const first = spawnUnit(world, "militia", 0, spots[0].x, spots[0].y);
+  const second = spawnUnit(world, "militia", 0, spots[1].x, spots[1].y);
+  assert.ok(applyHelperCommand(world, 0, "warlord", "settings", { mode: "defend" }));
+  assert.equal(warlordCounts(world, 0).manual, 0);
+  world.tick = 10;
+  tickWorld(world);
+  assert.equal(first.manual, false);
+  assert.ok(issueDefend(world, [first.id], { kind: "point", x: 20, y: 20 }));
+  assert.equal(first.manual, true, "обороняющий воин становится ручным");
+  assert.equal(second.manual, false);
+  assert.equal(warlordCounts(world, 0).manual, 1);
+  assert.ok(first.defendOrder);
+  // Военачальник не должен перехватывать ручного защитника.
+  world.tick = 20;
+  tickWorld(world);
+  assert.ok(first.defendOrder, "приказ обороны сохраняется");
+  assert.equal(first.manual, true);
+
+  // Уменьшение ручных через «−» снимает с обороны и возвращает военачальнику.
+  assert.equal(warlordSetManualCount(world, 0, 0), 1);
+  assert.equal(first.manual, false);
+  assert.equal(first.defendOrder, null, "снят с обороны");
+  assert.equal(warlordCounts(world, 0).manual, 0);
+  assert.equal(first.manual || second.manual, false);
+  world.tick = 30;
+  tickWorld(world);
+  assert.equal(first.defendOrder, null);
 });
 
 test("m73: военачальник в обороне не уводит войска за пределы селения", () => {

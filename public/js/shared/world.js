@@ -2254,6 +2254,9 @@ export function issueDefend(world, unitIds, target) {
     unit.path = [];
     unit.pathIndex = 0;
     unit.moveCharge = 0;
+    // Обороняющий юнит выводится из управления военачальника в ручные.
+    unit.manual = true;
+    unit.warlordDefense = false;
     unit.defendOrder = { ...order };
     issued++;
   }
@@ -2543,9 +2546,7 @@ export function applyManualControl(world, owner, unitIds, manual) {
     if (unit.manual === flag) continue;
     unit.manual = flag;
     unit.warlordDefense = false;
-    if (flag) {
-      unit.defendOrder = null;
-    }
+    clearPlayerOrders(unit);
     if (!flag) {
       unit.task = null;
       unit.path = [];
@@ -3583,15 +3584,18 @@ function warlordPickForManual(world, owner) {
 }
 
 function warlordPickManualToRelease(world, owner) {
+  const rank = (unit) => {
+    if (unit.defendOrder) return 0; // сначала снимаем с обороны
+    return unit.task || unit.path.length > 0 ? 2 : 1;
+  };
   const candidates = world.units
     .filter(
       (unit) => unit.owner === owner && isMilitaryUnit(unit) && unit.manual
     )
-    .sort((first, second) => {
-      const firstBusy = first.task || first.path.length > 0 ? 1 : 0;
-      const secondBusy = second.task || second.path.length > 0 ? 1 : 0;
-      return firstBusy - secondBusy || second.id - first.id;
-    });
+    .sort(
+      (first, second) =>
+        rank(first) - rank(second) || first.id - second.id
+    );
   return candidates[0] || null;
 }
 
@@ -3605,6 +3609,7 @@ function warlordSetAllManual(world, owner, manual) {
     if (unit.manual === flag) continue;
     unit.manual = flag;
     unit.warlordDefense = false;
+    clearPlayerOrders(unit);
     unit.task = null;
     unit.path = [];
     unit.pathIndex = 0;
@@ -3620,7 +3625,9 @@ export function warlordSetManualCount(world, owner, target) {
     for (let index = counts.manual; index < goal; index++) {
       const unit = warlordPickForManual(world, owner);
       if (!unit) break;
+      clearPlayerOrders(unit);
       unit.manual = true;
+      unit.warlordDefense = false;
       unit.task = null;
       unit.path = [];
       unit.pathIndex = 0;
@@ -3631,7 +3638,10 @@ export function warlordSetManualCount(world, owner, target) {
     for (let index = counts.manual; index > goal; index--) {
       const unit = warlordPickManualToRelease(world, owner);
       if (!unit) break;
+      // Снимаем с обороны (если стоял на ней) и возвращаем военачальнику.
+      clearPlayerOrders(unit);
       unit.manual = false;
+      unit.warlordDefense = false;
       unit.task = null;
       unit.path = [];
       unit.pathIndex = 0;

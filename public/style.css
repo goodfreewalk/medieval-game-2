@@ -1164,6 +1164,12 @@ h1 {
   box-shadow: 0 0 0 1px rgba(226, 192, 107, 0.35), 0 0 18px rgba(226, 192, 107, 0.18);
 }
 
+/* Открытое меню помощника не должно перекрывать панель выделения
+   (иначе на телефонах кнопки «назад»/приказов перехватываются меню). */
+.helper-menu:not(.hidden) ~ #commandPanel {
+  display: none !important;
+}
+
 .helper-menu {
   left: auto;
   right: 214px;

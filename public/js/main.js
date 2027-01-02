@@ -1012,17 +1012,29 @@ function issueDefendAt(point) {
     target = { kind: "point", x: markerTx, y: markerTy };
   }
 
-  const handled =
-    mode === "online"
-      ? sendOnlineCommand({
-          action: "defend",
+  let handled = false;
+  if (mode === "online") {
+    const command = {
+      action: "defend",
+      unitIds: ids,
+      targetKind: target.kind,
+      targetId: target.id,
+      tx: target.x,
+      ty: target.y
+    };
+    if (sendOnlineCommand(command)) {
+      handled = true;
+      if (issueDefend(world, ids, target)) {
+        rememberOptimistic(lastOnlineCommandSeq, {
+          kind: "defend",
           unitIds: ids,
-          targetKind: target.kind,
-          targetId: target.id,
-          tx: target.x,
-          ty: target.y
-        })
-      : issueDefend(world, ids, target);
+          target
+        });
+      }
+    }
+  } else {
+    handled = issueDefend(world, ids, target);
+  }
 
   if (handled) {
     marker = {
@@ -1031,6 +1043,8 @@ function issueDefendAt(point) {
       until: performance.now() + 900,
       attack: false
     };
+    lastHelperHtml = "";
+    if (helperMenuOpen) renderHelperMenus();
   }
   defendTargeting = false;
   syncCommandPanel();
@@ -1150,6 +1164,9 @@ function optimisticApply(op) {
   }
   if (op.kind === "helper") {
     return applyHelperCommand(world, localSeat, op.helper, op.action, op.payload);
+  }
+  if (op.kind === "defend") {
+    return issueDefend(world, op.unitIds, op.target);
   }
   return false;
 }
@@ -2001,8 +2018,10 @@ function updateHelperStatus(dt) {
 function toggleHelperMenu(name) {
   helperMenuOpen = helperMenuOpen === name ? null : name;
   lastHelperHtml = "";
+  defendTargeting = false;
   gameMenu.classList.add("hidden");
   renderHelperMenus();
+  syncCommandPanel();
 }
 
 managerBtn.addEventListener("click", () => toggleHelperMenu("manager"));
