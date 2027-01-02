@@ -165,6 +165,9 @@ export class OnlineMatch {
       resources: { ...player.resources },
       techs: { ...(player.techs || { mining: false, farming: false }) },
       research: player.research ? { ...player.research } : null,
+      researchQueue: Array.isArray(player.researchQueue)
+        ? [...player.researchQueue]
+        : [],
       marketCooldown: player.marketCooldown || 0,
       age: player.age || 0,
       helpers: player.helpers
@@ -221,6 +224,7 @@ export class OnlineMatch {
 
     world.units = (message.units || []).map((unit) => ({
       ...unit,
+      defendOrder: unit.defendOrder ? { ...unit.defendOrder } : null,
       path: [],
       pathIndex: 0,
       moveCharge: 0,

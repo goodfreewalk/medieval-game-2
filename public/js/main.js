@@ -978,7 +978,8 @@ function issueDefendAt(point) {
     return;
   }
   const military = getSelectedUnits().filter(
-    (unit) => unit.owner === localSeat && UNIT_DEFS[unit.type]?.military
+    (unit) =>
+      canCommandUnit(world, localSeat, unit) && UNIT_DEFS[unit.type]?.military
   );
   if (military.length === 0) {
     defendTargeting = false;
@@ -1167,6 +1168,9 @@ function optimisticApply(op) {
   }
   if (op.kind === "defend") {
     return issueDefend(world, op.unitIds, op.target);
+  }
+  if (op.kind === "research") {
+    return queueResearch(world, localSeat, op.tech);
   }
   return false;
 }
@@ -1784,6 +1788,7 @@ function sendHelperCommand(helper, action, payload = {}) {
     const optimistic =
       action === "settings" ||
       action === "manual" ||
+      (helper === "warlord" && action === "defenders") ||
       (helper === "organizer" && action === "setCount");
     if (
       optimistic &&
@@ -1906,10 +1911,25 @@ function renderHelperMenus() {
           troops.manual <= 0 ? "disabled" : ""
         } aria-label="${t("helper.organizerLess")}">−</button>
         <button type="button" data-warlord-manual-delta="1" ${
-          troops.manual >= troops.total ? "disabled" : ""
+          troops.manual >= troops.total - troops.defenders ? "disabled" : ""
         } aria-label="${t("helper.organizerMore")}">+</button>
         <button type="button" class="organizer-pick" data-helper-action="warlord:selectManual" ${
           troops.manual <= 0 ? "disabled" : ""
+        }>${icon("check", 12)}${t("helper.organizerSelectManual")}</button>
+      </div>
+      <div class="organizer-row organizer-manual-row organizer-defend-row">
+        <span class="organizer-name">${icon("shield", 14)}${t(
+          "helper.warlordDefenders",
+          { n: troops.defenders, total: troops.total }
+        )}</span>
+        <button type="button" data-warlord-defend-delta="-1" ${
+          troops.defenders <= 0 ? "disabled" : ""
+        } aria-label="${t("helper.organizerLess")}">−</button>
+        <button type="button" data-warlord-defend-delta="1" disabled aria-label="${t(
+          "helper.organizerMore"
+        )}">+</button>
+        <button type="button" class="organizer-pick" data-helper-action="warlord:selectDefenders" ${
+          troops.defenders <= 0 ? "disabled" : ""
         }>${icon("check", 12)}${t("helper.organizerSelectManual")}</button>
       </div>
       <p class="helper-note">${t("helper.target")}</p>
@@ -2041,6 +2061,18 @@ function handleHelperMenuClick(event) {
     return;
   }
 
+  const warlordDefendButton = event.target.closest(
+    "[data-warlord-defend-delta]"
+  );
+  if (warlordDefendButton) {
+    const delta = Number(warlordDefendButton.dataset.warlordDefendDelta) || 0;
+    if (delta >= 0) return;
+    sendHelperCommand("warlord", "defenders", { delta });
+    lastHelperHtml = "";
+    renderHelperMenus();
+    return;
+  }
+
   const manualButton = event.target.closest("[data-organizer-manual-delta]");
   if (manualButton) {
     const delta = Number(manualButton.dataset.organizerManualDelta) || 0;
@@ -2093,7 +2125,19 @@ function handleHelperMenuClick(event) {
         (unit) =>
           unit.owner === localSeat &&
           UNIT_DEFS[unit.type]?.military &&
-          unit.manual
+          unit.manual &&
+          !unit.defendOrder
+      )
+    );
+    return;
+  }
+  if (action === "warlord:selectDefenders") {
+    setSelectedUnits(
+      world.units.filter(
+        (unit) =>
+          unit.owner === localSeat &&
+          UNIT_DEFS[unit.type]?.military &&
+          Boolean(unit.defendOrder)
       )
     );
     return;
@@ -3316,8 +3360,38 @@ function panelKey() {
     tile: selectedTile ? `${selectedTile.x}:${selectedTile.y}` : null,
     techs: getPlayerTechs(world, localSeat),
     research: getLocalPlayer()?.research?.tech || null,
+    researchQueue: (getLocalPlayer()?.researchQueue || []).join(","),
     market
   });
+}
+
+function researchOrder(player, tech) {
+  if (!player) return 0;
+  if (player.research?.tech === tech) return 1;
+  const queue = Array.isArray(player.researchQueue) ? player.researchQueue : [];
+  const index = queue.indexOf(tech);
+  return index >= 0 ? index + 2 : 0;
+}
+
+function researchBonusText(tech) {
+  return t(`tech.${tech}.desc`);
+}
+
+function researchButton(tech, techDef, label, disabled, order) {
+  const parts = [];
+  if (order > 0) {
+    parts.push(`<span class="tech-order">${order}</span>`);
+  }
+  parts.push(`<span class="tech-name">${label}</span>`);
+  parts.push(`<small class="tech-cost">${formatCost(techDef.cost)}</small>`);
+  parts.push(
+    `<small class="tech-desc">${escapeHtml(researchBonusText(tech))}</small>`
+  );
+  return `<button class="cmd tech-btn${
+    order > 0 ? " is-queued" : ""
+  }" data-action="research" data-tech="${tech}" ${
+    disabled ? "disabled" : ""
+  }>${parts.join("")}</button>`;
 }
 
 function researchSectionHtml(buildingKind) {
@@ -3328,24 +3402,18 @@ function researchSectionHtml(buildingKind) {
   for (const [tech, techDef] of Object.entries(TECH_DEFS)) {
     if (techDef.building !== buildingKind) continue;
     if (hasTech(world, localSeat, tech)) continue;
-    const requirementsMet = techRequirementsMet(world, localSeat, tech);
+    const requirementsMet = techRequirementsMet(world, localSeat, tech, true);
     const locked =
       !requirementsMet && tech !== "castleAge";
     const label = !requirementsMet
       ? t("panel.locked", { name: techName(tech) })
       : techName(tech);
-    buttons.push(
-      button(
-        "research",
-        { tech },
-        label,
-        techDef.cost,
-        locked ||
-          Boolean(player.research) ||
-          (requirementsMet && !canAfford(world, localSeat, techDef.cost)),
-        "research"
-      )
-    );
+    const order = researchOrder(player, tech);
+    const disabled =
+      locked ||
+      order > 0 ||
+      (requirementsMet && !canAfford(world, localSeat, techDef.cost));
+    buttons.push(researchButton(tech, techDef, label, disabled, order));
   }
 
   let html = "";
@@ -3773,21 +3841,30 @@ function renderCommandPanel() {
   }
 
   const selectedBuilding = getSelectedBuilding();
-  const ownSelectedUnits = getSelectedUnits().filter(
+  const selectedCommandableUnits = getSelectedUnits().filter((unit) =>
+    canCommandUnit(world, localSeat, unit)
+  );
+  const ownSelectedUnits = selectedCommandableUnits.filter(
     (unit) => unit.owner === localSeat
   );
-  if (!isSpectator && ownSelectedUnits.length > 0) {
-    const allManual = ownSelectedUnits.every((unit) => unit.manual);
-    html += `<div class="panel-buttons"><button class="cmd ${
-      allManual ? "is-active" : ""
-    }" data-action="toggle-manual" title="${t(
-      allManual ? "panel.manualOn" : "panel.manualOff"
-    )}" aria-label="${t(
-      allManual ? "panel.manualOn" : "panel.manualOff"
-    )}">${icon(allManual ? "manual" : "auto")} ${t(
-      allManual ? "panel.manualShortOn" : "panel.manualShortOff"
-    )}</button>`;
-    if (ownSelectedUnits.some((unit) => UNIT_DEFS[unit.type]?.military)) {
+  const canDefendSelected = selectedCommandableUnits.some(
+    (unit) => UNIT_DEFS[unit.type]?.military
+  );
+  if (!isSpectator && (ownSelectedUnits.length > 0 || canDefendSelected)) {
+    html += `<div class="panel-buttons">`;
+    if (ownSelectedUnits.length > 0) {
+      const allManual = ownSelectedUnits.every((unit) => unit.manual);
+      html += `<button class="cmd ${
+        allManual ? "is-active" : ""
+      }" data-action="toggle-manual" title="${t(
+        allManual ? "panel.manualOn" : "panel.manualOff"
+      )}" aria-label="${t(
+        allManual ? "panel.manualOn" : "panel.manualOff"
+      )}">${icon(allManual ? "manual" : "auto")} ${t(
+        allManual ? "panel.manualShortOn" : "panel.manualShortOff"
+      )}</button>`;
+    }
+    if (canDefendSelected) {
       html += `<button class="cmd ${
         defendTargeting ? "is-active" : ""
       }" data-action="defend">${icon("shield")} ${t("panel.defend")}</button>`;
@@ -3898,10 +3975,13 @@ function refreshCommandPanel() {
   for (const element of commandPanel.querySelectorAll("button[data-tech]")) {
     const tech = element.dataset.tech;
     const techDef = TECH_DEFS[tech];
+    const requirementsMet = techRequirementsMet(world, localSeat, tech, true);
+    const locked = !requirementsMet && tech !== "castleAge";
     element.disabled =
       hasTech(world, localSeat, tech) ||
-      Boolean(player?.research) ||
-      !canAfford(world, localSeat, techDef.cost);
+      locked ||
+      researchOrder(player, tech) > 0 ||
+      (requirementsMet && !canAfford(world, localSeat, techDef.cost));
   }
 
   if (player?.research) {
@@ -4001,7 +4081,8 @@ commandPanel.addEventListener("click", (event) => {
 
   if (action === "defend") {
     const military = getSelectedUnits().filter(
-      (unit) => unit.owner === localSeat && UNIT_DEFS[unit.type]?.military
+      (unit) =>
+        canCommandUnit(world, localSeat, unit) && UNIT_DEFS[unit.type]?.military
     );
     if (military.length === 0) return;
     defendTargeting = !defendTargeting;
@@ -4132,7 +4213,7 @@ commandPanel.addEventListener("click", (event) => {
 
   if (action === "research") {
     const tech = target.dataset.tech;
-    if (!techRequirementsMet(world, localSeat, tech)) {
+    if (!techRequirementsMet(world, localSeat, tech, true)) {
       showToast(
         tech === "castleAge"
           ? t("panel.ageRequirements")
@@ -4147,7 +4228,14 @@ commandPanel.addEventListener("click", (event) => {
       return;
     }
     if (mode === "online") {
-      sendOnlineCommand({ action: "research", tech });
+      if (!sendOnlineCommand({ action: "research", tech })) {
+        showToast(t("toast.noConnection"));
+        return;
+      }
+      if (queueResearch(world, localSeat, tech)) {
+        rememberOptimistic(lastOnlineCommandSeq, { kind: "research", tech });
+      }
+      syncCommandPanel();
       return;
     }
     if (queueResearch(world, localSeat, tech)) syncCommandPanel();

@@ -47,7 +47,7 @@
 - `public/js/art.js` — ленивая загрузка спрайтов/листов (`requestArt`, `requestMask`,
   `getMask`, `img.decode()` до отдачи в рендер), поддерживает `ext` (`webp`/`png`);
   `getArtUrl(key)` отдаёт URL исходника по `meta.json` без декодирования.
-- `public/js/build.js` — версия сборки (сейчас `2027.01.02-m74`, тест).
+- `public/js/build.js` — версия сборки (сейчас `2027.01.02-m75`, тест).
 - `public/js/quality.js` — уровни графики (Низкое/Среднее/Высокое/Авто):
   `maxTextureSide`, `dprCap`, `textureBudgetMB` и автоопределение по памяти/ядрам.
 - `public/js/texture-worker.js` — Worker для фонового скачивания/декодирования/
@@ -360,8 +360,9 @@ powershell -NoProfile -Command "[Console]::OutputEncoding=[System.Text.Encoding]
   Для скрытности в лесу добавлены `isUnitInForest`/`canTeamSeeUnit` в
   `shared/world.js`: вражеские юниты в лесу не рисуются (WebGL/2D), не видны на
   миникарте/healthbar-ах, не выбираются кликом и не наводятся ИИ/башнями/
-  автоатакой; свои юниты в лесу видны, а перекрывающие их деревья рисуются с
-  alpha 0.3 (`findOccludingTrees`). Деревья не путать с фермой: ферма всегда
+  автоатакой; свои и союзные юниты по команде в лесу и у кромки леса видны, а
+  перекрывающие их деревья рисуются с alpha 0.6 (`findOccludingTrees`,
+  `canTeamSeeUnit`). Деревья не путать с фермой: ферма всегда
   непрозрачна. Здания ставятся минимум в 1 клетке от воды (включая
   стартовые, `addPrebuilt` при необходимости сдвигает их на сухое место).
 - m62: `createImageBitmap` с уменьшением перенесён в Worker

@@ -509,6 +509,57 @@ h1 {
   font-size: 10px;
 }
 
+.cmd.tech-btn {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: min(250px, 100%);
+  text-align: left;
+}
+
+.cmd.tech-btn .tech-order {
+  position: absolute;
+  top: -6px;
+  left: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--gold);
+  color: #1a1d14;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.cmd.tech-btn.is-queued:disabled {
+  opacity: 0.8;
+}
+
+.cmd.tech-btn .tech-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cmd.tech-btn .tech-cost,
+.cmd.tech-btn .tech-desc {
+  margin-left: 0;
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: normal;
+}
+
+.cmd.tech-btn .tech-desc {
+  color: #c8bd9f;
+}
+
 .cmd-cancel {
   border-color: rgba(199, 106, 86, 0.55);
   color: #e2a396;
@@ -1263,7 +1314,13 @@ h1 {
 
 .organizer-manual-row {
   justify-content: space-between;
+  flex-wrap: wrap;
   margin-top: 1px;
+}
+
+.organizer-defend-row .organizer-name {
+  min-width: 0;
+  line-height: 1.15;
 }
 
 .organizer-auto-btn {

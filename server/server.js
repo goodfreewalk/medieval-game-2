@@ -126,7 +126,10 @@ function serializeWorld(world) {
       ...player,
       resources: { ...player.resources },
       techs: { ...player.techs },
-      research: player.research ? { ...player.research } : null
+      research: player.research ? { ...player.research } : null,
+      researchQueue: Array.isArray(player.researchQueue)
+        ? [...player.researchQueue]
+        : []
     })),
     deposits: world.deposits || [],
     effects: world.effects.map((effect) => ({ ...effect })),
@@ -174,7 +177,10 @@ function deserializeWorld(data) {
       ...player,
       resources: { ...player.resources },
       techs: { ...player.techs },
-      research: player.research ? { ...player.research } : null
+      research: player.research ? { ...player.research } : null,
+      researchQueue: Array.isArray(player.researchQueue)
+        ? [...player.researchQueue]
+        : []
     })),
     effects: data.effects ? data.effects.map((effect) => ({ ...effect })) : [],
     ai: Array.isArray(data.ai) ? data.ai.map((ai) => ({ ...ai })) : null,
@@ -664,6 +670,9 @@ function snapshotMessage(room, fullResources = false) {
       resources: { ...player.resources },
       techs: { ...player.techs },
       research: player.research ? { ...player.research } : null,
+      researchQueue: Array.isArray(player.researchQueue)
+        ? [...player.researchQueue]
+        : [],
       marketCooldown: player.marketCooldown || 0,
       age: player.age || 0,
       helpers: player.bot ? player.helpers || null : ensureHelpers(player)
@@ -684,6 +693,7 @@ function snapshotMessage(room, fullResources = false) {
         carryType: unit.carryType,
         hidden: Boolean(unit.hidden),
         manual: Boolean(unit.manual),
+        defendOrder: unit.defendOrder ? { ...unit.defendOrder } : null,
         task: unit.task?.type || null,
         taskPhase: unit.task?.phase || null,
         gatherNodeId: unit.task?.type === "gather" ? unit.task.resourceId : null,
@@ -1307,6 +1317,16 @@ function commandableUnits(world, player, unitIds) {
   );
 }
 
+// Управление союзными войсками — только ручное: приказ союзника переводит
+// бойца в ручной режим и выводит его из-под военачальника владельца.
+function markAllyManualOrder(world, player, units) {
+  for (const unit of units) {
+    if (!unit || unit.owner === player.slot) continue;
+    unit.manual = true;
+    unit.warlordDefense = false;
+  }
+}
+
 function applyCommand(room, player, command) {
   const world = room.world;
   if (!world || !command || typeof command.action !== "string") return;
@@ -1316,6 +1336,7 @@ function applyCommand(room, player, command) {
     const ty = command.ty | 0;
     if (tx < 0 || ty < 0 || tx >= world.map.width || ty >= world.map.height) return;
     const units = commandableUnits(world, player, command.unitIds);
+    markAllyManualOrder(world, player, units);
     issueMove(world, units.map((unit) => unit.id), tx, ty);
     return;
   }
@@ -1325,6 +1346,7 @@ function applyCommand(room, player, command) {
       (unit) => unit.type === "villager"
     );
     if (units.length === 0 || !Number.isInteger(command.resourceId)) return;
+    markAllyManualOrder(world, player, units);
     issueGather(world, units.map((unit) => unit.id), command.resourceId);
     return;
   }
@@ -1337,6 +1359,7 @@ function applyCommand(room, player, command) {
       (unit) => unit.type === "villager" && unit.task?.type !== "build"
     );
     if (units.length === 0) return;
+    markAllyManualOrder(world, player, units);
     issueBuild(world, units.map((unit) => unit.id), building.id);
     return;
   }
@@ -1345,6 +1368,7 @@ function applyCommand(room, player, command) {
     const targetKind = command.targetKind === "building" ? "building" : "unit";
     if (!Number.isInteger(command.targetId)) return;
     const units = commandableUnits(world, player, command.unitIds);
+    markAllyManualOrder(world, player, units);
     issueAttack(world, units.map((unit) => unit.id), targetKind, command.targetId);
     return;
   }
@@ -1528,6 +1552,7 @@ function applyCommand(room, player, command) {
     const ty = command.ty | 0;
     const building = placeBuilding(world, owner, command.kind, tx, ty);
     if (!building) return;
+    markAllyManualOrder(world, player, units);
     issueBuild(world, units.map((unit) => unit.id), building.id);
   }
 }

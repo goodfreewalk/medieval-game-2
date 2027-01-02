@@ -651,6 +651,7 @@ function createRaiderPlayer() {
     resources: { food: 0, wood: 0, gold: 0, stone: 0, iron: 0 },
     techs: Object.fromEntries(Object.keys(TECH_DEFS).map((tech) => [tech, false])),
     research: null,
+    researchQueue: [],
     marketCooldown: 0,
     age: 0,
     helpers: null
@@ -725,6 +726,7 @@ export function initRaids(world, options = {}) {
     player.techs.mining = true;
     player.techs.farming = true;
     player.research = null;
+    player.researchQueue = [];
   }
   return world.raids;
 }
@@ -1061,6 +1063,7 @@ export function createDemoWorld(map, options = {}) {
       },
       techs: Object.fromEntries(Object.keys(TECH_DEFS).map((tech) => [tech, false])),
       research: null,
+      researchQueue: [],
       marketCooldown: 0,
       age: 0,
       helpers: createHelperSettings()
@@ -1460,11 +1463,18 @@ export function hasTech(world, owner, tech) {
   return Boolean(getPlayer(world, owner)?.techs?.[tech]);
 }
 
-export function techRequirementsMet(world, owner, tech) {
+export function techRequirementsMet(world, owner, tech, includePending = false) {
   const player = getPlayer(world, owner);
   const def = TECH_DEFS[tech];
   if (!player || !def) return false;
-  if (def.requires && !player.techs[def.requires]) return false;
+  if (def.requires && !player.techs[def.requires]) {
+    const pending =
+      includePending &&
+      (player.research?.tech === def.requires ||
+        (Array.isArray(player.researchQueue) &&
+          player.researchQueue.includes(def.requires)));
+    if (!pending) return false;
+  }
 
   if (tech === "castleAge") {
     const count = (kind) =>
@@ -1486,8 +1496,11 @@ export function techRequirementsMet(world, owner, tech) {
 export function queueResearch(world, owner, tech) {
   const player = getPlayer(world, owner);
   const def = TECH_DEFS[tech];
-  if (!player || !def || player.techs[tech] || player.research) return false;
-  if (!techRequirementsMet(world, owner, tech)) return false;
+  if (!player || !def || player.techs[tech]) return false;
+  if (player.research?.tech === tech) return false;
+  if (!Array.isArray(player.researchQueue)) player.researchQueue = [];
+  if (player.researchQueue.includes(tech)) return false;
+  if (!techRequirementsMet(world, owner, tech, true)) return false;
   if (def.building) {
     const hasBuilding = world.buildings.some(
       (building) =>
@@ -1499,7 +1512,11 @@ export function queueResearch(world, owner, tech) {
   }
   if (!canAfford(world, owner, def.cost)) return false;
   if (!spend(world, owner, def.cost)) return false;
-  player.research = { tech, remaining: def.time };
+  if (!player.research) {
+    player.research = { tech, remaining: def.time };
+  } else {
+    player.researchQueue.push(tech);
+  }
   return true;
 }
 
@@ -1566,8 +1583,27 @@ export function canCommandUnit(world, owner, unit) {
   return Boolean(getPlayer(world, unit.owner)?.allowAllyControl);
 }
 
+function startNextResearch(player) {
+  if (!Array.isArray(player.researchQueue)) player.researchQueue = [];
+  while (player.researchQueue.length > 0) {
+    const tech = player.researchQueue.shift();
+    const def = TECH_DEFS[tech];
+    if (!tech || !def || player.techs[tech]) continue;
+    player.research = { tech, remaining: def.time };
+    return;
+  }
+  player.research = null;
+}
+
 function tickResearch(world) {
   for (const player of world.players) {
+    if (
+      !player.research &&
+      Array.isArray(player.researchQueue) &&
+      player.researchQueue.length > 0
+    ) {
+      startNextResearch(player);
+    }
     if (!player.research) continue;
     player.research.remaining -= 1;
     if (player.research.remaining <= 0) {
@@ -1575,6 +1611,7 @@ function tickResearch(world) {
       player.techs[tech] = true;
       if (TECH_DEFS[tech]?.age) player.age = TECH_DEFS[tech].age;
       player.research = null;
+      startNextResearch(player);
     }
   }
 }
@@ -3562,18 +3599,28 @@ export function unitCombatPower(world, unit) {
 export function warlordCounts(world, owner) {
   let total = 0;
   let manual = 0;
+  let defenders = 0;
   for (const unit of world.units) {
     if (unit.owner !== owner || !isMilitaryUnit(unit)) continue;
     total++;
+    // Обороняющие объекты бойцы — отдельная категория, не входят в ручные.
+    if (unit.defendOrder) {
+      defenders++;
+      continue;
+    }
     if (unit.manual) manual++;
   }
-  return { total, manual, auto: total - manual };
+  return { total, manual, defenders, auto: total - manual - defenders };
 }
 
 function warlordPickForManual(world, owner) {
   const candidates = world.units
     .filter(
-      (unit) => unit.owner === owner && isMilitaryUnit(unit) && !unit.manual
+      (unit) =>
+        unit.owner === owner &&
+        isMilitaryUnit(unit) &&
+        !unit.manual &&
+        !unit.defendOrder
     )
     .sort((first, second) => {
       const firstBusy = first.task || first.path.length > 0 ? 1 : 0;
@@ -3584,18 +3631,33 @@ function warlordPickForManual(world, owner) {
 }
 
 function warlordPickManualToRelease(world, owner) {
-  const rank = (unit) => {
-    if (unit.defendOrder) return 0; // сначала снимаем с обороны
-    return unit.task || unit.path.length > 0 ? 2 : 1;
-  };
+  const rank = (unit) => (unit.task || unit.path.length > 0 ? 1 : 0);
   const candidates = world.units
     .filter(
-      (unit) => unit.owner === owner && isMilitaryUnit(unit) && unit.manual
+      (unit) =>
+        unit.owner === owner &&
+        isMilitaryUnit(unit) &&
+        unit.manual &&
+        !unit.defendOrder
     )
     .sort(
       (first, second) =>
         rank(first) - rank(second) || first.id - second.id
     );
+  return candidates[0] || null;
+}
+
+function warlordPickDefenderToRelease(world, owner) {
+  const candidates = world.units
+    .filter(
+      (unit) =>
+        unit.owner === owner && isMilitaryUnit(unit) && Boolean(unit.defendOrder)
+    )
+    .sort((first, second) => {
+      const firstBusy = first.task || first.path.length > 0 ? 1 : 0;
+      const secondBusy = second.task || second.path.length > 0 ? 1 : 0;
+      return firstBusy - secondBusy || second.id - first.id;
+    });
   return candidates[0] || null;
 }
 
@@ -3619,7 +3681,8 @@ function warlordSetAllManual(world, owner, manual) {
 
 export function warlordSetManualCount(world, owner, target) {
   const counts = warlordCounts(world, owner);
-  const goal = Math.max(0, Math.min(counts.total, Math.floor(Number(target) || 0)));
+  const maxManual = Math.max(0, counts.total - counts.defenders);
+  const goal = Math.max(0, Math.min(maxManual, Math.floor(Number(target) || 0)));
   let changed = 0;
   if (goal > counts.manual) {
     for (let index = counts.manual; index < goal; index++) {
@@ -3638,7 +3701,6 @@ export function warlordSetManualCount(world, owner, target) {
     for (let index = counts.manual; index > goal; index--) {
       const unit = warlordPickManualToRelease(world, owner);
       if (!unit) break;
-      // Снимаем с обороны (если стоял на ней) и возвращаем военачальнику.
       clearPlayerOrders(unit);
       unit.manual = false;
       unit.warlordDefense = false;
@@ -3648,6 +3710,30 @@ export function warlordSetManualCount(world, owner, target) {
       unit.moveCharge = 0;
       changed++;
     }
+  }
+  return changed;
+}
+
+// Снимает обороняющихся бойцов с обороны и возвращает их военачальнику.
+export function warlordSetDefenderCount(world, owner, target) {
+  const counts = warlordCounts(world, owner);
+  const goal = Math.max(
+    0,
+    Math.min(counts.defenders, Math.floor(Number(target) || 0))
+  );
+  let changed = 0;
+  for (let index = counts.defenders; index > goal; index--) {
+    const unit = warlordPickDefenderToRelease(world, owner);
+    if (!unit) break;
+    clearPlayerOrders(unit);
+    unit.manual = false;
+    unit.warlordDefense = false;
+    unit.task = null;
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+    unit.hidden = false;
+    changed++;
   }
   return changed;
 }
@@ -3935,7 +4021,13 @@ function tickWarlord(world, player) {
   };
 
   const army = world.units
-    .filter((unit) => unit.owner === player.id && isMilitaryUnit(unit) && !unit.manual)
+    .filter(
+      (unit) =>
+        unit.owner === player.id &&
+        isMilitaryUnit(unit) &&
+        !unit.manual &&
+        !unit.defendOrder
+    )
     .sort((first, second) => first.id - second.id);
   if (army.length === 0) return;
 
@@ -4252,6 +4344,22 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
       target = current + Math.trunc(delta);
     }
     return warlordSetManualCount(world, owner, target) > 0;
+  }
+
+  if (helper === "warlord" && action === "defenders") {
+    const payloadObject = payload || {};
+    const current = warlordCounts(world, owner).defenders;
+    let target;
+    if (payloadObject.target !== undefined && Number.isFinite(Number(payloadObject.target))) {
+      target = Number(payloadObject.target);
+    } else {
+      const delta = Number(payloadObject.delta);
+      if (!Number.isFinite(delta)) return false;
+      // Увеличивать обороняющихся «+» нельзя: цель задаётся приказом «Оборонять».
+      if (Math.trunc(delta) >= 0) return false;
+      target = current + Math.trunc(delta);
+    }
+    return warlordSetDefenderCount(world, owner, target) > 0;
   }
 
   if (helper === "organizer") {
@@ -7032,8 +7140,15 @@ export function worldChecksum(world) {
   const parts = [String(world.tick), String(world.terrainVersion)];
 
   for (const unit of world.units) {
+    const defendSignature = unit.defendOrder
+      ? `${unit.defendOrder.kind}:${
+          unit.defendOrder.buildingId ??
+          unit.defendOrder.targetId ??
+          `${unit.defendOrder.x},${unit.defendOrder.y}`
+        }`
+      : "-";
     parts.push(
-      `u${unit.id}:${unit.type}:${unit.owner}:${unit.team}:${unit.x}:${unit.y}:${unit.hp}:${unit.cooldown}:${unit.carry}:${unit.moveCharge}:${unit.manual ? 1 : 0}:${unit.task?.type || "-"}:${unit.task?.phase || "-"}:${unit.task?.targetId || "-"}`
+      `u${unit.id}:${unit.type}:${unit.owner}:${unit.team}:${unit.x}:${unit.y}:${unit.hp}:${unit.cooldown}:${unit.carry}:${unit.moveCharge}:${unit.manual ? 1 : 0}:${unit.task?.type || "-"}:${unit.task?.phase || "-"}:${unit.task?.targetId || "-"}:${defendSignature}`
     );
   }
 
@@ -7048,7 +7163,11 @@ export function worldChecksum(world) {
       .map((tech) => (player.techs?.[tech] ? 1 : 0))
       .join("");
     parts.push(
-      `p${player.id}:${player.team}:${player.color}:${player.resources.food}:${player.resources.wood}:${player.resources.gold}:${player.resources.stone}:${player.resources.iron}:${techSignature}:${player.research?.tech || "-"}:${player.research?.remaining || 0}:${player.allowAllyControl ? 1 : 0}:${player.marketCooldown || 0}:${player.age || 0}`
+      `p${player.id}:${player.team}:${player.color}:${player.resources.food}:${player.resources.wood}:${player.resources.gold}:${player.resources.stone}:${player.resources.iron}:${techSignature}:${player.research?.tech || "-"}:${player.research?.remaining || 0}:${
+        Array.isArray(player.researchQueue) && player.researchQueue.length > 0
+          ? player.researchQueue.join(",")
+          : "-"
+      }:${player.allowAllyControl ? 1 : 0}:${player.marketCooldown || 0}:${player.age || 0}`
     );
   }
 

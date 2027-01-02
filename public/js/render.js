@@ -2090,20 +2090,43 @@ function findOccludingBuildings(world, offsetX, viewerTeam = null) {
   return occluding;
 }
 
-// Деревья, которые перекрывают своих юнитов, стоящих в лесу: такие деревья
-// рисуются полупрозрачными (как здания), а свои войска остаются видны.
+// Юнит в лесу или у его кромки: кроны рядом с ним могут перекрывать спрайт.
+function isUnitAtForest(world, unit) {
+  if (isUnitInForest(world, unit)) return true;
+  const tx = Math.floor(unit.x / SUB);
+  const ty = Math.floor(unit.y / SUB);
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const x = tx + dx;
+      const y = ty + dy;
+      if (x < 0 || y < 0 || x >= world.map.width || y >= world.map.height) {
+        continue;
+      }
+      if (world.map.tiles[y * world.map.width + x] === TERRAIN.FOREST) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Деревья, которые перекрывают своих и союзных юнитов в лесу: такие деревья
+// рисуются полупрозрачными (как здания), а дружественные войска остаются видны.
 function findOccludingTrees(world, offsetX, viewerTeam = null) {
   const occluding = new Set();
   if (viewerTeam === null || viewerTeam === undefined || viewerTeam < 0) {
     return occluding;
   }
-  const ownForestUnits = [];
+  const friendlyForestUnits = [];
   for (const unit of world.units) {
-    if (unit.hidden || unit.team !== viewerTeam) continue;
-    if (!isUnitInForest(world, unit)) continue;
+    if (unit.hidden) continue;
+    // Свои и союзники по команде видны сквозь лес; врагов не подсвечиваем.
+    if (!canTeamSeeUnit(world, unit, viewerTeam)) continue;
+    if (unit.team !== viewerTeam) continue;
+    if (!isUnitAtForest(world, unit)) continue;
     const point = tileToProjected(unit.x / SUB, unit.y / SUB);
     const mounted = MOUNTED_SET.has(unit.type);
-    ownForestUnits.push({
+    friendlyForestUnits.push({
       x: point.x + offsetX,
       y: point.y,
       top: point.y - (mounted ? 50 : 34),
@@ -2111,7 +2134,7 @@ function findOccludingTrees(world, offsetX, viewerTeam = null) {
       depth: (unit.x + unit.y) / SUB
     });
   }
-  if (ownForestUnits.length === 0) return occluding;
+  if (friendlyForestUnits.length === 0) return occluding;
 
   const box = getArtBox("resource/tree");
   const aspect = box ? box.cw / box.ch : 0.75;
@@ -2129,7 +2152,7 @@ function findOccludingTrees(world, offsetX, viewerTeam = null) {
     const minY = baseY - height;
     const maxY = baseY;
     const depth = node.tx + node.ty + 0.5;
-    for (const unit of ownForestUnits) {
+    for (const unit of friendlyForestUnits) {
       if (unit.depth > depth + 0.75) continue;
       if (
         unit.x >= minX &&

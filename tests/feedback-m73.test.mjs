@@ -260,7 +260,8 @@ test("m73: «Оборонять» переводит воина в ручные,
   assert.ok(issueDefend(world, [first.id], { kind: "point", x: 20, y: 20 }));
   assert.equal(first.manual, true, "обороняющий воин становится ручным");
   assert.equal(second.manual, false);
-  assert.equal(warlordCounts(world, 0).manual, 1);
+  assert.equal(warlordCounts(world, 0).manual, 0, "оборона не входит в ручные");
+  assert.equal(warlordCounts(world, 0).defenders, 1);
   assert.ok(first.defendOrder);
   // Военачальник не должен перехватывать ручного защитника.
   world.tick = 20;
@@ -268,11 +269,15 @@ test("m73: «Оборонять» переводит воина в ручные,
   assert.ok(first.defendOrder, "приказ обороны сохраняется");
   assert.equal(first.manual, true);
 
-  // Уменьшение ручных через «−» снимает с обороны и возвращает военачальнику.
-  assert.equal(warlordSetManualCount(world, 0, 0), 1);
+  // Уменьшение ручных не снимает с обороны.
+  assert.equal(warlordSetManualCount(world, 0, 0), 0);
+  assert.ok(first.defendOrder);
+  // Отдельная кнопка «−» у войск на обороне снимает с обороны и возвращает военачальнику.
+  assert.ok(applyHelperCommand(world, 0, "warlord", "defenders", { delta: -1 }));
   assert.equal(first.manual, false);
   assert.equal(first.defendOrder, null, "снят с обороны");
   assert.equal(warlordCounts(world, 0).manual, 0);
+  assert.equal(warlordCounts(world, 0).defenders, 0);
   assert.equal(first.manual || second.manual, false);
   world.tick = 30;
   tickWorld(world);
