@@ -194,9 +194,9 @@ test("m75: технология с незавершённой предпосыл
 test("m75: союзные юниты в лесу видны своей команде, враги — нет", () => {
   const { map, world } = blankGrassWorld(7, {
     seats: [
-      { id: 0, team: 1, allowAllyControl: true },
-      { id: 1, team: 1, allowAllyControl: true },
-      { id: 2, team: 2, allowAllyControl: false }
+      { id: 0, team: 1 },
+      { id: 1, team: 1 },
+      { id: 2, team: 2 }
     ]
   });
   const forest = { x: 20, y: 20 };
@@ -209,16 +209,17 @@ test("m75: союзные юниты в лесу видны своей кома�
   assert.equal(canTeamSeeUnit(world, own, 1), true);
   assert.equal(canTeamSeeUnit(world, ally, 1), true, "союзник виден как свой");
   assert.equal(canTeamSeeUnit(world, enemy, 1), false, "враг в лесу скрыт");
-  assert.equal(canCommandUnit(world, 0, ally), true, "союзное управление разрешено");
+  assert.equal(canCommandUnit(world, 0, ally), false, "союзные войска не управляются другим игроком");
+  assert.equal(canCommandUnit(world, 1, ally), true, "владелец управляет своим юнитом");
   assert.equal(canCommandUnit(world, 2, ally), false, "враг не управляет союзником");
 });
 
 test("m75: военачальник управляет только своими войсками, не союзными", () => {
   const { world } = blankGrassWorld(7, {
     seats: [
-      { id: 0, team: 1, allowAllyControl: true },
-      { id: 1, team: 1, allowAllyControl: false },
-      { id: 2, team: 2, allowAllyControl: false }
+      { id: 0, team: 1 },
+      { id: 1, team: 1 },
+      { id: 2, team: 2 }
     ]
   });
   const ownerUnit = spawnUnit(world, "militia", 0, 10, 10);

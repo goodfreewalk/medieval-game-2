@@ -161,7 +161,6 @@ export class OnlineMatch {
       bot: Boolean(player.bot),
       raider: Boolean(player.raider),
       difficulty: player.difficulty || "medium",
-      allowAllyControl: Boolean(player.allowAllyControl),
       resources: { ...player.resources },
       techs: { ...(player.techs || { mining: false, farming: false }) },
       research: player.research ? { ...player.research } : null,

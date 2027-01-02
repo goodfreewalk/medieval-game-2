@@ -574,6 +574,22 @@ function findAdjacentTile(world, tx, ty, w, h, preferredIndex = 0) {
   return candidates[preferredIndex % candidates.length];
 }
 
+// Перебирает соседние клетки здания/ресурса, пока не найдёт достижимую по
+// пути (здание может быть окружено другими постройками).
+function findReachableAdjacentTile(world, unit, tx, ty, w, h, preferredIndex = 0) {
+  const candidates = perimeterTiles(tx, ty, w, h).filter(
+    (tile) =>
+      isTileWalkable(world, tile.x, tile.y) &&
+      unitCountAtTile(world, tile.x, tile.y) < MAX_UNITS_PER_TILE
+  );
+  if (candidates.length === 0) return null;
+  for (let offset = 0; offset < candidates.length; offset++) {
+    const tile = candidates[(preferredIndex + offset) % candidates.length];
+    if (moveUnitTo(world, unit, tile.x, tile.y)) return tile;
+  }
+  return null;
+}
+
 export function createEmptyWorld(map) {
   return {
     map,
@@ -651,8 +667,7 @@ function normalizeSeats(options) {
         color: seat.color || defaultColorForSeat(index),
         name: seat.name || `Игрок ${index + 1}`,
         bot: Boolean(seat.bot),
-        difficulty: seat.difficulty || "medium",
-        allowAllyControl: Boolean(seat.allowAllyControl)
+        difficulty: seat.difficulty || "medium"
       }))
       .sort((first, second) => first.id - second.id);
   }
@@ -664,8 +679,7 @@ function normalizeSeats(options) {
       color: defaultColorForSeat(0),
       name: "Игрок 1",
       bot: false,
-      difficulty: "medium",
-      allowAllyControl: false
+      difficulty: "medium"
     },
     {
       id: 1,
@@ -673,8 +687,7 @@ function normalizeSeats(options) {
       color: defaultColorForSeat(1),
       name: "Противник",
       bot: Boolean(options.ai),
-      difficulty: options.aiDifficulty || "medium",
-      allowAllyControl: false
+      difficulty: options.aiDifficulty || "medium"
     }
   ];
 }
@@ -688,7 +701,6 @@ function createRaiderPlayer() {
     bot: true,
     raider: true,
     difficulty: "medium",
-    allowAllyControl: false,
     resources: { food: 0, wood: 0, gold: 0, stone: 0, iron: 0 },
     techs: Object.fromEntries(Object.keys(TECH_DEFS).map((tech) => [tech, false])),
     research: null,
@@ -1095,7 +1107,6 @@ export function createDemoWorld(map, options = {}) {
       name: seat.name,
       bot: seat.bot,
       difficulty: seat.difficulty,
-      allowAllyControl: seat.allowAllyControl,
       resources: {
         food: 200 * playerMultiplier,
         wood: 200 * playerMultiplier,
@@ -1568,6 +1579,35 @@ export function queueResearch(world, owner, tech) {
   return true;
 }
 
+// Отмена изучения технологии: возвращает стоимость и пересчитывает очередь
+// (если отменили текущую — сразу запускается следующая из очереди).
+export function cancelResearch(world, owner, tech) {
+  const player = getPlayer(world, owner);
+  const def = TECH_DEFS[tech];
+  if (!player || !def) return false;
+  const refund = () => {
+    for (const [key, value] of Object.entries(def.cost || {})) {
+      if (player.resources[key] === undefined) continue;
+      player.resources[key] += value;
+    }
+  };
+  if (player.research?.tech === tech) {
+    refund();
+    player.research = null;
+    startNextResearch(player);
+    return true;
+  }
+  if (Array.isArray(player.researchQueue)) {
+    const index = player.researchQueue.indexOf(tech);
+    if (index >= 0) {
+      player.researchQueue.splice(index, 1);
+      refund();
+      return true;
+    }
+  }
+  return false;
+}
+
 export function tradeAtMarket(world, owner, marketId, resource, direction, lots = 1) {
   const player = getPlayer(world, owner);
   const market = buildingById(world, marketId);
@@ -1673,10 +1713,8 @@ export function isAllied(world, firstOwner, secondOwner) {
 }
 
 export function canCommandUnit(world, owner, unit) {
-  if (!unit) return false;
-  if (unit.owner === owner) return true;
-  if (!isAllied(world, owner, unit.owner)) return false;
-  return Boolean(getPlayer(world, unit.owner)?.allowAllyControl);
+  // Союзные войска видны, но управлять ими другой игрок не может.
+  return Boolean(unit && unit.owner === owner);
 }
 
 function startNextResearch(player) {
@@ -1891,36 +1929,53 @@ function respectsOreSpacing(world, tx, ty, def) {
   return true;
 }
 
-export function canPlaceBuilding(world, kind, tx, ty, owner = 0) {
+// Причина, по которой здание нельзя поставить в клетке (null — можно).
+export function buildingPlacementBlocker(world, kind, tx, ty, owner = 0) {
   const def = BUILDING_DEFS[kind];
-  if (!def) return false;
+  if (!def) return "invalid";
+  if (
+    tx < 0 ||
+    ty < 0 ||
+    tx + def.w > world.map.width ||
+    ty + def.h > world.map.height
+  ) {
+    return "outside";
+  }
   const player = getPlayer(world, owner);
-  if (def.requiresAge && (player?.age || 0) < def.requiresAge) return false;
-  if (def.requiresTech && !hasTech(world, owner, def.requiresTech)) return false;
-  if (!respectsBuildingSpacing(world, kind, tx, ty, def)) return false;
-  if (!respectsEnemyTownSpacing(world, tx, ty, def, owner)) return false;
-  if (!respectsTowerSpacing(world, tx, ty, def)) return false;
-  if (!respectsWaterSpacing(world, tx, ty, def)) return false;
-
+  if (def.requiresAge && (player?.age || 0) < def.requiresAge) return "age";
+  if (def.requiresTech && !hasTech(world, owner, def.requiresTech)) return "tech";
   if (kind === "mine") {
     const node = resourceAt(world, tx, ty);
-    if (!node) return false;
-    if (node.type !== "gold" && node.type !== "iron" && node.type !== "stone") return false;
-    if (node.source === "mine") return false;
-    if (buildingAtTile(world, tx, ty)) return false;
-    return Boolean(planUnitRelocation(world, owner, tx, ty, def));
+    if (!node) return "mineNoResource";
+    if (node.type !== "gold" && node.type !== "iron" && node.type !== "stone") {
+      return "mineWrongResource";
+    }
+    if (node.source === "mine") return "mineExists";
+    if (buildingAtTile(world, tx, ty)) return "occupied";
+  }
+  if (!respectsEnemyTownSpacing(world, tx, ty, def, owner)) return "enemyTown";
+  if (!respectsTowerSpacing(world, tx, ty, def)) return "towerSpacing";
+  if (!respectsBuildingSpacing(world, kind, tx, ty, def)) return "spacing";
+  if (!respectsWaterSpacing(world, tx, ty, def)) return "water";
+
+  if (kind === "mine") {
+    return planUnitRelocation(world, owner, tx, ty, def) ? null : "blocked";
   }
 
-  if (!respectsOreSpacing(world, tx, ty, def)) return false;
+  if (!respectsOreSpacing(world, tx, ty, def)) return "oreSpacing";
 
   for (let y = ty; y < ty + def.h; y++) {
     for (let x = tx; x < tx + def.w; x++) {
-      if (!isTileWalkable(world, x, y)) return false;
-      if (resourceAt(world, x, y)) return false;
+      if (!isTileWalkable(world, x, y)) return "notWalkable";
+      if (resourceAt(world, x, y)) return "resource";
     }
   }
 
-  return Boolean(planUnitRelocation(world, owner, tx, ty, def));
+  return planUnitRelocation(world, owner, tx, ty, def) ? null : "blocked";
+}
+
+export function canPlaceBuilding(world, kind, tx, ty, owner = 0) {
+  return buildingPlacementBlocker(world, kind, tx, ty, owner) === null;
 }
 
 export function placeBuilding(world, owner, kind, tx, ty) {
@@ -2096,8 +2151,9 @@ function pathToDropOff(world, unit, type) {
   const dropOff = findDropOff(world, unit.owner, type, unit);
   if (!dropOff) return false;
 
-  const adjacent = findAdjacentTile(
+  const adjacent = findReachableAdjacentTile(
     world,
+    unit,
     dropOff.tx,
     dropOff.ty,
     dropOff.w,
@@ -2105,7 +2161,6 @@ function pathToDropOff(world, unit, type) {
     unit.id
   );
   if (!adjacent) return false;
-  if (!moveUnitTo(world, unit, adjacent.x, adjacent.y)) return false;
 
   if (unit.task) unit.task.dropOffId = dropOff.id;
   return true;
@@ -2135,9 +2190,17 @@ function pathToResource(world, unit, node, preferredIndex = 0) {
       return moveUnitTo(world, unit, target.x, target.y);
     }
   }
-  const adjacent = findAdjacentTile(world, node.tx, node.ty, 1, 1, preferredIndex);
-  if (!adjacent) return false;
-  return moveUnitTo(world, unit, adjacent.x, adjacent.y);
+  return Boolean(
+    findReachableAdjacentTile(
+      world,
+      unit,
+      node.tx,
+      node.ty,
+      1,
+      1,
+      preferredIndex
+    )
+  );
 }
 
 function isAdjacentToResource(unit, node) {
@@ -5221,13 +5284,28 @@ function pathToAttackTarget(world, unit, target, targetKind) {
     ) {
       return true;
     }
-    adjacent = findAdjacentTile(world, tile.x, tile.y, 1, 1, unit.id);
+    adjacent = findReachableAdjacentTile(
+      world,
+      unit,
+      tile.x,
+      tile.y,
+      1,
+      1,
+      unit.id
+    );
   } else {
-    adjacent = findAdjacentTile(world, target.tx, target.ty, target.w, target.h, unit.id);
+    adjacent = findReachableAdjacentTile(
+      world,
+      unit,
+      target.tx,
+      target.ty,
+      target.w,
+      target.h,
+      unit.id
+    );
   }
 
-  if (!adjacent) return false;
-  return moveUnitTo(world, unit, adjacent.x, adjacent.y);
+  return Boolean(adjacent);
 }
 
 function addEffect(world, type, x1, y1, x2, y2) {
@@ -7239,15 +7317,16 @@ function tickBuildTask(world, unit) {
       return;
     }
 
-    const adjacent = findAdjacentTile(
+    const adjacent = findReachableAdjacentTile(
       world,
+      unit,
       building.tx,
       building.ty,
       building.w,
       building.h,
       unit.id
     );
-    if (!adjacent || !moveUnitTo(world, unit, adjacent.x, adjacent.y)) {
+    if (!adjacent) {
       unit.task = null;
     }
   }
@@ -7596,9 +7675,18 @@ function moveUnits(world) {
     }
     if (unit.path.length === 0) {
       unit.moveCharge = 0;
+      unit.stuckTicks = 0;
+      unit.pathNoProgressTicks = 0;
       continue;
     }
 
+    const startX = unit.x;
+    const startY = unit.y;
+    const startIndex = unit.pathIndex;
+    const startWaypoint = unit.path[unit.pathIndex] || null;
+    const startDistance = startWaypoint
+      ? Math.abs(startWaypoint.x - startX) + Math.abs(startWaypoint.y - startY)
+      : 0;
     const tile = unitTile(unit);
     const factor = terrainSpeedPercent(world, tile.x, tile.y);
     const speed = UNIT_DEFS[unit.type]?.speed ?? 20;
@@ -7689,6 +7777,61 @@ function moveUnits(world) {
       unit.path = [];
       unit.pathIndex = 0;
       unit.moveCharge = 0;
+      unit.stuckTicks = 0;
+      unit.pathNoProgressTicks = 0;
+      continue;
+    }
+
+    // Защита от застревания и кружения у зданий/углов: если юнит не
+    // продвигается к текущей точке маршрута, выравниваем его по центру
+    // клетки и перестраиваем путь (задача сама запросит новый маршрут).
+    const waypoint = unit.path[unit.pathIndex] || null;
+    let progressed = unit.x !== startX || unit.y !== startY;
+    if (progressed && waypoint && startWaypoint === waypoint) {
+      const distance =
+        Math.abs(waypoint.x - unit.x) + Math.abs(waypoint.y - unit.y);
+      progressed = distance < startDistance || unit.pathIndex > startIndex;
+    }
+    if (progressed) {
+      unit.stuckTicks = 0;
+      unit.pathNoProgressTicks = 0;
+      continue;
+    }
+    unit.stuckTicks = (unit.stuckTicks || 0) + 1;
+    unit.pathNoProgressTicks = (unit.pathNoProgressTicks || 0) + 1;
+    if (unit.stuckTicks < 8 && unit.pathNoProgressTicks < 14) continue;
+
+    unit.stuckTicks = 0;
+    unit.pathNoProgressTicks = 0;
+    const stalledTile = unitTile(unit);
+    const centerX = stalledTile.x * SUB + SUB / 2;
+    const centerY = stalledTile.y * SUB + SUB / 2;
+    if (canStand(world, centerX, centerY, unit)) {
+      unit.x = centerX;
+      unit.y = centerY;
+    }
+    const finalPoint = unit.path[unit.path.length - 1];
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.moveCharge = 0;
+    if (unit.task?.type === "build") {
+      unit.task.phase = "toBuild";
+    } else if (unit.task?.type === "gather" || unit.task?.type === "attack") {
+      // tickGatherTask / tickCombat перестроят маршрут в этом же тике.
+    } else if (finalPoint) {
+      const tx = Math.floor(finalPoint.x / SUB);
+      const ty = Math.floor(finalPoint.y / SUB);
+      if (!moveUnitTo(world, unit, tx, ty)) {
+        const goal = findNearestWalkable(
+          world.map.width,
+          world.map.height,
+          (x, y) => isTileWalkable(world, x, y),
+          tx,
+          ty,
+          10
+        );
+        if (goal) moveUnitTo(world, unit, goal.x, goal.y);
+      }
     }
   }
 }
@@ -7790,7 +7933,7 @@ export function worldChecksum(world) {
         Array.isArray(player.researchQueue) && player.researchQueue.length > 0
           ? player.researchQueue.join(",")
           : "-"
-      }:${player.allowAllyControl ? 1 : 0}:${player.marketCooldown || 0}:${marketSignature}:${player.age || 0}`
+      }:${player.marketCooldown || 0}:${marketSignature}:${player.age || 0}`
     );
   }
 

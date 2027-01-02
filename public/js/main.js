@@ -13,10 +13,12 @@ import {
   tickWorld,
   placeBuilding,
   canPlaceBuilding,
+  buildingPlacementBlocker,
   canAfford,
   canCommandUnit,
   queueUnit,
   cancelQueueUnit,
+  cancelResearch,
   getResources,
   getPopulation,
   getPopulationCap,
@@ -284,12 +286,31 @@ let pendingReturn = null;
 let offlineMenuTimer = null;
 let helperMenuOpen = null;
 let lastHelperHtml = "";
+let menuDismissedUntil = 0;
 let organizerAutoFeedbackUntil = 0;
 let organizerAutoFeedbackTimer = null;
 let loadingState = null;
 
 onlineSession = loadOnlineSession();
 playerNameInput.value = localStorage.getItem(PLAYER_NAME_KEY) || "";
+if (onlineSession) {
+  const existingCard = readReturnCard();
+  if (!existingCard || existingCard.roomCode !== onlineSession.roomCode) {
+    saveReturnCard({
+      roomCode: onlineSession.roomCode,
+      seatToken: onlineSession.seatToken,
+      seat: onlineSession.seat ?? null,
+      team: onlineSession.team ?? null,
+      mapName: onlineSession.mapName || onlineSession.roomCode,
+      name:
+        onlineSession.name ||
+        playerNameInput.value.trim() ||
+        t("player.default"),
+      expiresAt: Date.now() + 60_000,
+      graceMs: 60_000
+    });
+  }
+}
 const resourceElements = {
   food: document.getElementById("resFood"),
   wood: document.getElementById("resWood"),
@@ -329,6 +350,10 @@ function updateBuildLine() {
 
 const input = createInput(canvas, camera, () => view, {
   onClick(point, additive, isTouch) {
+    if (menuDismissedUntil && performance.now() <= menuDismissedUntil) {
+      menuDismissedUntil = 0;
+      return;
+    }
     if (placement) {
       tryPlace(point);
       return;
@@ -505,6 +530,10 @@ const input = createInput(canvas, camera, () => view, {
   },
 
   onSelectBox(rectangle, additive) {
+    if (menuDismissedUntil && performance.now() <= menuDismissedUntil) {
+      menuDismissedUntil = 0;
+      return;
+    }
     if (placement) return;
     defendTargeting = false;
     selectedBuildingId = null;
@@ -533,6 +562,10 @@ const input = createInput(canvas, camera, () => view, {
   },
 
   onCommand(point) {
+    if (menuDismissedUntil && performance.now() <= menuDismissedUntil) {
+      menuDismissedUntil = 0;
+      return;
+    }
     if (placement) {
       cancelPlacement();
       return;
@@ -1176,6 +1209,9 @@ function optimisticApply(op) {
   if (op.kind === "research") {
     return queueResearch(world, localSeat, op.tech);
   }
+  if (op.kind === "cancelResearch") {
+    return cancelResearch(world, localSeat, op.tech);
+  }
   return false;
 }
 
@@ -1313,17 +1349,36 @@ function tryPlace(point) {
   if (!placement) return;
 
   const target = screenToWorld(point.x, point.y, camera, view, SUB);
-  const def = BUILDING_DEFS[placement.kind];
+  const kind = placement.kind;
+  const def = BUILDING_DEFS[kind];
   const owner = builderOwner();
 
-  if (
-    !canPlaceBuilding(world, placement.kind, target.tileX, target.tileY, owner) ||
-    !canAfford(world, owner, def.cost)
-  ) {
+  const lockedReason = buildLockedReason(kind, owner);
+  if (lockedReason) {
+    showToast(lockedReason);
+    return;
+  }
+  const blocker = buildingPlacementBlocker(
+    world,
+    kind,
+    target.tileX,
+    target.tileY,
+    owner
+  );
+  if (blocker) {
+    showToast(placementBlockerText(blocker, kind, owner));
+    return;
+  }
+  const cost = getBuildingCost(world, owner, kind);
+  if (!canAfford(world, owner, cost)) {
+    showToast(missingResourcesReason(cost, owner));
     return;
   }
 
-  if (!placeAtTile(placement.kind, target.tileX, target.tileY)) return;
+  if (!placeAtTile(kind, target.tileX, target.tileY)) {
+    showToast(t("reason.place.blocked"));
+    return;
+  }
 
   placement = null;
   selectedTile = null;
@@ -1336,36 +1391,43 @@ function cancelPlacement() {
 }
 
 function loadOnlineSession() {
-  try {
-    const data = JSON.parse(sessionStorage.getItem(ONLINE_SESSION_KEY));
-    if (
-      data &&
-      typeof data.roomCode === "string" &&
-      typeof data.seatToken === "string"
-    ) {
-      return data;
+  for (const storage of [sessionStorage, localStorage]) {
+    try {
+      const data = JSON.parse(storage.getItem(ONLINE_SESSION_KEY));
+      if (
+        data &&
+        typeof data.roomCode === "string" &&
+        typeof data.seatToken === "string"
+      ) {
+        return data;
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
   return null;
 }
 
 function saveOnlineSession(session) {
   onlineSession = session;
-  try {
-    sessionStorage.setItem(ONLINE_SESSION_KEY, JSON.stringify(session));
-  } catch {
-    // ignore
+  // localStorage переживает закрытие вкладки в iOS Safari (sessionStorage — нет).
+  for (const storage of [sessionStorage, localStorage]) {
+    try {
+      storage.setItem(ONLINE_SESSION_KEY, JSON.stringify(session));
+    } catch {
+      // ignore
+    }
   }
 }
 
 function clearOnlineSession() {
   onlineSession = null;
-  try {
-    sessionStorage.removeItem(ONLINE_SESSION_KEY);
-  } catch {
-    // ignore
+  for (const storage of [sessionStorage, localStorage]) {
+    try {
+      storage.removeItem(ONLINE_SESSION_KEY);
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -1377,13 +1439,13 @@ function readReturnCard() {
   }
 }
 
-function saveReturnCard(card) {
+function saveReturnCard(card, render = true) {
   try {
     localStorage.setItem(RETURN_CARD_KEY, JSON.stringify(card));
   } catch {
     // ignore
   }
-  renderCards();
+  if (render) renderCards();
 }
 
 function removeReturnCard() {
@@ -1393,6 +1455,26 @@ function removeReturnCard() {
     // ignore
   }
   renderCards();
+}
+
+// Сохраняет карточку возврата в текущем онлайн-матче: вызывается сразу при
+// старте, периодически и на pagehide/visibilitychange (iOS Safari надёжнее
+// beforeunload).
+function persistOnlineReturnCard(render = false) {
+  if (mode !== "online" || !gameStarted || isSpectator || !onlineSession) {
+    return;
+  }
+  const card = {
+    roomCode: onlineSession.roomCode,
+    seatToken: onlineSession.seatToken,
+    seat: localSeat,
+    team: localTeam,
+    mapName: onlineMapId ? mapName(onlineMapId) : onlineMapName || onlineSession.roomCode,
+    name: playerNameInput.value.trim() || t("player.default"),
+    expiresAt: Date.now() + 60_000,
+    graceMs: 60_000
+  };
+  saveReturnCard(card, render);
 }
 
 function readSaveTokens() {
@@ -1914,30 +1996,36 @@ function renderHelperMenus() {
           "helper.warlordManual",
           { n: troops.manual, total: troops.total }
         )}</span>
-        <button type="button" data-warlord-manual-delta="-1" ${
-          troops.manual <= 0 ? "disabled" : ""
-        } aria-label="${t("helper.organizerLess")}">−</button>
-        <button type="button" data-warlord-manual-delta="1" ${
-          troops.manual >= troops.total - troops.defenders ? "disabled" : ""
-        } aria-label="${t("helper.organizerMore")}">+</button>
-        <button type="button" class="organizer-pick" data-helper-action="warlord:selectManual" ${
-          troops.manual <= 0 ? "disabled" : ""
-        }>${icon("check", 12)}${t("helper.organizerSelectManual")}</button>
+        <button type="button" data-warlord-manual-delta="-1" ${disabledAttrs(
+          troops.manual <= 0,
+          t("reason.noManualUnits")
+        )} aria-label="${t("helper.organizerLess")}">−</button>
+        <button type="button" data-warlord-manual-delta="1" ${disabledAttrs(
+          troops.manual >= troops.total - troops.defenders,
+          t("reason.noMoreManual")
+        )} aria-label="${t("helper.organizerMore")}">+</button>
+        <button type="button" class="organizer-pick" data-helper-action="warlord:selectManual" ${disabledAttrs(
+          troops.manual <= 0,
+          t("reason.noManualUnits")
+        )}>${icon("check", 12)}${t("helper.organizerSelectManual")}</button>
       </div>
       <div class="organizer-row organizer-manual-row organizer-defend-row">
         <span class="organizer-name">${icon("shield", 14)}${t(
           "helper.warlordDefenders",
           { n: troops.defenders, total: troops.total }
         )}</span>
-        <button type="button" data-warlord-defend-delta="-1" ${
-          troops.defenders <= 0 ? "disabled" : ""
-        } aria-label="${t("helper.organizerLess")}">−</button>
-        <button type="button" data-warlord-defend-delta="1" disabled aria-label="${t(
-          "helper.organizerMore"
-        )}">+</button>
-        <button type="button" class="organizer-pick" data-helper-action="warlord:selectDefenders" ${
-          troops.defenders <= 0 ? "disabled" : ""
-        }>${icon("check", 12)}${t("helper.organizerSelectManual")}</button>
+        <button type="button" data-warlord-defend-delta="-1" ${disabledAttrs(
+          troops.defenders <= 0,
+          t("reason.noDefenders")
+        )} aria-label="${t("helper.organizerLess")}">−</button>
+        <button type="button" data-warlord-defend-delta="1" ${disabledAttrs(
+          true,
+          t("reason.defendersPlus")
+        )} aria-label="${t("helper.organizerMore")}">+</button>
+        <button type="button" class="organizer-pick" data-helper-action="warlord:selectDefenders" ${disabledAttrs(
+          troops.defenders <= 0,
+          t("reason.noDefenders")
+        )}>${icon("check", 12)}${t("helper.organizerSelectManual")}</button>
       </div>
       <p class="helper-note">${t("helper.target")}</p>
       <div class="helper-targets">
@@ -1969,9 +2057,10 @@ function renderHelperMenus() {
     const rows = HELPER_RESOURCES.map(
       (type) => `<div class="organizer-row">
         <span class="organizer-name">${icon(type, 14)}${resourceName(type)}</span>
-        <button type="button" data-organizer-resource="${type}" data-organizer-delta="-1" ${
-          counts[type] <= 0 ? "disabled" : ""
-        } aria-label="${t("helper.organizerLess")}">−</button>
+        <button type="button" data-organizer-resource="${type}" data-organizer-delta="-1" ${disabledAttrs(
+          counts[type] <= 0,
+          t("reason.noOrganizerResource")
+        )} aria-label="${t("helper.organizerLess")}">−</button>
         <b data-organizer-count="${type}">${counts[type]}</b>
         <button type="button" data-organizer-resource="${type}" data-organizer-delta="1" aria-label="${t(
           "helper.organizerMore"
@@ -1996,15 +2085,18 @@ function renderHelperMenus() {
           "helper.organizerManual",
           { n: counts.manual, total: counts.total }
         )}</span>
-        <button type="button" data-organizer-manual-delta="-1" ${
-          counts.manual <= 0 ? "disabled" : ""
-        } aria-label="${t("helper.organizerLess")}">−</button>
-        <button type="button" data-organizer-manual-delta="1" ${
-          counts.manual >= counts.total ? "disabled" : ""
-        } aria-label="${t("helper.organizerMore")}">+</button>
-        <button type="button" class="organizer-pick" data-helper-action="organizer:selectManual" ${
-          counts.manual <= 0 ? "disabled" : ""
-        }>${icon("check", 12)}${t("helper.organizerSelectManual")}</button>
+        <button type="button" data-organizer-manual-delta="-1" ${disabledAttrs(
+          counts.manual <= 0,
+          t("reason.noManualVillagers")
+        )} aria-label="${t("helper.organizerLess")}">−</button>
+        <button type="button" data-organizer-manual-delta="1" ${disabledAttrs(
+          counts.manual >= counts.total,
+          t("reason.noMoreManual")
+        )} aria-label="${t("helper.organizerMore")}">+</button>
+        <button type="button" class="organizer-pick" data-helper-action="organizer:selectManual" ${disabledAttrs(
+          counts.manual <= 0,
+          t("reason.noManualVillagers")
+        )}>${icon("check", 12)}${t("helper.organizerSelectManual")}</button>
       </div>
       <p class="helper-note">${t("helper.organizerBuilders", {
         n: counts.builders
@@ -2055,7 +2147,58 @@ managerBtn.addEventListener("click", () => toggleHelperMenu("manager"));
 warlordBtn.addEventListener("click", () => toggleHelperMenu("warlord"));
 organizerBtn.addEventListener("click", () => toggleHelperMenu("organizer"));
 
+// Нажатие мимо открытого меню (карта, HUD и т.п.) закрывает его.
+function dismissOpenMenus(target) {
+  let closed = false;
+  if (helperMenuOpen) {
+    const activeMenu =
+      helperMenuOpen === "manager"
+        ? managerMenu
+        : helperMenuOpen === "warlord"
+          ? warlordMenu
+          : organizerMenu;
+    const onTrigger =
+      target instanceof Element &&
+      Boolean(
+        target.closest("#managerBtn, #warlordBtn, #organizerBtn, #menuToggle")
+      );
+    if (activeMenu && !activeMenu.contains(target) && !onTrigger) {
+      helperMenuOpen = null;
+      lastHelperHtml = "";
+      renderHelperMenus();
+      syncCommandPanel();
+      closed = true;
+    }
+  }
+  if (!gameMenu.classList.contains("hidden")) {
+    const onToggle =
+      target instanceof Element && Boolean(target.closest("#menuToggle"));
+    if (!gameMenu.contains(target) && !onToggle) {
+      gameMenu.classList.add("hidden");
+      closed = true;
+    }
+  }
+  return closed;
+}
+
+document.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (dismissOpenMenus(event.target)) {
+      if (event.target === canvas) {
+        menuDismissedUntil = performance.now() + 600;
+      }
+    }
+  },
+  true
+);
+
 function handleHelperMenuClick(event) {
+  const disabledHelper = event.target.closest('[aria-disabled="true"]');
+  if (disabledHelper) {
+    showToast(disabledHelper.dataset.reason || t("reason.unavailable"));
+    return;
+  }
   const warlordManualButton = event.target.closest(
     "[data-warlord-manual-delta]"
   );
@@ -2454,6 +2597,15 @@ function enterOnlineMatch(message) {
     lastSnapshotAt = 0;
     startMenu.classList.add("hidden");
     gameMenu.classList.add("hidden");
+    if (onlineSession && !isSpectator) {
+      saveOnlineSession({
+        ...onlineSession,
+        seat: localSeat,
+        team: localTeam,
+        mapName: onlineMapId ? mapName(onlineMapId) : onlineMapName || onlineSession.roomCode
+      });
+      persistOnlineReturnCard(false);
+    }
     if (loadingState) hideLoadingOverlay();
     requestWakeLock();
     return;
@@ -2478,6 +2630,25 @@ function enterOnlineMatch(message) {
   onlineMapName = message.map?.name || t("net.onlineShort");
   onlineMapId = message.map?.id || null;
   onlineMode = message.mode === "raids" ? "raids" : "standard";
+  if (!isSpectator) {
+    const session = onlineSession || {};
+    const roomCode = message.roomCode || session.roomCode;
+    const seatToken = message.seatToken || session.seatToken;
+    if (roomCode && seatToken) {
+      saveOnlineSession({
+        ...session,
+        roomCode,
+        seatToken,
+        seat: localSeat,
+        team: localTeam,
+        mapName: onlineMapName,
+        name:
+          session.name ||
+          playerNameInput.value.trim() ||
+          t("player.default")
+      });
+    }
+  }
   lastRaidHud = "";
   raidNoticeReady = false;
   lastRaidWarning = 0;
@@ -2497,7 +2668,6 @@ function enterOnlineMatch(message) {
   mode = "online";
   gameStarted = true;
   currentLobby = null;
-  removeReturnCard();
   gameMenu.classList.add("hidden");
   selected.clear();
   selectedBuildingId = null;
@@ -2527,6 +2697,7 @@ function enterOnlineMatch(message) {
   );
   camera.zoom = window.innerWidth < 720 ? 0.8 : 1;
   camera.clamp();
+  persistOnlineReturnCard(false);
   syncCommandPanel();
   requestWakeLock();
 }
@@ -2814,19 +2985,6 @@ function renderLobby(state) {
         ).toLowerCase()}</span>`;
       }
 
-      let allyControl = "";
-      if (human) {
-        if (seat.slot === localSeat) {
-          allyControl = `<label class="seat-ally"><input type="checkbox" data-allow-ally="1" ${
-            seat.allowAllyControl ? "checked" : ""
-          }><span>${t("seat.allyOn")}</span></label>`;
-        } else {
-          allyControl = `<span class="seat-meta">${
-            seat.allowAllyControl ? t("seat.allyOnShort") : t("seat.allyOff")
-          }</span>`;
-        }
-      }
-
       const title = `${t("seat.label", { n: seat.slot + 1 })}${
         seat.slot === hostSlot ? ` · ${t("seat.host")}` : ""
       }${seat.slot === localSeat ? ` · ${t("seat.you")}` : ""}`;
@@ -2854,7 +3012,6 @@ function renderLobby(state) {
           ${colorControl}
           ${botControl}
         </div>
-        ${allyControl}
       </li>`;
     })
     .join("");
@@ -2888,7 +3045,19 @@ function renderLobby(state) {
   }
   readyBtn.classList.toggle("hidden", isSpectator);
   startGameBtn.classList.toggle("hidden", !isHost || isSpectator);
-  startGameBtn.disabled = !canStart;
+  let lobbyReason = "";
+  if (raidsMode) {
+    if (!allReady) lobbyReason = t("lobby.waitingReady");
+  } else if (hasOpen) {
+    lobbyReason = t("lobby.openSeats");
+  } else if (active.length < 2) {
+    lobbyReason = t("lobby.needPlayers");
+  } else if (teams.size < 2) {
+    lobbyReason = t("lobby.needTeams");
+  } else if (!allReady) {
+    lobbyReason = t("lobby.waitingReady");
+  }
+  updateButtonDisabledState(startGameBtn, !canStart, lobbyReason);
 
   if (isSpectator) {
     lobbyStatus.textContent = t("lobby.spectator");
@@ -3020,6 +3189,12 @@ readyBtn.addEventListener("click", () => {
 });
 
 startGameBtn.addEventListener("click", () => {
+  if (isButtonDisabled(startGameBtn)) {
+    const reason = startGameBtn.dataset.reason || t("reason.unavailable");
+    setMenuStatus(reason);
+    showToast(reason);
+    return;
+  }
   if (!sendMessage({ type: "startGame" })) {
     setMenuStatus(t("toast.noConnection"));
   }
@@ -3089,9 +3264,6 @@ lobbyPlayers.addEventListener("change", (event) => {
     });
     return;
   }
-  if (target.matches("[data-allow-ally]")) {
-    sendMessage({ type: "setAllowAllyControl", allow: target.checked });
-  }
 });
 
 cardsPanel.addEventListener("click", (event) => {
@@ -3099,10 +3271,14 @@ cardsPanel.addEventListener("click", (event) => {
   if (returnButton) {
     const card = readReturnCard();
     if (!card) return;
-    onlineSession = {
+    saveOnlineSession({
       roomCode: card.roomCode,
-      seatToken: card.seatToken
-    };
+      seatToken: card.seatToken,
+      seat: card.seat,
+      team: card.team,
+      mapName: card.mapName,
+      name: card.name
+    });
     sendMessage({ type: "rejoinRoom", ...onlineSession });
     setMenuStatus(t("host.returnPending"));
     return;
@@ -3168,12 +3344,19 @@ menuToggle.addEventListener("click", () => {
     gameStarted &&
     !isSpectator &&
     localSeat === hostSlot;
-  saveGameBtn.disabled = !canSave;
   saveGameBtn.title = canSave ? t("menu.save") : t("menu.saveHostOnly");
+  updateButtonDisabledState(
+    saveGameBtn,
+    !canSave,
+    t("menu.saveHostOnly")
+  );
 });
 
 saveGameBtn.addEventListener("click", () => {
-  if (saveGameBtn.disabled) return;
+  if (isButtonDisabled(saveGameBtn)) {
+    showToast(saveGameBtn.dataset.reason || t("reason.unavailable"));
+    return;
+  }
   sendMessage({ type: "saveGame" });
   gameMenu.classList.add("hidden");
 });
@@ -3286,21 +3469,23 @@ setInterval(() => {
 
 showModes();
 
-// При закрытии вкладки оставляем карточку возврата: сервер ждёт переподключения.
+// При закрытии/сворачивании вкладки оставляем карточку возврата: сервер ждёт
+// переподключения. pagehide и visibilitychange нужны для iOS Safari, где
+// beforeunload может не сработать.
 window.addEventListener("beforeunload", () => {
-  if (mode === "online" && onlineSession && gameStarted && !isSpectator) {
-    saveReturnCard({
-      roomCode: onlineSession.roomCode,
-      seatToken: onlineSession.seatToken,
-      seat: localSeat,
-      team: localTeam,
-      mapName: onlineMapId ? mapName(onlineMapId) : onlineMapName,
-      name: playerNameInput.value.trim() || t("player.default"),
-      expiresAt: Date.now() + 60_000,
-      graceMs: 60_000
-    });
+  persistOnlineReturnCard(true);
+});
+window.addEventListener("pagehide", () => {
+  persistOnlineReturnCard(true);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    persistOnlineReturnCard(true);
   }
 });
+setInterval(() => {
+  persistOnlineReturnCard(false);
+}, 2000);
 
 function formatCost(cost) {
   return Object.entries(cost || {})
@@ -3308,15 +3493,216 @@ function formatCost(cost) {
     .join(", ");
 }
 
-function button(action, data, label, cost, disabled, iconName = null) {
+function missingResourcesReason(cost, owner = localSeat, scale = 1) {
+  const resources = getResources(world, owner) || {};
+  const missing = [];
+  for (const [key, value] of Object.entries(cost || {})) {
+    const need = Math.ceil((Number(value) || 0) * scale);
+    const have = resources[key] || 0;
+    if (have < need) {
+      missing.push(`${need - have} ${shortResource(key)}`);
+    }
+  }
+  return missing.length > 0
+    ? t("reason.notEnoughResources", { list: missing.join(", ") })
+    : "";
+}
+
+function buildLockedReason(kind, owner = localSeat) {
+  const def = BUILDING_DEFS[kind];
+  if (!def) return t("reason.unavailable");
+  const player = playerAt(owner);
+  if (def.requiresAge && (player?.age || 0) < def.requiresAge) {
+    return t("reason.needAge", { age: t("age.castle") });
+  }
+  if (def.requiresTech && !hasTech(world, owner, def.requiresTech)) {
+    return t("panel.requires", { tech: techName(def.requiresTech) });
+  }
+  return "";
+}
+
+function buildDisabledReason(kind, owner = localSeat) {
+  const locked = buildLockedReason(kind, owner);
+  if (locked) return locked;
+  const cost = getBuildingCost(world, owner, kind);
+  if (!canAfford(world, owner, cost)) {
+    return missingResourcesReason(cost, owner);
+  }
+  return "";
+}
+
+function placementBlockerText(code, kind, owner = localSeat) {
+  if (code === "age" || code === "tech") {
+    return buildLockedReason(kind, owner);
+  }
+  switch (code) {
+    case "outside":
+      return t("reason.place.outside");
+    case "spacing":
+      return t("reason.place.spacing");
+    case "enemyTown":
+      return t("reason.place.enemyTown");
+    case "towerSpacing":
+      return t("reason.place.towerSpacing", {
+        distance: towerSpacingRadius(world)
+      });
+    case "water":
+      return t("reason.place.water");
+    case "mineNoResource":
+    case "mineWrongResource":
+      return t("reason.place.mineNoResource");
+    case "mineExists":
+      return t("reason.place.mineExists");
+    case "occupied":
+      return t("reason.place.occupied");
+    case "oreSpacing":
+      return t("reason.place.oreSpacing");
+    case "notWalkable":
+      return t("reason.place.notWalkable");
+    case "resource":
+      return t("reason.place.resource");
+    case "blocked":
+      return t("reason.place.blocked");
+    default:
+      return t("reason.place.invalid");
+  }
+}
+
+function placementDisabledReason(kind, tx, ty, owner = builderOwner()) {
+  const locked = buildLockedReason(kind, owner);
+  if (locked) return locked;
+  const code = buildingPlacementBlocker(world, kind, tx, ty, owner);
+  if (code) return placementBlockerText(code, kind, owner);
+  const cost = getBuildingCost(world, owner, kind);
+  if (!canAfford(world, owner, cost)) {
+    return missingResourcesReason(cost, owner);
+  }
+  return "";
+}
+
+function trainDisabledReason(building, unitType) {
+  const unitDef = UNIT_DEFS[unitType];
+  if (!unitDef) return t("reason.unavailable");
+  if (unitDef.requiresTech && !hasTech(world, localSeat, unitDef.requiresTech)) {
+    return t("panel.requires", { tech: techName(unitDef.requiresTech) });
+  }
+  const population = getPopulation(world, localSeat);
+  const queued = getQueuedPopulation(world, localSeat);
+  const cap = getPopulationCap(world, localSeat);
+  if (population + queued >= cap) {
+    return t("reason.populationCap");
+  }
+  const queuedOfType = building
+    ? building.queue.filter((item) => item.type === unitType).length
+    : 0;
+  if (queuedOfType >= 9) return t("reason.queueLimit");
+  if (!canAfford(world, localSeat, unitDef.cost)) {
+    return missingResourcesReason(unitDef.cost, localSeat);
+  }
+  return "";
+}
+
+function researchDisabledReason(tech, player = getLocalPlayer()) {
+  const techDef = TECH_DEFS[tech];
+  if (!techDef) return t("reason.unavailable");
+  if (hasTech(world, localSeat, tech)) return "";
+  const order = researchOrder(player, tech);
+  if (order === 1) return t("reason.alreadyResearching");
+  if (order > 1) return t("reason.inQueue");
+  const requirementsMet = techRequirementsMet(world, localSeat, tech, true);
+  if (!requirementsMet) {
+    return tech === "castleAge"
+      ? t("panel.ageRequirements")
+      : t("panel.requires", { tech: techName(techDef.requires) });
+  }
+  if (!canAfford(world, localSeat, techDef.cost)) {
+    return missingResourcesReason(techDef.cost, localSeat);
+  }
+  return "";
+}
+
+function marketConfirmReason(direction, resource, lots) {
+  const amount = MARKET_LOT * lots;
+  const resources = getResources(world, localSeat) || {};
+  if (direction === "sell") {
+    const have = resources[resource] || 0;
+    if (have < amount) {
+      return t("reason.notEnoughResources", {
+        list: `${amount - have} ${shortResource(resource)}`
+      });
+    }
+    return "";
+  }
+  const price = getMarketPrice(world, localSeat, resource);
+  const cost = (price?.buy || 0) * lots;
+  const gold = resources.gold || 0;
+  if (gold < cost) {
+    return t("reason.notEnoughGold", { amount: cost - gold });
+  }
+  return "";
+}
+
+function buildMineReason(node) {
+  if (!node) return t("reason.unavailable");
+  const owner = builderOwner();
+  const locked = buildLockedReason("mine", owner);
+  if (locked) return locked;
+  const code = buildingPlacementBlocker(world, "mine", node.tx, node.ty, owner);
+  if (code) return placementBlockerText(code, "mine", owner);
+  const cost = getBuildingCost(world, owner, "mine");
+  if (!canAfford(world, owner, cost)) {
+    return missingResourcesReason(cost, owner);
+  }
+  return "";
+}
+
+function disabledAttrs(disabled, reason = "") {
+  if (!disabled) return "";
+  return `aria-disabled="true" data-reason="${escapeHtml(
+    reason || t("reason.unavailable")
+  )}"`;
+}
+
+function updateButtonDisabledState(element, disabled, reason = "") {
+  const isDisabled = Boolean(disabled);
+  element.classList.toggle("is-disabled", isDisabled);
+  element.removeAttribute("disabled");
+  element.setAttribute("aria-disabled", isDisabled ? "true" : "false");
+  if (isDisabled) {
+    element.dataset.reason = reason || t("reason.unavailable");
+  } else {
+    delete element.dataset.reason;
+  }
+}
+
+function isButtonDisabled(element) {
+  return Boolean(
+    element &&
+      (element.disabled ||
+        element.classList.contains("is-disabled") ||
+        element.getAttribute("aria-disabled") === "true")
+  );
+}
+
+function button(
+  action,
+  data,
+  label,
+  cost,
+  disabled,
+  iconName = null,
+  reason = ""
+) {
   const attributes = [`data-action="${action}"`];
   if (data.kind) attributes.push(`data-kind="${data.kind}"`);
   if (data.unit) attributes.push(`data-unit="${data.unit}"`);
   if (data.tech) attributes.push(`data-tech="${data.tech}"`);
-  if (disabled) attributes.push("disabled");
+  if (disabled) attributes.push(disabledAttrs(true, reason));
   const costLabel = cost ? ` <small>${formatCost(cost)}</small>` : "";
   const iconMarkup = iconName ? icon(iconName) : "";
-  return `<button class="cmd" ${attributes.join(" ")}>${iconMarkup}${label}${costLabel}</button>`;
+  return `<button class="cmd${disabled ? " is-disabled" : ""}" ${attributes.join(
+    " "
+  )}>${iconMarkup}${label}${costLabel}</button>`;
 }
 
 // Кнопка найма с прогрессом, счётчиком очереди и красным крестиком отмены.
@@ -3352,12 +3738,15 @@ function trainButtonHtml(unitType, unitDef, building, locked) {
           "queue.cancelOne"
         )}" aria-label="${t("queue.cancelOne")}">${icon("x", 12)}</button>`
       : "";
+  const disabledReason = trainDisabledReason(building, unitType);
+  const disabled = Boolean(disabledReason);
   return `<span class="train-slot">
-    <button class="cmd train-btn${
-      count > 0 ? " has-queue" : ""
-    }" data-action="train" data-unit="${unitType}" ${
-      locked ? "disabled" : ""
-    }>${icon(iconName)}<span class="train-label">${label}</span><small>${formatCost(
+    <button class="cmd train-btn${count > 0 ? " has-queue" : ""}${
+      disabled ? " is-disabled" : ""
+    }" data-action="train" data-unit="${unitType}" ${disabledAttrs(
+      disabled,
+      disabledReason
+    )}>${icon(iconName)}<span class="train-label">${label}</span><small>${formatCost(
       unitDef.cost
     )}</small>${badge}${progressBar}</button>${cancel}
   </span>`;
@@ -3443,7 +3832,7 @@ function researchBonusText(tech) {
   return t(`tech.${tech}.desc`);
 }
 
-function researchButton(tech, techDef, label, disabled, order) {
+function researchButton(tech, techDef, label, disabled, order, reason = "") {
   const parts = [];
   if (order > 0) {
     parts.push(`<span class="tech-order">${order}</span>`);
@@ -3453,11 +3842,20 @@ function researchButton(tech, techDef, label, disabled, order) {
   parts.push(
     `<small class="tech-desc">${escapeHtml(researchBonusText(tech))}</small>`
   );
-  return `<button class="cmd tech-btn${
-    order > 0 ? " is-queued" : ""
-  }" data-action="research" data-tech="${tech}" ${
-    disabled ? "disabled" : ""
-  }>${parts.join("")}</button>`;
+  const cancel =
+    order > 0
+      ? `<button type="button" class="train-cancel tech-cancel" data-cancel-research="${tech}" title="${t(
+          "panel.cancelResearch"
+        )}" aria-label="${t("panel.cancelResearch")}">${icon("x", 12)}</button>`
+      : "";
+  return `<span class="research-slot">
+    <button class="cmd tech-btn${
+      order > 0 ? " is-queued" : ""
+    }${disabled ? " is-disabled" : ""}" data-action="research" data-tech="${tech}" ${disabledAttrs(
+      disabled,
+      reason
+    )}>${parts.join("")}</button>${cancel}
+  </span>`;
 }
 
 // Бонусы уже изученных технологий для меню здания (после первой изученной).
@@ -3486,17 +3884,14 @@ function researchSectionHtml(buildingKind) {
     if (techDef.building !== buildingKind) continue;
     if (hasTech(world, localSeat, tech)) continue;
     const requirementsMet = techRequirementsMet(world, localSeat, tech, true);
-    const locked =
-      !requirementsMet && tech !== "castleAge";
     const label = !requirementsMet
       ? t("panel.locked", { name: techName(tech) })
       : techName(tech);
     const order = researchOrder(player, tech);
-    const disabled =
-      locked ||
-      order > 0 ||
-      (requirementsMet && !canAfford(world, localSeat, techDef.cost));
-    buttons.push(researchButton(tech, techDef, label, disabled, order));
+    const reason = researchDisabledReason(tech, player);
+    buttons.push(
+      researchButton(tech, techDef, label, Boolean(reason), order, reason)
+    );
   }
 
   let html = "";
@@ -3618,15 +4013,19 @@ function renderCommandPanel() {
       const owner = builderOwner();
       const locked = isBuildLocked("mine", owner);
       const cost = getBuildingCost(world, owner, "mine");
-      const canPlace =
-        !locked && canPlaceBuilding(world, "mine", node.tx, node.ty, owner);
-      const disabled = locked || !canPlace || !canAfford(world, owner, cost);
+      const reason = buildMineReason(node);
+      const disabled = Boolean(reason);
       const label = locked
         ? t("panel.locked", { name: t("panel.buildMine") })
         : t("panel.buildMine");
-      html += `<div class="panel-buttons"><button class="cmd" data-action="build-mine" ${
-        disabled ? "disabled" : ""
-      }>${icon("iron")} ${label} <small>${formatCost(cost)}</small></button></div>`;
+      html += `<div class="panel-buttons"><button class="cmd${
+        disabled ? " is-disabled" : ""
+      }" data-action="build-mine" ${disabledAttrs(
+        disabled,
+        reason
+      )}>${icon("iron")} ${label} <small>${formatCost(
+        cost
+      )}</small></button></div>`;
     }
   } else if (selectedTile) {
     html += `<div class="panel-title">${t("panel.buildTitle", {
@@ -3638,17 +4037,19 @@ function renderCommandPanel() {
     html += `<div class="panel-buttons">`;
 
     for (const kind of BUILD_ORDER) {
-      const def = BUILDING_DEFS[kind];
-      const locked = isBuildLocked(kind, builderOwner());
+      const owner = builderOwner();
+      const locked = isBuildLocked(kind, owner);
+      const reason = buildDisabledReason(kind, owner);
       html += button(
         "build",
         { kind },
         locked
           ? t("panel.locked", { name: buildingName(kind) })
           : buildingName(kind),
-                getBuildingCost(world, builderOwner(), kind),
-        locked,
-        kind === "farm" ? "food" : kind === "mine" ? "iron" : "hammer"
+        getBuildingCost(world, owner, kind),
+        Boolean(reason),
+        kind === "farm" ? "food" : kind === "mine" ? "iron" : "hammer",
+        reason
       );
     }
 
@@ -3785,10 +4186,16 @@ function renderCommandPanel() {
             )} ${resourceName(resource)} <small>${tabPrice.sell}/${tabPrice.buy}</small></button>`;
           })
           .join("");
-        const canTrade =
-          draft.direction === "sell"
-            ? (resources[draft.resource] || 0) >= amount
-            : (resources.gold || 0) >= gold;
+        const tradeReason = marketConfirmReason(
+          draft.direction,
+          draft.resource,
+          draft.lots
+        );
+        const canTrade = !tradeReason;
+        const minusReason =
+          draft.lots <= 1 ? t("reason.marketMin") : "";
+        const plusReason =
+          draft.lots >= MARKET_MAX_LOTS ? t("reason.marketMax") : "";
         html += `<div class="market-tabs">${tabs}</div>`;
         html += `<div class="market-deal">`;
         html += `<div class="market-directions">
@@ -3804,15 +4211,21 @@ function renderCommandPanel() {
           { sell: price.sell, buy: price.buy, lot: MARKET_LOT }
         )}</div>`;
         html += `<div class="market-qty-row">
-          <button type="button" class="cmd market-step" data-market-lots-delta="-1" ${
-            draft.lots <= 1 ? "disabled" : ""
-          } aria-label="${t("helper.organizerLess")}">−</button>
+          <button type="button" class="cmd market-step${
+            minusReason ? " is-disabled" : ""
+          }" data-market-lots-delta="-1" ${disabledAttrs(
+            Boolean(minusReason),
+            minusReason
+          )} aria-label="${t("helper.organizerLess")}">−</button>
           <span class="market-qty-value"><b data-market-lots>${
             draft.lots
           }</b> × ${MARKET_LOT} = ${amount} ${resourceName(draft.resource)}</span>
-          <button type="button" class="cmd market-step" data-market-lots-delta="1" ${
-            draft.lots >= MARKET_MAX_LOTS ? "disabled" : ""
-          } aria-label="${t("helper.organizerMore")}">+</button>
+          <button type="button" class="cmd market-step${
+            plusReason ? " is-disabled" : ""
+          }" data-market-lots-delta="1" ${disabledAttrs(
+            Boolean(plusReason),
+            plusReason
+          )} aria-label="${t("helper.organizerMore")}">+</button>
         </div>`;
         html += `<div class="panel-note" data-market-info>${t(
           draft.direction === "sell" ? "market.sellInfo" : "market.buyInfo",
@@ -3822,11 +4235,13 @@ function renderCommandPanel() {
             gold
           }
         )}</div>`;
-        html += `<div class="panel-buttons"><button class="cmd market-confirm" data-action="trade" data-trade-resource="${
+        html += `<div class="panel-buttons"><button class="cmd market-confirm${
+          canTrade ? "" : " is-disabled"
+        }" data-action="trade" data-trade-resource="${
           draft.resource
         }" data-trade-direction="${draft.direction}" data-trade-lots="${
           draft.lots
-        }" ${canTrade ? "" : "disabled"}>${icon("gold")} ${t(
+        }" ${disabledAttrs(!canTrade, tradeReason)}>${icon("gold")} ${t(
           "market.confirm"
         )}</button></div>`;
         html += `</div>`;
@@ -3884,17 +4299,19 @@ function renderCommandPanel() {
       if (buildMenuOpen) {
         html += `<div class="panel-buttons">`;
         for (const kind of BUILD_ORDER) {
-          const def = BUILDING_DEFS[kind];
-          const locked = isBuildLocked(kind, builderOwner());
+          const owner = builderOwner();
+          const locked = isBuildLocked(kind, owner);
+          const reason = buildDisabledReason(kind, owner);
           html += button(
             "build",
             { kind },
             locked
               ? t("panel.locked", { name: buildingName(kind) })
               : buildingName(kind),
-                    getBuildingCost(world, builderOwner(), kind),
-            locked,
-            kind === "farm" ? "food" : kind === "mine" ? "iron" : "hammer"
+            getBuildingCost(world, owner, kind),
+            Boolean(reason),
+            kind === "farm" ? "food" : kind === "mine" ? "iron" : "hammer",
+            reason
           );
         }
         html += `</div>`;
@@ -4051,36 +4468,52 @@ function refreshCommandPanel() {
   const buildOwner = builderOwner();
   for (const element of commandPanel.querySelectorAll("button[data-kind]")) {
     const kind = element.dataset.kind;
-    const def = BUILDING_DEFS[kind];
-    element.disabled =
-      isBuildLocked(kind, buildOwner) || !canAfford(world, buildOwner, def.cost);
+    const reason = buildDisabledReason(kind, buildOwner);
+    updateButtonDisabledState(element, Boolean(reason), reason);
   }
 
   for (const element of commandPanel.querySelectorAll("button[data-unit]")) {
-    const unitDef = UNIT_DEFS[element.dataset.unit];
-    const population = getPopulation(world, localSeat);
-    const queued = getQueuedPopulation(world, localSeat);
-    const cap = getPopulationCap(world, localSeat);
-    const queuedOfType = building
-      ? building.queue.filter((item) => item.type === element.dataset.unit).length
-      : 0;
-    element.disabled =
-      !canAfford(world, localSeat, unitDef.cost) ||
-      population + queued >= cap ||
-      queuedOfType >= 9;
+    const reason = trainDisabledReason(building, element.dataset.unit);
+    updateButtonDisabledState(element, Boolean(reason), reason);
   }
 
   const player = getLocalPlayer();
   for (const element of commandPanel.querySelectorAll("button[data-tech]")) {
     const tech = element.dataset.tech;
-    const techDef = TECH_DEFS[tech];
-    const requirementsMet = techRequirementsMet(world, localSeat, tech, true);
-    const locked = !requirementsMet && tech !== "castleAge";
-    element.disabled =
-      hasTech(world, localSeat, tech) ||
-      locked ||
-      researchOrder(player, tech) > 0 ||
-      (requirementsMet && !canAfford(world, localSeat, techDef.cost));
+    const reason = researchDisabledReason(tech, player);
+    updateButtonDisabledState(element, Boolean(reason), reason);
+  }
+
+  const marketConfirm = commandPanel.querySelector('button[data-action="trade"]');
+  if (marketConfirm) {
+    const reason = marketConfirmReason(
+      marketConfirm.dataset.tradeDirection,
+      marketConfirm.dataset.tradeResource,
+      Number(marketConfirm.dataset.tradeLots) || 1
+    );
+    updateButtonDisabledState(marketConfirm, Boolean(reason), reason);
+  }
+  const draftNow = marketDraftState();
+  for (const element of commandPanel.querySelectorAll(
+    "button[data-market-lots-delta]"
+  )) {
+    const delta = Number(element.dataset.marketLotsDelta) || 0;
+    const disabled =
+      (delta < 0 && draftNow.lots <= 1) ||
+      (delta > 0 && draftNow.lots >= MARKET_MAX_LOTS);
+    updateButtonDisabledState(
+      element,
+      disabled,
+      delta < 0 ? t("reason.marketMin") : t("reason.marketMax")
+    );
+  }
+  const buildMine = commandPanel.querySelector(
+    'button[data-action="build-mine"]'
+  );
+  if (buildMine) {
+    const node = world.resourceNodes.find((item) => item.id === selectedResourceId);
+    const reason = buildMineReason(node);
+    updateButtonDisabledState(buildMine, Boolean(reason), reason);
   }
 
   if (player?.research) {
@@ -4121,9 +4554,36 @@ function syncCommandPanel() {
 commandPanel.addEventListener("click", (event) => {
   if (isSpectator) return;
   const target = event.target.closest(
-    "button[data-action], button[data-cancel-unit], button[data-market-resource], button[data-market-direction], button[data-market-lots-delta]"
+    "button[data-action], button[data-cancel-unit], button[data-cancel-research], button[data-market-resource], button[data-market-direction], button[data-market-lots-delta]"
   );
-  if (!target || target.disabled) return;
+  if (!target) return;
+
+  if (target.dataset.cancelResearch) {
+    const tech = target.dataset.cancelResearch;
+    if (mode === "online") {
+      if (!sendOnlineCommand({ action: "cancelResearch", tech })) {
+        showToast(t("toast.noConnection"));
+        return;
+      }
+      if (cancelResearch(world, localSeat, tech)) {
+        rememberOptimistic(lastOnlineCommandSeq, {
+          kind: "cancelResearch",
+          tech
+        });
+        syncCommandPanel();
+      }
+    } else if (cancelResearch(world, localSeat, tech)) {
+      syncCommandPanel();
+    }
+    lastHelperHtml = "";
+    if (helperMenuOpen) renderHelperMenus();
+    return;
+  }
+
+  if (isButtonDisabled(target)) {
+    showToast(target.dataset.reason || t("reason.unavailable"));
+    return;
+  }
 
   if (target.dataset.marketResource) {
     marketDraftState().resource = target.dataset.marketResource;
@@ -4203,9 +4663,15 @@ commandPanel.addEventListener("click", (event) => {
     const node = world.resourceNodes.find((item) => item.id === selectedResourceId);
     if (!node || node.source !== "map") return;
     if (!["gold", "iron", "stone"].includes(node.type)) return;
-    const owner = builderOwner();
-    if (isBuildLocked("mine", owner)) return;
-    if (!placeAtTile("mine", node.tx, node.ty)) return;
+    const reason = buildMineReason(node);
+    if (reason) {
+      showToast(reason);
+      return;
+    }
+    if (!placeAtTile("mine", node.tx, node.ty)) {
+      showToast(t("reason.place.blocked"));
+      return;
+    }
     selectedResourceId = null;
     syncCommandPanel();
     return;
@@ -4270,13 +4736,29 @@ commandPanel.addEventListener("click", (event) => {
   if (action === "build") {
     const kind = target.dataset.kind;
     const owner = builderOwner();
-    if (isBuildLocked(kind, owner)) return;
-    if (!canAfford(world, owner, getBuildingCost(world, owner, kind))) return;
+    const lockedReason = buildLockedReason(kind, owner);
+    if (lockedReason) {
+      showToast(lockedReason);
+      return;
+    }
+    const cost = getBuildingCost(world, owner, kind);
+    if (!canAfford(world, owner, cost)) {
+      showToast(missingResourcesReason(cost, owner));
+      return;
+    }
 
-    if (
-      selectedTile &&
-      canPlaceBuilding(world, kind, selectedTile.x, selectedTile.y, owner)
-    ) {
+    if (selectedTile) {
+      const blocker = buildingPlacementBlocker(
+        world,
+        kind,
+        selectedTile.x,
+        selectedTile.y,
+        owner
+      );
+      if (blocker) {
+        showToast(placementBlockerText(blocker, kind, owner));
+        return;
+      }
       placeAtTile(kind, selectedTile.x, selectedTile.y);
       selectedTile = null;
       syncCommandPanel();

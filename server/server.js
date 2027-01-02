@@ -27,6 +27,7 @@ import {
   queueUnit,
   cancelQueueUnit,
   queueResearch,
+  cancelResearch,
   setRally,
   isBuildingComplete,
   buildingById,
@@ -502,8 +503,7 @@ function seatInfo(room, slot) {
     name: human ? human.name : bot ? botName(slot) : null,
     ready: human ? human.ready : kind === "bot",
     connected: human ? human.connected : true,
-    difficulty: bot?.difficulty || null,
-    allowAllyControl: human ? human.allowAllyControl : Boolean(bot?.allowAllyControl)
+    difficulty: bot?.difficulty || null
   };
 }
 
@@ -668,7 +668,6 @@ function snapshotMessage(room, fullResources = false) {
       bot: player.bot,
       raider: Boolean(player.raider),
       difficulty: player.difficulty,
-      allowAllyControl: player.allowAllyControl,
       resources: { ...player.resources },
       techs: { ...player.techs },
       research: player.research ? { ...player.research } : null,
@@ -1139,7 +1138,6 @@ function applyResumeSeats(room, world) {
     player.name = seat.name;
     player.bot = seat.kind === "bot";
     player.difficulty = seat.difficulty || "medium";
-    player.allowAllyControl = Boolean(seat.allowAllyControl);
     player.passive = false;
     if (player.bot) {
       const existing = oldAi.get(seat.slot);
@@ -1193,8 +1191,7 @@ function startMatch(room, resumeWorld = null) {
       color: seat.color,
       name: seat.name,
       bot: false,
-      difficulty: "medium",
-      allowAllyControl: seat.allowAllyControl
+      difficulty: "medium"
     }));
     world = prepareArena(
       createDemoWorld(map, {
@@ -1211,8 +1208,7 @@ function startMatch(room, resumeWorld = null) {
       color: seat.color,
       name: seat.name,
       bot: seat.kind === "bot",
-      difficulty: seat.difficulty || "medium",
-      allowAllyControl: seat.allowAllyControl
+      difficulty: seat.difficulty || "medium"
     }));
 
     world = prepareArena(createDemoWorld(map, { seats: specs, ai: false }));
@@ -1263,6 +1259,7 @@ function startMatch(room, resumeWorld = null) {
       seat: player.slot,
       slot: player.slot,
       team: player.team,
+      seatToken: player.seatToken,
       color: player.color,
       spectator: false,
       build: BUILD,
@@ -1322,14 +1319,6 @@ function commandableUnits(world, player, unitIds) {
 
 // Управление союзными войсками — только ручное: приказ союзника переводит
 // бойца в ручной режим и выводит его из-под военачальника владельца.
-function markAllyManualOrder(world, player, units) {
-  for (const unit of units) {
-    if (!unit || unit.owner === player.slot) continue;
-    unit.manual = true;
-    unit.warlordDefense = false;
-  }
-}
-
 function applyCommand(room, player, command) {
   const world = room.world;
   if (!world || !command || typeof command.action !== "string") return;
@@ -1339,7 +1328,6 @@ function applyCommand(room, player, command) {
     const ty = command.ty | 0;
     if (tx < 0 || ty < 0 || tx >= world.map.width || ty >= world.map.height) return;
     const units = commandableUnits(world, player, command.unitIds);
-    markAllyManualOrder(world, player, units);
     issueMove(world, units.map((unit) => unit.id), tx, ty);
     return;
   }
@@ -1349,7 +1337,6 @@ function applyCommand(room, player, command) {
       (unit) => unit.type === "villager"
     );
     if (units.length === 0 || !Number.isInteger(command.resourceId)) return;
-    markAllyManualOrder(world, player, units);
     issueGather(world, units.map((unit) => unit.id), command.resourceId);
     return;
   }
@@ -1362,7 +1349,6 @@ function applyCommand(room, player, command) {
       (unit) => unit.type === "villager" && unit.task?.type !== "build"
     );
     if (units.length === 0) return;
-    markAllyManualOrder(world, player, units);
     issueBuild(world, units.map((unit) => unit.id), building.id);
     return;
   }
@@ -1371,7 +1357,6 @@ function applyCommand(room, player, command) {
     const targetKind = command.targetKind === "building" ? "building" : "unit";
     if (!Number.isInteger(command.targetId)) return;
     const units = commandableUnits(world, player, command.unitIds);
-    markAllyManualOrder(world, player, units);
     issueAttack(world, units.map((unit) => unit.id), targetKind, command.targetId);
     return;
   }
@@ -1419,6 +1404,11 @@ function applyCommand(room, player, command) {
 
   if (command.action === "research") {
     queueResearch(world, player.slot, command.tech);
+    return;
+  }
+
+  if (command.action === "cancelResearch") {
+    cancelResearch(world, player.slot, command.tech);
     return;
   }
 
@@ -1556,7 +1546,6 @@ function applyCommand(room, player, command) {
     const ty = command.ty | 0;
     const building = placeBuilding(world, owner, command.kind, tx, ty);
     if (!building) return;
-    markAllyManualOrder(world, player, units);
     issueBuild(world, units.map((unit) => unit.id), building.id);
   }
 }
@@ -1605,7 +1594,6 @@ function handleCreateRoom(socket, message) {
     team: wantedMode === "raids" ? 1 : defaultTeam(0),
     color: defaultColor(0),
     colorLocked: false,
-    allowAllyControl: false,
     passive: false,
     blocked: false,
     removed: false,
@@ -1892,7 +1880,6 @@ function handleLoadSave(socket, message) {
         team: seat.team,
         color: seat.color,
         colorLocked: Boolean(seat.colorLocked),
-        allowAllyControl: Boolean(seat.allowAllyControl),
         passive: false,
         blocked: false,
         removed: false,
@@ -1909,8 +1896,7 @@ function handleLoadSave(socket, message) {
         team: seat.team,
         color: seat.color,
         colorLocked: Boolean(seat.colorLocked),
-        difficulty: seat.difficulty || "medium",
-        allowAllyControl: Boolean(seat.allowAllyControl)
+        difficulty: seat.difficulty || "medium"
       });
       continue;
     }
@@ -1924,7 +1910,6 @@ function handleLoadSave(socket, message) {
         team: seat.team,
         color: seat.color,
         colorLocked: Boolean(seat.colorLocked),
-        allowAllyControl: Boolean(seat.allowAllyControl),
         passive: false,
         blocked: false,
         removed: false,
@@ -2139,7 +2124,6 @@ function resolveJoinRequest(room, host, message) {
     team: worldPlayer.team,
     color: worldPlayer.color ?? bot?.color ?? defaultColor(seat),
     colorLocked: false,
-    allowAllyControl: false,
     passive: false,
     blocked: false,
     removed: false,
@@ -2284,7 +2268,6 @@ function handleJoinRoom(socket, message) {
     team: room.mode === "raids" ? 1 : defaultTeam(slot),
     color: firstFreeColor(room, slot),
     colorLocked: false,
-    allowAllyControl: false,
     passive: false,
     blocked: false,
     removed: false,
@@ -2589,8 +2572,7 @@ function handleSetSeatKind(socket, room, player, message) {
         colorLocked: false,
         difficulty: BOT_DIFFICULTIES.includes(message.difficulty)
           ? message.difficulty
-          : "medium",
-        allowAllyControl: false
+          : "medium"
       });
       broadcastLobby(room);
       return;
@@ -2606,8 +2588,7 @@ function handleSetSeatKind(socket, room, player, message) {
       team: defaultTeam(slot),
       color: firstFreeColor(room, slot),
       colorLocked: false,
-      difficulty: BOT_DIFFICULTIES.includes(message.difficulty) ? message.difficulty : "medium",
-      allowAllyControl: false
+      difficulty: BOT_DIFFICULTIES.includes(message.difficulty) ? message.difficulty : "medium"
     });
   } else if (kind === "closed") {
     room.closed.add(slot);
@@ -2768,12 +2749,6 @@ function handleSetBotDifficulty(socket, room, player, message) {
   if (!bot) return;
   if (!BOT_DIFFICULTIES.includes(message.difficulty)) return;
   bot.difficulty = message.difficulty;
-  broadcastLobby(room);
-}
-
-function handleSetAllowAllyControl(socket, room, player, message) {
-  if (room.world) return;
-  player.allowAllyControl = Boolean(message.allow);
   broadcastLobby(room);
 }
 
@@ -3097,11 +3072,6 @@ wss.on("connection", (socket) => {
 
     if (message.type === "setBotDifficulty") {
       handleSetBotDifficulty(socket, room, player, message);
-      return;
-    }
-
-    if (message.type === "setAllowAllyControl") {
-      handleSetAllowAllyControl(socket, room, player, message);
       return;
     }
 

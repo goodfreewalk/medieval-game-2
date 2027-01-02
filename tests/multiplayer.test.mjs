@@ -17,8 +17,7 @@ function hexSeats() {
     color: ["blue", "red", "green", "yellow", "purple", "orange"][slot],
     name: `Игрок ${slot + 1}`,
     bot: slot === 1,
-    difficulty: "hard",
-    allowAllyControl: slot === 0
+    difficulty: "hard"
   }));
 }
 
@@ -82,17 +81,18 @@ test("ресурсы передаются только союзнику и пе�
   );
 });
 
-test("союзные юниты управляются только с разрешения владельца", () => {
+test("союзные войска не управляются другим игроком", () => {
   const world = createDemoWorld(createPresetMap("hex"), { seats: hexSeats() });
   const ownerUnit = world.units.find((unit) => unit.owner === 0);
   const allyUnit = world.units.find((unit) => unit.owner === 1);
   const enemyUnit = world.units.find((unit) => unit.owner === 4);
 
   assert.equal(canCommandUnit(world, 0, ownerUnit), true);
-  assert.equal(canCommandUnit(world, 1, ownerUnit), true, "владелец разрешил союзнику");
-  assert.equal(canCommandUnit(world, 2, ownerUnit), true, "все союзники команды 1");
+  assert.equal(canCommandUnit(world, 1, ownerUnit), false, "союзник не управляет чужими войсками");
+  assert.equal(canCommandUnit(world, 2, ownerUnit), false, "союзник не управляет чужими войсками");
   assert.equal(canCommandUnit(world, 4, ownerUnit), false, "враг не управляет");
-  assert.equal(canCommandUnit(world, 0, allyUnit), false, "у союзника нет разрешения");
+  assert.equal(canCommandUnit(world, 1, allyUnit), true, "владелец управляет своим юнитом");
+  assert.equal(canCommandUnit(world, 0, allyUnit), false);
   assert.equal(canCommandUnit(world, 0, enemyUnit), false);
 });
 

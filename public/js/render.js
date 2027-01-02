@@ -1592,15 +1592,49 @@ function drawTowerRadii(ctx, world, building, offsetX, zoom) {
     ctx.stroke();
   };
   ring(
-    towerSpacingRadius(world),
-    "rgba(105, 215, 105, 0.85)",
-    "rgba(105, 215, 105, 0.07)"
-  );
-  ring(
     def.range || 5,
     "rgba(238, 82, 66, 0.9)",
     "rgba(238, 82, 66, 0.08)"
   );
+}
+
+// При постройке башни клетки, запрещённые из-за уже стоящих башен,
+// закрашиваются жёлтым (как подсветка запретной зоны).
+function towerForbiddenTileSet(world) {
+  const radius = towerSpacingRadius(world);
+  const forbidden = new Set();
+  for (const building of world.buildings) {
+    if (building.kind !== "tower") continue;
+    for (let dy = -(radius - 1); dy <= radius - 1; dy++) {
+      for (let dx = -(radius - 1); dx <= radius - 1; dx++) {
+        const x = building.tx + dx;
+        const y = building.ty + dy;
+        if (x < 0 || y < 0 || x >= world.map.width || y >= world.map.height) {
+          continue;
+        }
+        forbidden.add(y * world.map.width + x);
+      }
+    }
+  }
+  return forbidden;
+}
+
+function drawTowerForbiddenTiles(ctx, world, offsetX, zoom) {
+  const forbidden = towerForbiddenTileSet(world);
+  if (forbidden.size === 0) return;
+  ctx.save();
+  ctx.lineWidth = 1.2 / zoom;
+  for (const key of forbidden) {
+    const x = key % world.map.width;
+    const y = Math.floor(key / world.map.width);
+    const point = tileToProjected(x, y);
+    diamondPath(ctx, point.x + offsetX, point.y);
+    ctx.fillStyle = "rgba(240, 205, 70, 0.30)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 225, 95, 0.78)";
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawPlacementGhost(ctx, placement, offsetX, zoom) {
@@ -2634,6 +2668,9 @@ export class WorldRenderer {
       }
     }
 
+    if (state.placement?.kind === "tower") {
+      drawTowerForbiddenTiles(ctx, this.world, this.offsetX, zoom);
+    }
     if (state.placement) {
       drawPlacementGhost(ctx, state.placement, this.offsetX, zoom);
     }
@@ -2943,6 +2980,9 @@ export class WorldRenderer {
         addBuildingSelectionShapes(uiBatch, building, this.offsetX);
         addTowerRadiiShapes(uiBatch, this.world, building, this.offsetX, zoom);
       }
+    }
+    if (state.placement?.kind === "tower") {
+      addTowerForbiddenTilesShapes(uiBatch, this.world, this.offsetX, zoom);
     }
     if (state.placement) {
       addPlacementGhostShapes(uiBatch, state.placement, this.offsetX, zoom);
@@ -3755,15 +3795,28 @@ function addTowerRadiiShapes(batch, world, building, offsetX, zoom) {
     batch.ellipseStroke(center.x, center.y, rx, ry, 2 / zoom, stroke, 48);
   };
   ring(
-    towerSpacingRadius(world),
-    "rgba(105, 215, 105, 0.85)",
-    "rgba(105, 215, 105, 0.07)"
-  );
-  ring(
     def.range || 5,
     "rgba(238, 82, 66, 0.9)",
     "rgba(238, 82, 66, 0.08)"
   );
+}
+
+function addTowerForbiddenTilesShapes(batch, world, offsetX, zoom) {
+  const forbidden = towerForbiddenTileSet(world);
+  if (forbidden.size === 0) return;
+  for (const key of forbidden) {
+    const x = key % world.map.width;
+    const y = Math.floor(key / world.map.width);
+    const point = tileToProjected(x, y);
+    const points = diamondPoints(point.x + offsetX, point.y);
+    batch.polygon(points, "rgba(240, 205, 70, 0.30)");
+    batch.polygonStroke(
+      points,
+      1.2 / zoom,
+      "rgba(255, 225, 95, 0.78)",
+      true
+    );
+  }
 }
 
 function addPlacementGhostShapes(batch, placement, offsetX, zoom) {

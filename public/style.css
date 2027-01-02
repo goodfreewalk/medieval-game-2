@@ -487,7 +487,7 @@ h1 {
     background 120ms ease;
 }
 
-.cmd:hover:not(:disabled) {
+.cmd:hover:not(:disabled):not(.is-disabled) {
   border-color: rgba(226, 192, 107, 0.7);
   background: linear-gradient(#2c3527, #1d2419);
 }
@@ -498,9 +498,15 @@ h1 {
   color: var(--gold);
 }
 
-.cmd:disabled {
+.cmd:disabled,
+.cmd.is-disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.cmd.is-disabled:hover {
+  border-color: #464a3b;
+  background: linear-gradient(#222a1f, #171d15);
 }
 
 .cmd small {
@@ -538,8 +544,14 @@ h1 {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
 
-.cmd.tech-btn.is-queued:disabled {
+.cmd.tech-btn.is-queued:disabled,
+.cmd.tech-btn.is-queued.is-disabled {
   opacity: 0.8;
+}
+
+.research-slot {
+  position: relative;
+  display: inline-flex;
 }
 
 .cmd.tech-btn .tech-name {
@@ -583,7 +595,8 @@ h1 {
   padding-bottom: 11px;
 }
 
-.train-btn.has-queue:disabled {
+.train-btn.has-queue:disabled,
+.train-btn.has-queue.is-disabled {
   opacity: 0.8;
 }
 
@@ -951,12 +964,13 @@ h1 {
   cursor: pointer;
 }
 
-.start-card button:hover:not(:disabled) {
+.start-card button:hover:not(:disabled):not(.is-disabled) {
   border-color: rgba(226, 192, 107, 0.7);
   background: linear-gradient(#2c3527, #1d2419);
 }
 
-.start-card button:disabled {
+.start-card button:disabled,
+.start-card button.is-disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -1156,8 +1170,7 @@ h1 {
   gap: 6px;
 }
 
-.seat-controls select,
-.seat-ally {
+.seat-controls select {
   font-size: 10px;
 }
 
@@ -1183,27 +1196,6 @@ h1 {
   display: inline-flex;
   align-items: center;
   color: #d8b44d;
-}
-
-.seat-ally {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  max-width: 100%;
-  color: var(--muted);
-}
-
-.seat-ally input[type="checkbox"] {
-  flex: 0 0 auto;
-  margin: 1px 0 0;
-}
-
-.seat-ally span {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  line-height: 1.25;
 }
 
 .lobby-map {
@@ -1389,12 +1381,13 @@ h1 {
   cursor: pointer;
 }
 
-.organizer-row button:hover:not(:disabled) {
+.organizer-row button:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: rgba(226, 192, 107, 0.65);
   color: var(--gold);
 }
 
-.organizer-row button:disabled {
+.organizer-row button:disabled,
+.organizer-row button[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
 }
@@ -1768,11 +1761,12 @@ h1 {
   cursor: pointer;
 }
 
-.game-menu button:hover:not(:disabled) {
+.game-menu button:hover:not(:disabled):not(.is-disabled) {
   border-color: rgba(226, 192, 107, 0.65);
 }
 
-.game-menu button:disabled {
+.game-menu button:disabled,
+.game-menu button.is-disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
