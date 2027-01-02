@@ -47,7 +47,7 @@
 - `public/js/art.js` — ленивая загрузка спрайтов/листов (`requestArt`, `requestMask`,
   `getMask`, `img.decode()` до отдачи в рендер), поддерживает `ext` (`webp`/`png`);
   `getArtUrl(key)` отдаёт URL исходника по `meta.json` без декодирования.
-- `public/js/build.js` — версия сборки (сейчас `2027.01.02-m77`, тест).
+- `public/js/build.js` — версия сборки (сейчас `2027.01.02-m78`, тест).
 - `public/js/quality.js` — уровни графики (Низкое/Среднее/Высокое/Авто):
   `maxTextureSide`, `dprCap`, `textureBudgetMB` и автоопределение по памяти/ядрам.
 - `public/js/texture-worker.js` — Worker для фонового скачивания/декодирования/

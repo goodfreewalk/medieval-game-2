@@ -1421,6 +1421,7 @@ export function createHelperSettings() {
       autoHouse: false,
       autoEconomy: false,
       autoMilitary: false,
+      autoMarket: false,
       reserveBuilders: 0,
       priorities: { food: 1.4, wood: 1.2, gold: 1, stone: 0.8, iron: 0.8 }
     },
@@ -1453,6 +1454,9 @@ export function ensureHelpers(player) {
     existing.organizer
   ) {
     existing.manager.reserveBuilders = 0;
+    if (typeof existing.manager.autoMarket !== "boolean") {
+      existing.manager.autoMarket = false;
+    }
     return existing;
   }
   const defaults = createHelperSettings();
@@ -1466,7 +1470,8 @@ export function ensureHelpers(player) {
           rawManager.autoBalance ||
             rawManager.autoRepair ||
             rawManager.autoHouse ||
-            rawManager.autoEconomy
+            rawManager.autoEconomy ||
+            rawManager.autoMarket
         );
   player.helpers.manager = {
     ...defaults.manager,
@@ -2568,9 +2573,81 @@ function nearestResourceNode(world, ownerOrUnit, type) {
   return best;
 }
 
+// Динамические потребности экономики: базовые цели по запасам плюс ресурсы
+// под ближайшие цели (жильё, ключевые постройки, простой очереди, технология).
+export function getResourceNeeds(world, owner) {
+  const player = getPlayer(world, owner);
+  const targets = { food: 350, wood: 300, gold: 200, stone: 150, iron: 120 };
+  const upcoming = { food: 0, wood: 0, gold: 0, stone: 0, iron: 0 };
+  if (!player) return { targets, upcoming };
+
+  const addCost = (cost, weight = 1) => {
+    if (!cost) return;
+    for (const [key, value] of Object.entries(cost)) {
+      if (!(key in upcoming)) continue;
+      upcoming[key] += Math.max(0, Number(value) || 0) * weight;
+    }
+  };
+  const countOwn = (kind, completeOnly = false) =>
+    world.buildings.filter(
+      (building) =>
+        building.owner === owner &&
+        building.kind === kind &&
+        (!completeOnly || isBuildingComplete(building))
+    ).length;
+  const hasComplete = (kind) => countOwn(kind, true) > 0;
+  const population = getPopulation(world, owner);
+  const queuedPopulation = getQueuedPopulation(world, owner);
+  const cap = getPopulationCap(world, owner);
+
+  if (cap <= 0 || population + queuedPopulation + 2 >= cap) {
+    addCost(BUILDING_DEFS.house.cost, 0.8);
+  }
+  if (countOwn("lumberCamp") === 0) addCost(BUILDING_DEFS.lumberCamp.cost, 0.8);
+  if (countOwn("mill") === 0) addCost(BUILDING_DEFS.mill.cost, 0.8);
+  if (hasTech(world, owner, "farming") && countOwn("farm") === 0) {
+    addCost(BUILDING_DEFS.farm.cost, 0.6);
+  }
+  if (hasTech(world, owner, "mining") && countOwn("mine") === 0) {
+    addCost(BUILDING_DEFS.mine.cost, 0.6);
+  }
+
+  const town = world.buildings.find(
+    (building) =>
+      building.owner === owner &&
+      building.kind === "town" &&
+      isBuildingComplete(building)
+  );
+  if (town && town.queue.length === 0 && population + queuedPopulation < cap) {
+    addCost(UNIT_DEFS.villager.cost, 0.5);
+  }
+  const barracks = world.buildings.find(
+    (building) =>
+      building.owner === owner &&
+      building.kind === "barracks" &&
+      isBuildingComplete(building)
+  );
+  if (barracks && barracks.queue.length === 0) {
+    addCost(UNIT_DEFS.militia.cost, 0.45);
+  }
+
+  const pending = new Set();
+  if (player.research?.tech) pending.add(player.research.tech);
+  for (const tech of player.researchQueue || []) pending.add(tech);
+  for (const [tech, def] of Object.entries(TECH_DEFS)) {
+    if (player.techs?.[tech] || pending.has(tech)) continue;
+    if (def.building && !hasComplete(def.building)) continue;
+    if (!techRequirementsMet(world, owner, tech, true)) continue;
+    addCost(def.cost, 0.75);
+    break;
+  }
+
+  return { targets, upcoming };
+}
+
 function plannedResourceType(world, owner, priorities, planned) {
   const resources = getResources(world, owner) || {};
-  const targets = { food: 350, wood: 300, gold: 200, stone: 150, iron: 120 };
+  const needs = getResourceNeeds(world, owner);
   let best = null;
   let bestScore = -Infinity;
 
@@ -2581,8 +2658,9 @@ function plannedResourceType(world, owner, priorities, planned) {
     );
     if (!hasNode) continue;
     const amount = resources[type] || 0;
-    const target = targets[type] || 200;
-    const shortage = Math.max(0, target - amount) / target;
+    const target =
+      (needs.targets[type] || 200) + (needs.upcoming[type] || 0);
+    const shortage = Math.max(0, target - amount) / Math.max(120, target);
     const workers = world.units.filter(
       (unit) =>
         unit.owner === owner &&
@@ -2609,7 +2687,7 @@ export function managerDistributeFree(world, owner, maxCount = Infinity) {
   for (const unit of free) {
     const type = plannedResourceType(world, owner, settings.priorities, planned);
     if (!type) break;
-    const node = nearestResourceNode(world, unit, type);
+    const node = chooseGatherNode(world, unit, type, null, planned);
     if (!node) continue;
     if (issueGather(world, [unit.id], node.id)) {
       planned[type] = (planned[type] || 0) + 1;
@@ -2640,7 +2718,26 @@ function constructionTargets(world, owner, damagedOnly = false) {
 export function managerSendToConstruction(world, owner, maxCount = Infinity, damagedOnly = false) {
   const free = freeUnits(world, owner, false).slice(0, Math.max(0, maxCount));
   const targets = constructionTargets(world, owner, damagedOnly);
-  if (free.length === 0 || targets.length === 0) return 0;
+  if (targets.length === 0) return 0;
+  // Авторемонт: если свободных нет, отвлекаем одного наименее важного
+  // добытчика, чтобы критичное здание не осталось повреждённым.
+  if (damagedOnly && free.length === 0 && maxCount > 0) {
+    const donor = organizerPickLessImportantVillager(world, owner);
+    if (
+      donor &&
+      !donor.manual &&
+      !donor.defenseMode &&
+      donor.task?.type !== "build"
+    ) {
+      donor.task = null;
+      donor.path = [];
+      donor.pathIndex = 0;
+      donor.moveCharge = 0;
+      donor.hidden = false;
+      free.push(donor);
+    }
+  }
+  if (free.length === 0) return 0;
 
   let issued = 0;
   for (const unit of free) {
@@ -2730,7 +2827,7 @@ export function organizerCounts(world, owner) {
 }
 
 function assignVillagerToResource(world, unit, type) {
-  const node = nearestResourceNode(world, unit, type);
+  const node = chooseGatherNode(world, unit, type, null, null);
   if (!node) return false;
   return issueGather(world, [unit.id], node.id);
 }
@@ -2949,7 +3046,7 @@ export function organizerDistributeAll(world, owner) {
   for (const unit of units) {
     const type = plannedResourceType(world, owner, settings.manager.priorities, planned);
     if (!type) break;
-    const node = nearestResourceNode(world, unit, type);
+    const node = chooseGatherNode(world, unit, type, null, planned);
     if (!node) continue;
     if (issueGather(world, [unit.id], node.id)) {
       planned[type] = (planned[type] || 0) + 1;
@@ -3030,6 +3127,69 @@ function tryAutoHouse(world, owner) {
     remaining--;
   }
   return placed;
+}
+
+// Авторынок управляющего: продаёт явные излишки и покупает критичный
+// дефицит, не опуская золото/запасы ниже разумного минимума.
+function managerAutoTrade(world, owner) {
+  const player = getPlayer(world, owner);
+  if (!player) return 0;
+  const market = world.buildings.find(
+    (building) =>
+      building.owner === owner &&
+      building.kind === "market" &&
+      isBuildingComplete(building)
+  );
+  if (!market) return 0;
+  const resources = player.resources || {};
+  const needs = getResourceNeeds(world, owner);
+  const gold = resources.gold || 0;
+
+  const surplus = HELPER_RESOURCES.map((type) => {
+    const target = (needs.targets[type] || 0) + (needs.upcoming[type] || 0);
+    const extra = (resources[type] || 0) - Math.max(target * 1.5, target + 300);
+    return { type, extra };
+  })
+    .filter(
+      (entry) =>
+        entry.extra >= MARKET_LOT &&
+        getMarketPrice(world, owner, entry.type)?.shift >= 0
+    )
+    .sort((first, second) => second.extra - first.extra);
+  if (surplus.length > 0) {
+    const type = surplus[0].type;
+    const lots = Math.max(
+      1,
+      Math.min(MARKET_MAX_LOTS, Math.floor(surplus[0].extra / MARKET_LOT))
+    );
+    return tradeAtMarket(world, owner, market.id, type, "sell", lots) ? 1 : 0;
+  }
+
+  const deficit = HELPER_RESOURCES.map((type) => ({
+    type,
+    need:
+      (needs.targets[type] || 0) +
+      (needs.upcoming[type] || 0) -
+      (resources[type] || 0)
+  }))
+    .filter((entry) => entry.need >= MARKET_LOT * 2)
+    .sort((first, second) => second.need - first.need);
+  if (deficit.length > 0 && gold >= 150) {
+    const type = deficit[0].type;
+    const price = getMarketPrice(world, owner, type)?.buy || 0;
+    if (price > 0) {
+      const maxByGold = Math.floor((gold - 100) / price);
+      const lots = Math.min(
+        MARKET_MAX_LOTS,
+        Math.ceil(deficit[0].need / MARKET_LOT),
+        maxByGold
+      );
+      if (lots >= 1 && gold >= price * lots + 50) {
+        return tradeAtMarket(world, owner, market.id, type, "buy", lots) ? 1 : 0;
+      }
+    }
+  }
+  return 0;
 }
 
 function managerPickBuilders(world, owner, tx, ty, count = 2) {
@@ -4032,6 +4192,9 @@ function findDefenseThreat(world, player, base, settings) {
     if (candidate.priority !== current.priority) {
       return candidate.priority < current.priority;
     }
+    if (candidate.attackedImportant !== current.attackedImportant) {
+      return candidate.attackedImportant;
+    }
     if (candidate.attackedUs !== current.attackedUs) {
       return candidate.attackedUs;
     }
@@ -4047,14 +4210,26 @@ function findDefenseThreat(world, player, base, settings) {
     const attackTask = enemy.task?.type === "attack" ? enemy.task : null;
     if (!UNIT_DEFS[enemy.type]?.military && !attackTask) continue;
     let attackedUs = false;
+    let attackedImportant = false;
     if (attackTask) {
       if (attackTask.targetKind === "unit") {
         const target = world.units.find((unit) => unit.id === attackTask.targetId);
         attackedUs = Boolean(target && target.team === player.team);
+        attackedImportant = Boolean(
+          attackedUs && target.type === "villager"
+        );
       } else {
         const target = buildingById(world, attackTask.targetId);
         attackedUs = Boolean(target && target.team === player.team);
+        attackedImportant = Boolean(
+          attackedUs &&
+            ["town", "barracks", "stable", "tower", "lumberCamp", "mill"].includes(
+              target.kind
+            )
+        );
       }
+    } else {
+      attackedImportant = false;
     }
     const tile = unitTile(enemy);
     // Оборона не тянется за пределы своей территории (около своих строений).
@@ -4091,6 +4266,7 @@ function findDefenseThreat(world, player, base, settings) {
       entity: enemy,
       priority: targetPriority("unit", enemy),
       attackedUs,
+      attackedImportant,
       distance
     };
     if (better(candidate, best)) best = candidate;
@@ -4284,6 +4460,27 @@ function tickWarlord(world, player) {
 
   const engaged = attackers.some((unit) => unit.task?.type === "attack");
   if (engaged) {
+    if (settings.retreat) {
+      const engagedPower = attackers.reduce(
+        (sum, unit) => sum + unitCombatPower(world, unit),
+        0
+      );
+      const engagedEnemyPower = warlordEnemyStrength(
+        world,
+        player.team,
+        target.entity,
+        target.kind
+      );
+      if (engagedPower < engagedEnemyPower * 0.55) {
+        issueMove(
+          world,
+          attackers.map((unit) => unit.id),
+          base.x,
+          base.y
+        );
+        return;
+      }
+    }
     // Бой уже идёт: свободные бойцы присоединяются к отряду (без одиночек).
     orderWarlordAttack(world, attackers, target.kind, target.entity.id);
     return;
@@ -4344,7 +4541,7 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
     if (action === "settings") {
       const manager = payload || {};
       if (typeof manager.enabled === "boolean") settings.manager.enabled = manager.enabled;
-      for (const key of ["autoBalance", "autoRepair", "autoHouse", "autoEconomy", "autoMilitary"]) {
+      for (const key of ["autoBalance", "autoRepair", "autoHouse", "autoEconomy", "autoMilitary", "autoMarket"]) {
         if (typeof manager[key] === "boolean") settings.manager[key] = manager[key];
       }
       // Согласованность: управляющий включён ровно тогда, когда включён хотя бы
@@ -4354,13 +4551,15 @@ export function applyHelperCommand(world, owner, helper, action, payload = {}) {
         settings.manager.autoRepair ||
         settings.manager.autoHouse ||
         settings.manager.autoEconomy ||
-        settings.manager.autoMilitary;
+        settings.manager.autoMilitary ||
+        settings.manager.autoMarket;
       if (manager.enabled === false) {
         settings.manager.autoBalance = false;
         settings.manager.autoRepair = false;
         settings.manager.autoHouse = false;
         settings.manager.autoEconomy = false;
         settings.manager.autoMilitary = false;
+        settings.manager.autoMarket = false;
         settings.manager.enabled = false;
       } else if (anyAuto) {
         settings.manager.enabled = true;
@@ -4512,6 +4711,9 @@ export function tickHelpers(world) {
     }
     if (activeManager && manager.autoMilitary && world.tick % 90 === 0) {
       tryManagerMilitary(world, player.id);
+    }
+    if (activeManager && manager.autoMarket && world.tick % 90 === 0) {
+      managerAutoTrade(world, player.id);
     }
 
     if (settings.warlord.enabled) tickWarlord(world, player);
@@ -6014,6 +6216,9 @@ function aiTryBuild(world, ai, player, town, config, saveMode = false) {
   if (villagers >= 5 && count("lumberCamp") > 0 && count("mill") > 0 && count("warehouse") === 0) {
     plans.push({ kind: "warehouse", anchor: center, radius: 8 });
   }
+  if (age >= 1 && villagers >= 6 && count("warehouse") > 0 && count("market") === 0) {
+    plans.push({ kind: "market", anchor: center, radius: 12 });
+  }
   if (farming && count("farm") === 0) {
     plans.push({ kind: "farm", anchor: center, radius: 9 });
   }
@@ -6047,7 +6252,7 @@ function aiTryBuild(world, ai, player, town, config, saveMode = false) {
 
   for (const plan of plans) {
     // Копим на исследование: не тратим ресурсы на необязательные постройки.
-    if (saveMode && plan.kind !== "house") continue;
+    if (saveMode && plan.kind !== "house" && plan.kind !== "market") continue;
     if (!canAfford(world, ai.owner, BUILDING_DEFS[plan.kind]?.cost || {})) continue;
     let spot = null;
     if (plan.kind === "mine") {
@@ -6083,8 +6288,15 @@ function aiTryBuild(world, ai, player, town, config, saveMode = false) {
 }
 
 // Следующая цель исследований бота: сначала экономика и эпоха, затем бонусы.
+// Бот умеет ставить технологии в очередь (не больше двух ожидающих).
 function aiNextTech(world, ai, player) {
-  if (!player || player.research) return null;
+  if (!player) return null;
+  const pending = new Set();
+  if (player.research?.tech) pending.add(player.research.tech);
+  for (const tech of player.researchQueue || []) pending.add(tech);
+  if (pending.size >= 3) return null;
+  const ready = (tech) =>
+    Boolean(TECH_DEFS[tech]) && !player.techs?.[tech] && !pending.has(tech);
   const hasEconomy =
     world.buildings.some(
       (building) => building.owner === ai.owner && building.kind === "lumberCamp"
@@ -6100,26 +6312,29 @@ function aiNextTech(world, ai, player) {
         isBuildingComplete(building)
     );
   if ((player.age || 0) < 1) {
-    if (hasEconomy && !player.techs?.mining) return "mining";
-    if (hasEconomy && !player.techs?.farming) return "farming";
-    if (!player.techs?.castleAge && techRequirementsMet(world, ai.owner, "castleAge")) {
+    if (hasEconomy && ready("mining")) return "mining";
+    if (hasEconomy && ready("farming")) return "farming";
+    if (ready("castleAge") && techRequirementsMet(world, ai.owner, "castleAge")) {
       return "castleAge";
     }
     return null;
   }
-  if (complete("stable") && !player.techs?.knighthood) return "knighthood";
-  if (complete("lumberCamp") && !player.techs?.hardenedAxes) return "hardenedAxes";
-  if (complete("lumberCamp") && !player.techs?.sawmill) return "sawmill";
-  if (complete("mill") && !player.techs?.millstones) return "millstones";
-  if (complete("mill") && !player.techs?.cropRotation) return "cropRotation";
+  if (complete("stable") && ready("knighthood")) return "knighthood";
+  if (complete("lumberCamp") && ready("hardenedAxes")) return "hardenedAxes";
+  if (complete("lumberCamp") && ready("sawmill")) return "sawmill";
+  if (complete("lumberCamp") && ready("lumberGuild")) return "lumberGuild";
+  if (complete("mill") && ready("millstones")) return "millstones";
+  if (complete("mill") && ready("cropRotation")) return "cropRotation";
+  if (complete("mill") && ready("millDrive")) return "millDrive";
   return null;
 }
 
 function aiTryResearch(world, ai, player) {
+  if ((player.researchQueue?.length || 0) >= 2) return false;
   const tech = aiNextTech(world, ai, player);
   const def = tech ? TECH_DEFS[tech] : null;
   if (!def || player.techs?.[tech]) return false;
-  if (!techRequirementsMet(world, ai.owner, tech)) return false;
+  if (!techRequirementsMet(world, ai.owner, tech, true)) return false;
   if (!canAfford(world, ai.owner, def.cost)) return false;
   return queueResearch(world, ai.owner, tech);
 }
@@ -6157,24 +6372,7 @@ function nearestEnemyTarget(world, ai, from) {
 }
 
 function aiNextResourceType(world, owner, priorities, planned) {
-  const resources = getResources(world, owner) || {};
-  const targets = { food: 350, wood: 320, gold: 200, stone: 150, iron: 100 };
-  let best = null;
-  let bestScore = -Infinity;
-  for (const type of HELPER_RESOURCES) {
-    const hasNode = world.resourceNodes.some(
-      (node) =>
-        (node.infinite || node.amount > 0) && resourceTypeOfNode(node) === type
-    );
-    if (!hasNode) continue;
-    const shortage = Math.max(0, (targets[type] || 200) - (resources[type] || 0)) / (targets[type] || 200);
-    const score = (priorities[type] ?? 1) * (0.15 + shortage * 1.5) - (planned[type] || 0) * 0.24;
-    if (score > bestScore) {
-      bestScore = score;
-      best = type;
-    }
-  }
-  return best;
+  return plannedResourceType(world, owner, priorities, planned);
 }
 
 function rebalanceAIWorkers(world, ai, player, config) {
@@ -6232,6 +6430,229 @@ function rebalanceAIWorkers(world, ai, player, config) {
   }
 }
 
+const AI_DEFENSE_RADIUS = 10;
+
+// Ищет видимого врага рядом со своими зданиями/крестьянами; приоритет —
+// тот, кто уже атакует наши объекты.
+function aiFindThreat(world, ai, town) {
+  const ownUnits = world.units.filter(
+    (unit) => unit.team === ai.team && !unit.hidden
+  );
+  const ownBuildings = world.buildings.filter(
+    (building) => building.team === ai.team
+  );
+  const townTile = {
+    x: Math.round(town.tx + town.w / 2),
+    y: Math.round(town.ty + town.h / 2)
+  };
+  let best = null;
+  let bestScore = Infinity;
+  for (const enemy of world.units) {
+    if (enemy.team === ai.team) continue;
+    if (!UNIT_DEFS[enemy.type]?.military && enemy.task?.type !== "attack") {
+      continue;
+    }
+    if (!canTeamSeeUnit(world, enemy, ai.team)) continue;
+    const tile = unitTile(enemy);
+    let minDistance = Infinity;
+    for (const building of ownBuildings) {
+      minDistance = Math.min(
+        minDistance,
+        distanceToBuilding(tile.x, tile.y, building)
+      );
+      if (minDistance <= 1) break;
+    }
+    if (minDistance > 3) {
+      for (const unit of ownUnits) {
+        const other = unitTile(unit);
+        minDistance = Math.min(
+          minDistance,
+          Math.max(Math.abs(other.x - tile.x), Math.abs(other.y - tile.y))
+        );
+        if (minDistance <= 3) break;
+      }
+    }
+    if (minDistance > AI_DEFENSE_RADIUS) continue;
+    const attacked = enemyAttacksTeam(world, enemy, ai.team);
+    const townDistance = Math.max(
+      Math.abs(tile.x - townTile.x),
+      Math.abs(tile.y - townTile.y)
+    );
+    const score =
+      (attacked ? 0 : 25) + minDistance * 2 + Math.max(0, townDistance - 8);
+    if (!best || score < bestScore) {
+      best = enemy;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+function aiEnemyPowerNear(world, ai, threat) {
+  if (!threat) return 0;
+  const tile = unitTile(threat);
+  let power = 0;
+  for (const unit of world.units) {
+    if (unit.team === ai.team) continue;
+    if (!UNIT_DEFS[unit.type]?.military) continue;
+    if (!canTeamSeeUnit(world, unit, ai.team)) continue;
+    const other = unitTile(unit);
+    if (
+      Math.max(Math.abs(other.x - tile.x), Math.abs(other.y - tile.y)) <= 6
+    ) {
+      power += unitCombatPower(world, unit);
+    }
+  }
+  for (const building of world.buildings) {
+    if (
+      building.kind !== "tower" ||
+      !isBuildingComplete(building) ||
+      building.team === ai.team ||
+      building.team !== threat.team
+    ) {
+      continue;
+    }
+    const center = {
+      x: Math.round(building.tx + building.w / 2),
+      y: Math.round(building.ty + building.h / 2)
+    };
+    if (
+      Math.max(
+        Math.abs(center.x - tile.x),
+        Math.abs(center.y - tile.y)
+      ) <= 6
+    ) {
+      power += 160;
+    }
+  }
+  return power;
+}
+
+// Подбор состава армии под видимого противника: против лучников больше
+// ближнего боя, иначе — смесь ополчения и лучников.
+function aiBarracksCycle(world, ai, config) {
+  const enemies = world.units.filter(
+    (unit) =>
+      unit.team !== ai.team &&
+      UNIT_DEFS[unit.type]?.military &&
+      canTeamSeeUnit(world, unit, ai.team)
+  );
+  if (enemies.length >= 2) {
+    const ranged = enemies.filter(
+      (unit) => (UNIT_DEFS[unit.type]?.range || 1) > 1
+    ).length;
+    if (ranged * 2 >= enemies.length) {
+      return ["militia", "militia", "archer"];
+    }
+  }
+  return config.unitCycle;
+}
+
+// ИИ чинит повреждённые здания, если у них нет строителей.
+function aiRepairDamaged(world, ai) {
+  const damaged = world.buildings
+    .filter(
+      (building) =>
+        building.owner === ai.owner &&
+        isBuildingComplete(building) &&
+        building.hp < building.maxHp
+    )
+    .sort(
+      (first, second) =>
+        first.hp / first.maxHp - second.hp / second.maxHp ||
+        first.id - second.id
+    );
+  for (const building of damaged) {
+    const already = world.units.some(
+      (unit) =>
+        unit.owner === ai.owner &&
+        unit.task?.type === "build" &&
+        unit.task.buildingId === building.id
+    );
+    if (already) continue;
+    const builders = aiPickBuilders(
+      world,
+      ai.owner,
+      building.tx + Math.floor((building.w - 1) / 2),
+      building.ty + Math.floor((building.h - 1) / 2),
+      1
+    );
+    if (builders.length === 0) continue;
+    if (issueBuild(world, builders, building.id)) return true;
+  }
+  return false;
+}
+
+// ИИ пользуется рынком: продаёт явные излишки и покупает критичный дефицит.
+function aiTryTrade(world, ai, player) {
+  const market = world.buildings.find(
+    (building) =>
+      building.owner === ai.owner &&
+      building.kind === "market" &&
+      isBuildingComplete(building)
+  );
+  if (!market) return 0;
+  const resources = player.resources || {};
+  const needs = getResourceNeeds(world, ai.owner);
+  const gold = resources.gold || 0;
+
+  const surplus = HELPER_RESOURCES.map((type) => ({
+    type,
+    target: (needs.targets[type] || 0) + (needs.upcoming[type] || 0),
+    amount: resources[type] || 0
+  }))
+    .filter(
+      (entry) =>
+        entry.amount > Math.max(entry.target * 2, entry.target + 400) &&
+        getMarketPrice(world, ai.owner, entry.type)?.shift >= 0
+    )
+    .sort(
+      (first, second) =>
+        second.amount - second.target - (first.amount - first.target)
+    );
+  if (surplus.length > 0 && gold < 350) {
+    const entry = surplus[0];
+    const lots = Math.max(
+      1,
+      Math.min(
+        MARKET_MAX_LOTS,
+        Math.floor((entry.amount - entry.target * 1.5) / MARKET_LOT)
+      )
+    );
+    return tradeAtMarket(world, ai.owner, market.id, entry.type, "sell", lots)
+      ? 1
+      : 0;
+  }
+
+  const deficit = HELPER_RESOURCES.map((type) => ({
+    type,
+    need:
+      (needs.targets[type] || 0) +
+      (needs.upcoming[type] || 0) -
+      (resources[type] || 0)
+  }))
+    .filter((entry) => entry.need >= MARKET_LOT * 2)
+    .sort((first, second) => second.need - first.need);
+  if (deficit.length > 0 && gold >= 200) {
+    const entry = deficit[0];
+    const price = getMarketPrice(world, ai.owner, entry.type)?.buy || 0;
+    if (price > 0) {
+      const maxByGold = Math.floor((gold - 120) / price);
+      const lots = Math.min(
+        MARKET_MAX_LOTS,
+        Math.ceil(entry.need / MARKET_LOT),
+        maxByGold
+      );
+      if (lots >= 1 && gold >= price * lots + 100) {
+        return tradeAtMarket(world, ai.owner, market.id, entry.type, "buy", lots)
+          ? 1
+          : 0;
+      }
+    }
+  }
+  return 0;
+}
+
 function tickAI(world) {
   if (!Array.isArray(world.ai) || world.ai.length === 0 || world.result) return;
 
@@ -6283,7 +6704,7 @@ function tickAI(world) {
         if (unit.task) continue;
         const type = plannedResourceType(world, ai.owner, config.priorities, planned);
         if (!type) break;
-        const node = nearestResourceNode(world, unit, type);
+        const node = chooseGatherNode(world, unit, type, null, planned);
         if (!node) continue;
         if (issueGather(world, [unit.id], node.id)) {
           planned[type] = (planned[type] || 0) + 1;
@@ -6324,6 +6745,8 @@ function tickAI(world) {
     aiTryResearch(world, ai, player);
     const holdForTech = savingForTech && !player.research;
     aiTryBuild(world, ai, player, town, config, holdForTech);
+    aiRepairDamaged(world, ai);
+    aiTryTrade(world, ai, player);
 
     const army = world.units.filter(
       (unit) =>
@@ -6355,8 +6778,9 @@ function tickAI(world) {
         growingTowardAge ||
         (aiAge >= 1 && army.length + militaryQueued < config.armySize + 4 && canSpendOnArmy))
     ) {
-      for (let attempt = 0; attempt < config.unitCycle.length; attempt++) {
-        const type = config.unitCycle[ai.unitToggle % config.unitCycle.length];
+      const cycle = aiBarracksCycle(world, ai, config);
+      for (let attempt = 0; attempt < cycle.length; attempt++) {
+        const type = cycle[ai.unitToggle % cycle.length];
         ai.unitToggle++;
         if (queueUnit(world, barracks.id, type)) break;
       }
@@ -6376,11 +6800,73 @@ function tickAI(world) {
       }
     }
 
+    // Реакция на угрозу: если враг рядом со своими зданиями/крестьянами,
+    // стягиваем армию на защиту (или отходим к ратуше, если сил мало).
+    const threat = aiFindThreat(world, ai, town);
+    let retreating = false;
+    if (threat && army.length > 0) {
+      const threatTile = unitTile(threat);
+      const ownPower = army.reduce(
+        (sum, unit) => sum + unitCombatPower(world, unit),
+        0
+      );
+      const enemyPower = aiEnemyPowerNear(world, ai, threat);
+      const townTile = {
+        x: town.tx + Math.floor(town.w / 2),
+        y: town.ty + Math.floor(town.h / 2)
+      };
+      if (ownPower >= enemyPower * 0.8 || army.length >= 2) {
+        issueAttack(
+          world,
+          army.map((unit) => unit.id),
+          "unit",
+          threat.id
+        );
+      } else {
+        const anyNear = army.some((unit) => {
+          const tile = unitTile(unit);
+          return (
+            Math.max(
+              Math.abs(tile.x - threatTile.x),
+              Math.abs(tile.y - threatTile.y)
+            ) <= 2
+          );
+        });
+        if (!anyNear) {
+          issueMove(world, army.map((unit) => unit.id), townTile.x, townTile.y);
+        }
+      }
+      ai.attackTimer = Math.max(ai.attackTimer, 80);
+    }
+
+    // Потрёпанная армия отступает к ратуше вместо самоубийственного штурма.
+    const armyHp =
+      army.length > 0
+        ? army.reduce(
+            (sum, unit) =>
+              sum + Math.max(0, Math.min(1, (unit.hp || 0) / (unit.maxHp || 1))),
+            0
+          ) / army.length
+        : 1;
+    const anyAttacking = army.some((unit) => unit.task?.type === "attack");
+    if (anyAttacking && armyHp < 0.35) {
+      issueMove(
+        world,
+        army.map((unit) => unit.id),
+        town.tx + Math.floor(town.w / 2),
+        town.ty + Math.floor(town.h / 2)
+      );
+      ai.attackTimer = Math.max(ai.attackTimer, 120);
+      retreating = true;
+    }
+
     // До эпохи замков бот делает только один пробный набег, чтобы не терять
     // армию в постоянных атаках и успевать развиваться.
     const canAttack = aiAge >= 1 || (ai.attacks || 0) === 0;
     if (
       canAttack &&
+      !threat &&
+      !retreating &&
       world.tick >= ai.truceUntil &&
       army.length >= config.armySize &&
       ai.attackTimer <= 0
@@ -6390,14 +6876,55 @@ function tickAI(world) {
         y: town.ty + town.h / 2
       });
       if (target) {
-        issueAttack(
-          world,
-          army.map((unit) => unit.id),
-          target.kind,
-          target.entity.id
+        const ownPower = army.reduce(
+          (sum, unit) => sum + unitCombatPower(world, unit),
+          0
         );
-        ai.attacks = (ai.attacks || 0) + 1;
-        ai.attackTimer = config.attackCooldown;
+        const enemyPower = warlordEnemyStrength(
+          world,
+          ai.team,
+          target.entity,
+          target.kind
+        );
+        const targetTile =
+          target.kind === "unit"
+            ? unitTile(target.entity)
+            : {
+                x: Math.round(target.entity.tx + target.entity.w / 2),
+                y: Math.round(target.entity.ty + target.entity.h / 2)
+              };
+        const coveredByTowers =
+          target.kind === "building" &&
+          world.buildings.some((building) => {
+            if (
+              building.kind !== "tower" ||
+              !isBuildingComplete(building) ||
+              building.team === ai.team ||
+              building.team !== target.entity.team
+            ) {
+              return false;
+            }
+            const center = {
+              x: Math.round(building.tx + building.w / 2),
+              y: Math.round(building.ty + building.h / 2)
+            };
+            return (
+              Math.max(
+                Math.abs(center.x - targetTile.x),
+                Math.abs(center.y - targetTile.y)
+              ) <= 6
+            );
+          });
+        if (!(coveredByTowers && ownPower < enemyPower * 1.25)) {
+          issueAttack(
+            world,
+            army.map((unit) => unit.id),
+            target.kind,
+            target.entity.id
+          );
+          ai.attacks = (ai.attacks || 0) + 1;
+          ai.attackTimer = config.attackCooldown;
+        }
       }
     }
   }

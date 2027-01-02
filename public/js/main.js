@@ -1862,6 +1862,9 @@ function renderHelperMenus() {
       <label class="helper-toggle"><input type="checkbox" data-manager-toggle="autoMilitary" ${
         manager.autoMilitary ? "checked" : ""
       }>${t("helper.autoMilitary")}</label>
+      <label class="helper-toggle"><input type="checkbox" data-manager-toggle="autoMarket" ${
+        manager.autoMarket ? "checked" : ""
+      }>${t("helper.autoMarket")}</label>
       <p class="helper-note">${t("helper.priorities")}</p>
       <div class="helper-priorities">${priorities}</div>`;
   }
