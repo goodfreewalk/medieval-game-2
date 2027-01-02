@@ -168,6 +168,7 @@ export class OnlineMatch {
       researchQueue: Array.isArray(player.researchQueue)
         ? [...player.researchQueue]
         : [],
+      market: { ...(player.market || {}) },
       marketCooldown: player.marketCooldown || 0,
       age: player.age || 0,
       helpers: player.helpers

@@ -27,13 +27,49 @@ export const FOREST_RANGED_DAMAGE_MULTIPLIER = 0.5;
 export const MELEE_ATTACK_RANGE = 20;
 export const ENEMY_TOWN_BUILD_RADIUS = 16;
 export const MARKET_LOT = 10;
-export const MARKET_COOLDOWN_TICKS = 40;
+// Ожидание между сделками отменено (m76); константа оставлена для совместимости.
+export const MARKET_COOLDOWN_TICKS = 0;
+export const MARKET_MAX_LOTS = 9;
+export const MARKET_PRESSURE_MAX = 6;
+export const MARKET_DRIFT_INTERVAL = 200;
+export const MARKET_MAX_SHIFT = 1;
 export const MARKET_PRICES = Object.freeze({
   food: { sell: 2, buy: 4 },
   wood: { sell: 2, buy: 4 },
   stone: { sell: 3, buy: 5 },
   iron: { sell: 5, buy: 9 }
 });
+
+function createEmptyMarket() {
+  return { food: 0, wood: 0, stone: 0, iron: 0 };
+}
+
+function ensureMarket(player) {
+  if (!player) return createEmptyMarket();
+  if (!player.market || typeof player.market !== "object") {
+    player.market = createEmptyMarket();
+  }
+  for (const resource of Object.keys(MARKET_PRICES)) {
+    const value = Number(player.market[resource]);
+    player.market[resource] = Number.isFinite(value)
+      ? Math.max(-MARKET_PRESSURE_MAX, Math.min(MARKET_PRESSURE_MAX, Math.trunc(value)))
+      : 0;
+  }
+  return player.market;
+}
+
+// Текущая цена ресурса за один лот (MARKET_LOT единиц): спрос/предложение
+// сдвигают её на небольшую величину, а со временем цена возвращается к базовой.
+export function getMarketPrice(world, owner, resource) {
+  const base = MARKET_PRICES[resource];
+  if (!base) return null;
+  const player = getPlayer(world, owner);
+  const pressure = player ? ensureMarket(player)[resource] || 0 : 0;
+  const shift = Math.max(-MARKET_MAX_SHIFT, Math.min(MARKET_MAX_SHIFT, pressure));
+  const sell = Math.max(1, base.sell + shift);
+  const buy = Math.max(sell + 1, base.buy + shift);
+  return { resource, sell, buy, shift, pressure };
+}
 
 // Режим «Набеги»: один игрок или два союзника против трёх волн с краёв карты.
 export const RAID_OWNER = 100;
@@ -652,6 +688,7 @@ function createRaiderPlayer() {
     techs: Object.fromEntries(Object.keys(TECH_DEFS).map((tech) => [tech, false])),
     research: null,
     researchQueue: [],
+    market: createEmptyMarket(),
     marketCooldown: 0,
     age: 0,
     helpers: null
@@ -1064,6 +1101,7 @@ export function createDemoWorld(map, options = {}) {
       techs: Object.fromEntries(Object.keys(TECH_DEFS).map((tech) => [tech, false])),
       research: null,
       researchQueue: [],
+      market: createEmptyMarket(),
       marketCooldown: 0,
       age: 0,
       helpers: createHelperSettings()
@@ -1520,29 +1558,77 @@ export function queueResearch(world, owner, tech) {
   return true;
 }
 
-export function tradeAtMarket(world, owner, marketId, resource, direction) {
+export function tradeAtMarket(world, owner, marketId, resource, direction, lots = 1) {
   const player = getPlayer(world, owner);
   const market = buildingById(world, marketId);
   if (!player || !market || market.owner !== owner || market.kind !== "market") return null;
   if (!isBuildingComplete(market)) return null;
-  if ((player.marketCooldown || 0) > 0) return null;
 
-  const price = MARKET_PRICES[resource];
-  if (!price || (direction !== "buy" && direction !== "sell")) return null;
+  if (!MARKET_PRICES[resource]) return null;
+  if (direction !== "buy" && direction !== "sell") return null;
+  const rawLots = Number(lots ?? 1);
+  if (!Number.isInteger(rawLots)) return null;
+  const lotCount = rawLots;
+  if (lotCount < 1 || lotCount > MARKET_MAX_LOTS) return null;
+  const amount = MARKET_LOT * lotCount;
+  const price = getMarketPrice(world, owner, resource);
+  const marketState = ensureMarket(player);
 
   if (direction === "sell") {
-    if ((player.resources[resource] || 0) < MARKET_LOT) return null;
-    player.resources[resource] -= MARKET_LOT;
-    player.resources.gold = (player.resources.gold || 0) + price.sell;
-    player.marketCooldown = MARKET_COOLDOWN_TICKS;
-    return { resource, direction, amount: MARKET_LOT, gold: price.sell };
+    if ((player.resources[resource] || 0) < amount) return null;
+    const gold = price.sell * lotCount;
+    player.resources[resource] -= amount;
+    player.resources.gold = (player.resources.gold || 0) + gold;
+    marketState[resource] = Math.max(
+      -MARKET_PRESSURE_MAX,
+      (marketState[resource] || 0) - lotCount
+    );
+    const after = getMarketPrice(world, owner, resource);
+    return {
+      resource,
+      direction,
+      amount,
+      lots: lotCount,
+      gold,
+      price: price.sell,
+      nextSell: after.sell,
+      nextBuy: after.buy
+    };
   }
 
-  if ((player.resources.gold || 0) < price.buy) return null;
-  player.resources.gold -= price.buy;
-  player.resources[resource] = (player.resources[resource] || 0) + MARKET_LOT;
-  player.marketCooldown = MARKET_COOLDOWN_TICKS;
-  return { resource, direction, amount: MARKET_LOT, gold: price.buy };
+  if ((player.resources.gold || 0) < price.buy * lotCount) return null;
+  const gold = price.buy * lotCount;
+  player.resources.gold -= gold;
+  player.resources[resource] = (player.resources[resource] || 0) + amount;
+  marketState[resource] = Math.min(
+    MARKET_PRESSURE_MAX,
+    (marketState[resource] || 0) + lotCount
+  );
+  const after = getMarketPrice(world, owner, resource);
+  return {
+    resource,
+    direction,
+    amount,
+    lots: lotCount,
+    gold,
+    price: price.buy,
+    nextSell: after.sell,
+    nextBuy: after.buy
+  };
+}
+
+// Цена постепенно возвращается к базовой, если игрок давно не торговал.
+function tickMarket(world) {
+  if (world.tick <= 0 || world.tick % MARKET_DRIFT_INTERVAL !== 0) return;
+  for (const player of world.players) {
+    if (!player.market) continue;
+    const market = ensureMarket(player);
+    for (const resource of Object.keys(MARKET_PRICES)) {
+      const value = market[resource] || 0;
+      if (value > 0) market[resource] = value - 1;
+      else if (value < 0) market[resource] = value + 1;
+    }
+  }
 }
 
 export function transferResources(world, fromOwner, toOwner, amounts) {  const from = getPlayer(world, fromOwner);
@@ -7102,6 +7188,7 @@ export function tickWorld(world) {
   for (const player of world.players) {
     if ((player.marketCooldown || 0) > 0) player.marketCooldown -= 1;
   }
+  tickMarket(world);
 
   moveUnits(world);
   tickUnitTasks(world);
@@ -7162,12 +7249,16 @@ export function worldChecksum(world) {
     const techSignature = Object.keys(TECH_DEFS)
       .map((tech) => (player.techs?.[tech] ? 1 : 0))
       .join("");
+    const market = player.market || {};
+    const marketSignature = Object.keys(MARKET_PRICES)
+      .map((resource) => market[resource] || 0)
+      .join(",");
     parts.push(
       `p${player.id}:${player.team}:${player.color}:${player.resources.food}:${player.resources.wood}:${player.resources.gold}:${player.resources.stone}:${player.resources.iron}:${techSignature}:${player.research?.tech || "-"}:${player.research?.remaining || 0}:${
         Array.isArray(player.researchQueue) && player.researchQueue.length > 0
           ? player.researchQueue.join(",")
           : "-"
-      }:${player.allowAllyControl ? 1 : 0}:${player.marketCooldown || 0}:${player.age || 0}`
+      }:${player.allowAllyControl ? 1 : 0}:${player.marketCooldown || 0}:${marketSignature}:${player.age || 0}`
     );
   }
 

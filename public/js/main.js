@@ -48,6 +48,8 @@ import {
   HELPER_RESOURCES,
   MARKET_PRICES,
   MARKET_LOT,
+  MARKET_MAX_LOTS,
+  getMarketPrice,
   tradeAtMarket,
   getBuildingCost,
   techRequirementsMet,
@@ -201,6 +203,7 @@ let tickAccumulator = 0;
 let panelTimer = 0;
 let panelDirty = false;
 let lastPanelKey = null;
+let marketDraft = { resource: "food", direction: "sell", lots: 1 };
 
 const buildLine = document.getElementById("buildLine");
 const netDot = document.getElementById("netDot");
@@ -3312,8 +3315,62 @@ function button(action, data, label, cost, disabled, iconName = null) {
   return `<button class="cmd" ${attributes.join(" ")}>${iconMarkup}${label}${costLabel}</button>`;
 }
 
+// Кнопка найма с прогрессом, счётчиком очереди и красным крестиком отмены.
+function trainButtonHtml(unitType, unitDef, building, locked) {
+  const queue = building?.queue || [];
+  const items = queue.filter((item) => item.type === unitType);
+  const count = items.length;
+  const current = queue[0]?.type === unitType ? queue[0] : null;
+  const progress =
+    current && !locked
+      ? Math.max(0, Math.min(1, 1 - current.remaining / unitDef.trainTime))
+      : 0;
+  const label = locked
+    ? `${unitName(unitType)} — ${t("panel.requires", {
+        tech: techName(unitDef.requiresTech)
+      })}`
+    : unitName(unitType);
+  const iconName =
+    unitType === "archer" ? "bow" : unitType === "villager" ? "villager" : "sword";
+  const badge =
+    count > 0
+      ? `<span class="train-count" data-train-count="${unitType}">${count}</span>`
+      : "";
+  const progressBar =
+    count > 0
+      ? `<span class="train-progress"><i data-train-progress="${unitType}" style="width:${Math.round(
+          progress * 100
+        )}%"></i></span>`
+      : "";
+  const cancel =
+    count > 0
+      ? `<button type="button" class="train-cancel" data-cancel-unit="${unitType}" title="${t(
+          "queue.cancelOne"
+        )}" aria-label="${t("queue.cancelOne")}">${icon("x", 12)}</button>`
+      : "";
+  return `<span class="train-slot">
+    <button class="cmd train-btn${
+      count > 0 ? " has-queue" : ""
+    }" data-action="train" data-unit="${unitType}" ${
+      locked ? "disabled" : ""
+    }>${icon(iconName)}<span class="train-label">${label}</span><small>${formatCost(
+      unitDef.cost
+    )}</small>${badge}${progressBar}</button>${cancel}
+  </span>`;
+}
+
 function getLocalPlayer() {
   return world.players.find((player) => player.id === localSeat) || null;
+}
+
+function marketDraftState() {
+  if (!MARKET_PRICES[marketDraft.resource]) marketDraft.resource = "food";
+  if (marketDraft.direction !== "buy" && marketDraft.direction !== "sell") {
+    marketDraft.direction = "sell";
+  }
+  const lots = Math.floor(Number(marketDraft.lots) || 1);
+  marketDraft.lots = Math.max(1, Math.min(MARKET_MAX_LOTS, lots));
+  return marketDraft;
 }
 
 function isBuildLocked(kind, owner = localSeat) {
@@ -3327,18 +3384,23 @@ function panelKey() {
   const building = getSelectedBuilding();
   const selectedEnemy = getSelectedEnemyUnit();
   const buildingResource = buildingResourceInfo(building);
+  const localPlayer = getLocalPlayer();
   const market =
     building?.kind === "market"
       ? {
-          cooldown: getLocalPlayer()?.marketCooldown || 0,
-          resources: getResources(world, localSeat)
+          resources: getResources(world, localSeat),
+          market: localPlayer?.market || null,
+          draft: `${marketDraft.resource}:${marketDraft.direction}:${marketDraft.lots}`
         }
       : null;
+  const selectedSorted = [...selected].sort((first, second) => first - second);
   return JSON.stringify({
-    units: [...selected].sort((first, second) => first - second),
-    manual: [...selected]
-      .sort((first, second) => first - second)
+    units: selectedSorted,
+    manual: selectedSorted
       .map((id) => (world.units.find((unit) => unit.id === id)?.manual ? 1 : 0))
+      .join(""),
+    defend: selectedSorted
+      .map((id) => (world.units.find((unit) => unit.id === id)?.defendOrder ? 1 : 0))
       .join(""),
     building: selectedBuildingId,
     enemyUnit: selectedEnemy
@@ -3655,61 +3717,13 @@ function renderCommandPanel() {
         html += `<div class="panel-note">${t("panel.queueAfter")}</div>`;
       }
     } else if (def.trains?.length) {
-      if (own && building.queue.length > 0) {
-        const groups = new Map();
-        for (const item of building.queue) {
-          if (!groups.has(item.type)) {
-            groups.set(item.type, { type: item.type, count: 0 });
-          }
-          groups.get(item.type).count += 1;
-        }
-        const currentType = building.queue[0]?.type;
-        html += `<div class="queue">`;
-        for (const group of groups.values()) {
-          const unitDef = UNIT_DEFS[group.type];
-          const current = currentType === group.type ? building.queue[0] : null;
-          const progress = current
-            ? Math.max(0, Math.min(1, 1 - current.remaining / unitDef.trainTime))
-            : 0;
-          html += `<button class="queue-item queue-group" data-cancel-unit="${group.type}" title="${t(
-            "queue.cancel"
-          )}">
-            ${icon(group.type === "archer" ? "bow" : group.type === "villager" ? "villager" : "sword")}
-            <span class="queue-name" data-queue-name="${group.type}">${unitName(group.type)}</span>
-            <span class="queue-state" data-queue-state="${group.type}">${
-              current
-                ? t("queue.seconds", {
-                    seconds: Math.ceil((current.remaining * TICK_MS) / 1000)
-                  })
-                : t("queue.waiting")
-            }</span>
-            <span class="queue-bar"><i data-queue-progress="${group.type}" style="width:${
-              Math.round(progress * 100)
-            }%"></i></span>
-            <span class="queue-count" data-queue-count="${group.type}">×${group.count}</span>
-          </button>`;
-        }
-        html += `</div>`;
-      }
       html += `<div class="panel-buttons">`;
       for (const unitType of def.trains) {
         const unitDef = UNIT_DEFS[unitType];
         const locked = Boolean(
           unitDef.requiresTech && !hasTech(world, localSeat, unitDef.requiresTech)
         );
-        const label = locked
-          ? `${unitName(unitType)} — ${t("panel.requires", {
-              tech: techName(unitDef.requiresTech)
-            })}`
-          : unitName(unitType);
-        html += button(
-          "train",
-          { unit: unitType },
-          label,
-          unitDef.cost,
-          locked,
-          unitType === "archer" ? "bow" : unitType === "villager" ? "villager" : "sword"
-        );
+        html += trainButtonHtml(unitType, unitDef, building, locked);
       }
       html += `</div>`;
       if (building.kind === "stable" && own) {
@@ -3717,27 +3731,74 @@ function renderCommandPanel() {
       }
     } else if (building.kind === "market") {
       if (own) {
-        const cooldown = player?.marketCooldown || 0;
-        const gold = getResources(world, localSeat)?.gold || 0;
-        html += `<div class="market-grid">`;
-        for (const [resource, price] of Object.entries(MARKET_PRICES)) {
-          const have = getResources(world, localSeat)?.[resource] || 0;
-          html += `<div class="market-row">
-            <b>${resourceName(resource)}</b>
-            <button class="cmd" data-action="trade" data-trade-resource="${resource}" data-trade-direction="sell" ${
-              cooldown > 0 || have < MARKET_LOT ? "disabled" : ""
-            }>${t("market.sell", { amount: MARKET_LOT, gold: price.sell })}</button>
-            <button class="cmd" data-action="trade" data-trade-resource="${resource}" data-trade-direction="buy" ${
-              cooldown > 0 || gold < price.buy ? "disabled" : ""
-            }>${t("market.buy", { amount: MARKET_LOT, gold: price.buy })}</button>
-          </div>`;
-        }
+        const draft = marketDraftState();
+        const resources = getResources(world, localSeat) || {};
+        const price = getMarketPrice(world, localSeat, draft.resource) || {
+          sell: 0,
+          buy: 0
+        };
+        const amount = MARKET_LOT * draft.lots;
+        const gold =
+          (draft.direction === "sell" ? price.sell : price.buy) * draft.lots;
+        const tabs = Object.keys(MARKET_PRICES)
+          .map((resource) => {
+            const tabPrice = getMarketPrice(world, localSeat, resource) || {
+              sell: 0,
+              buy: 0
+            };
+            return `<button type="button" class="cmd market-tab ${
+              draft.resource === resource ? "is-active" : ""
+            }" data-market-resource="${resource}">${icon(
+              resource,
+              14
+            )} ${resourceName(resource)} <small>${tabPrice.sell}/${tabPrice.buy}</small></button>`;
+          })
+          .join("");
+        const canTrade =
+          draft.direction === "sell"
+            ? (resources[draft.resource] || 0) >= amount
+            : (resources.gold || 0) >= gold;
+        html += `<div class="market-tabs">${tabs}</div>`;
+        html += `<div class="market-deal">`;
+        html += `<div class="market-directions">
+          <button type="button" class="cmd ${
+            draft.direction === "sell" ? "is-active" : ""
+          }" data-market-direction="sell">${t("market.directionSell")}</button>
+          <button type="button" class="cmd ${
+            draft.direction === "buy" ? "is-active" : ""
+          }" data-market-direction="buy">${t("market.directionBuy")}</button>
+        </div>`;
+        html += `<div class="market-price" data-market-price>${t(
+          "market.priceInfo",
+          { sell: price.sell, buy: price.buy, lot: MARKET_LOT }
+        )}</div>`;
+        html += `<div class="market-qty-row">
+          <button type="button" class="cmd market-step" data-market-lots-delta="-1" ${
+            draft.lots <= 1 ? "disabled" : ""
+          } aria-label="${t("helper.organizerLess")}">−</button>
+          <span class="market-qty-value"><b data-market-lots>${
+            draft.lots
+          }</b> × ${MARKET_LOT} = ${amount} ${resourceName(draft.resource)}</span>
+          <button type="button" class="cmd market-step" data-market-lots-delta="1" ${
+            draft.lots >= MARKET_MAX_LOTS ? "disabled" : ""
+          } aria-label="${t("helper.organizerMore")}">+</button>
+        </div>`;
+        html += `<div class="panel-note" data-market-info>${t(
+          draft.direction === "sell" ? "market.sellInfo" : "market.buyInfo",
+          {
+            amount,
+            resource: resourceName(draft.resource),
+            gold
+          }
+        )}</div>`;
+        html += `<div class="panel-buttons"><button class="cmd market-confirm" data-action="trade" data-trade-resource="${
+          draft.resource
+        }" data-trade-direction="${draft.direction}" data-trade-lots="${
+          draft.lots
+        }" ${canTrade ? "" : "disabled"}>${icon("gold")} ${t(
+          "market.confirm"
+        )}</button></div>`;
         html += `</div>`;
-        if (cooldown > 0) {
-          html += `<div class="panel-note">${t("market.cooldown", {
-            seconds: Math.ceil((cooldown * TICK_MS) / 1000)
-          })}</div>`;
-        }
       }
     } else if (building.kind === "lumberCamp" || building.kind === "mill") {
       if (own) html += researchSectionHtml(building.kind);
@@ -3865,8 +3926,14 @@ function renderCommandPanel() {
       )}</button>`;
     }
     if (canDefendSelected) {
+      const ownMilitarySelected = ownSelectedUnits.filter(
+        (unit) => UNIT_DEFS[unit.type]?.military
+      );
+      const allDefending =
+        ownMilitarySelected.length > 0 &&
+        ownMilitarySelected.every((unit) => Boolean(unit.defendOrder));
       html += `<button class="cmd ${
-        defendTargeting ? "is-active" : ""
+        defendTargeting || allDefending ? "is-active" : ""
       }" data-action="defend">${icon("shield")} ${t("panel.defend")}</button>`;
     }
     html += `</div>`;
@@ -3995,34 +4062,21 @@ function refreshCommandPanel() {
   }
 
   if (building?.queue?.length) {
-    const currentType = building.queue[0]?.type;
-    for (const element of commandPanel.querySelectorAll("[data-queue-count]")) {
-      const type = element.dataset.queueCount;
+    const current = building.queue[0];
+    const currentType = current?.type;
+    for (const element of commandPanel.querySelectorAll("[data-train-count]")) {
+      const type = element.dataset.trainCount;
       const items = building.queue.filter((item) => item.type === type);
-      element.textContent = `×${items.length}`;
-      if (items.length === 0) continue;
-
-      const stateElement = commandPanel.querySelector(`[data-queue-state="${type}"]`);
-      if (stateElement) {
-        stateElement.textContent =
-          currentType === type
-            ? t("queue.seconds", {
-                seconds: Math.ceil((items[0].remaining * TICK_MS) / 1000)
-              })
-            : t("queue.waiting");
-      }
-
-      const progressElement = commandPanel.querySelector(
-        `[data-queue-progress="${type}"]`
-      );
-      if (progressElement) {
-        const unitDef = UNIT_DEFS[type];
-        const progress =
-          currentType === type
-            ? Math.max(0, Math.min(1, 1 - items[0].remaining / unitDef.trainTime))
-            : 0;
-        progressElement.style.width = `${Math.round(progress * 100)}%`;
-      }
+      element.textContent = String(items.length);
+    }
+    for (const element of commandPanel.querySelectorAll("[data-train-progress]")) {
+      const type = element.dataset.trainProgress;
+      const unitDef = UNIT_DEFS[type];
+      const progress =
+        currentType === type && unitDef
+          ? Math.max(0, Math.min(1, 1 - current.remaining / unitDef.trainTime))
+          : 0;
+      element.style.width = `${Math.round(progress * 100)}%`;
     }
   }
 }
@@ -4034,8 +4088,31 @@ function syncCommandPanel() {
 
 commandPanel.addEventListener("click", (event) => {
   if (isSpectator) return;
-  const target = event.target.closest("button[data-action], button[data-cancel-unit]");
+  const target = event.target.closest(
+    "button[data-action], button[data-cancel-unit], button[data-market-resource], button[data-market-direction], button[data-market-lots-delta]"
+  );
   if (!target || target.disabled) return;
+
+  if (target.dataset.marketResource) {
+    marketDraftState().resource = target.dataset.marketResource;
+    syncCommandPanel();
+    return;
+  }
+  if (target.dataset.marketDirection) {
+    const direction = target.dataset.marketDirection;
+    if (direction === "buy" || direction === "sell") {
+      marketDraftState().direction = direction;
+      syncCommandPanel();
+    }
+    return;
+  }
+  if (target.dataset.marketLotsDelta) {
+    const draft = marketDraftState();
+    const delta = Number(target.dataset.marketLotsDelta) || 0;
+    draft.lots = Math.max(1, Math.min(MARKET_MAX_LOTS, draft.lots + delta));
+    syncCommandPanel();
+    return;
+  }
 
   if (target.dataset.cancelUnit) {
     if (!selectedBuildingId) return;
@@ -4192,22 +4269,41 @@ commandPanel.addEventListener("click", (event) => {
     return;
   }
 
-  if (target.dataset.tradeResource) {
-    const resource = target.dataset.tradeResource;
-    const direction = target.dataset.tradeDirection;
-    if (!selectedBuildingId) return;
+  if (action === "trade" && selectedBuildingId) {
+    const draft = marketDraftState();
+    const resource = target.dataset.tradeResource || draft.resource;
+    const direction = target.dataset.tradeDirection || draft.direction;
+    const lots = Math.max(
+      1,
+      Math.min(
+        MARKET_MAX_LOTS,
+        Math.floor(Number(target.dataset.tradeLots || draft.lots) || 1)
+      )
+    );
     if (mode === "online") {
-      sendOnlineCommand({
-        action: "trade",
-        marketId: selectedBuildingId,
-        resource,
-        direction
-      });
-    } else {
-      const result = tradeAtMarket(world, localSeat, selectedBuildingId, resource, direction);
-      if (result) showToast(t("market.traded"));
-      syncCommandPanel();
+      if (
+        !sendOnlineCommand({
+          action: "trade",
+          marketId: selectedBuildingId,
+          resource,
+          direction,
+          lots
+        })
+      ) {
+        showToast(t("toast.noConnection"));
+      }
+      return;
     }
+    const result = tradeAtMarket(
+      world,
+      localSeat,
+      selectedBuildingId,
+      resource,
+      direction,
+      lots
+    );
+    if (result) showToast(t("market.traded"));
+    syncCommandPanel();
     return;
   }
 

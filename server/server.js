@@ -129,7 +129,8 @@ function serializeWorld(world) {
       research: player.research ? { ...player.research } : null,
       researchQueue: Array.isArray(player.researchQueue)
         ? [...player.researchQueue]
-        : []
+        : [],
+      market: { food: 0, wood: 0, stone: 0, iron: 0, ...(player.market || {}) }
     })),
     deposits: world.deposits || [],
     effects: world.effects.map((effect) => ({ ...effect })),
@@ -180,7 +181,8 @@ function deserializeWorld(data) {
       research: player.research ? { ...player.research } : null,
       researchQueue: Array.isArray(player.researchQueue)
         ? [...player.researchQueue]
-        : []
+        : [],
+      market: { food: 0, wood: 0, stone: 0, iron: 0, ...(player.market || {}) }
     })),
     effects: data.effects ? data.effects.map((effect) => ({ ...effect })) : [],
     ai: Array.isArray(data.ai) ? data.ai.map((ai) => ({ ...ai })) : null,
@@ -673,6 +675,7 @@ function snapshotMessage(room, fullResources = false) {
       researchQueue: Array.isArray(player.researchQueue)
         ? [...player.researchQueue]
         : [],
+      market: { food: 0, wood: 0, stone: 0, iron: 0, ...(player.market || {}) },
       marketCooldown: player.marketCooldown || 0,
       age: player.age || 0,
       helpers: player.bot ? player.helpers || null : ensureHelpers(player)
@@ -1459,7 +1462,8 @@ function applyCommand(room, player, command) {
       player.slot,
       Number(command.marketId),
       command.resource,
-      command.direction
+      command.direction,
+      command.lots
     );
     if (result) {
       send(player.ws, {

@@ -6,6 +6,8 @@ import {
   placeBuilding,
   queueResearch,
   tradeAtMarket,
+  getMarketPrice,
+  cancelQueueUnit,
   resourceGatherBonus,
   getResources,
   hasTech,
@@ -169,9 +171,10 @@ test("нельзя удалить чужого юнита", () => {
   assert.ok(world.units.includes(enemy));
 });
 
-test("рынок продаёт и покупает ресурсы с задержкой", () => {  const world = freshWorld();
+test("рынок продаёт и покупает ресурсы без задержки между сделками", () => {
+  const world = freshWorld();
   const player = world.players[0];
-  player.resources.gold = 100;
+  player.resources = { food: 500, wood: 500, gold: 100, stone: 500, iron: 0 };
   world.buildings.push({
     id: 99,
     kind: "market",
@@ -194,14 +197,17 @@ test("рынок продаёт и покупает ресурсы с задер
   assert.ok(sold);
   assert.equal(player.resources.food, beforeFood - MARKET_LOT);
   assert.equal(player.resources.gold, beforeGold + 2);
+  assert.equal(sold.gold, 2);
   assert.equal(player.marketCooldown, MARKET_COOLDOWN_TICKS);
-  assert.equal(tradeAtMarket(world, 0, 99, "wood", "sell"), null);
+  // Ожидания между сделками больше нет — вторая сделка сразу проходит.
+  const soldWood = tradeAtMarket(world, 0, 99, "wood", "sell");
+  assert.ok(soldWood);
+  assert.equal(soldWood.gold, 2);
 
-  player.marketCooldown = 0;
   const beforeIron = player.resources.iron;
   const bought = tradeAtMarket(world, 0, 99, "iron", "buy");
   assert.ok(bought);
   assert.equal(player.resources.iron, beforeIron + MARKET_LOT);
-  assert.equal(getResources(world, 0).gold, beforeGold + 2 - 9);
+  assert.equal(getResources(world, 0).gold, beforeGold + 2 + 2 - 9);
   assert.equal(hasTech(world, 0, "sawmill"), false);
 });
