@@ -9,7 +9,8 @@ import {
   RAID_WAVE_PLAN,
   RAID_WARNING_TICKS,
   canTeamSeeUnit,
-  isUnitInForest
+  isUnitInForest,
+  towerSpacingRadius
 } from "./shared/world.js";
 import { getArt, getArtBox, getMask, requestArt, requestMask } from "./art.js";
 import { GLSceneRenderer } from "./gl-scene.js";
@@ -1567,6 +1568,41 @@ function drawBuildingSelection(ctx, building, offsetX) {
   polygon(ctx, [top, right, bottom, left], null, "rgba(255, 224, 138, 0.95)");
 }
 
+// Радиусы выбранной башни: зелёный — минимальное расстояние до других
+// башен, красный — радиус атаки. Круг в плоскости тайлов проецируется в
+// изометрический эллипс.
+function drawTowerRadii(ctx, world, building, offsetX, zoom) {
+  if (!building || building.kind !== "tower") return;
+  const def = BUILDING_DEFS.tower;
+  const center = pointAt(
+    building.tx + building.w / 2,
+    building.ty + building.h / 2,
+    offsetX
+  );
+  const ring = (radius, stroke, fill) => {
+    if (!(radius > 0)) return;
+    const rx = (radius * TILE_W) / Math.SQRT2;
+    const ry = (radius * TILE_H) / Math.SQRT2;
+    ctx.beginPath();
+    ctx.ellipse(center.x, center.y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 2 / zoom;
+    ctx.stroke();
+  };
+  ring(
+    towerSpacingRadius(world),
+    "rgba(105, 215, 105, 0.85)",
+    "rgba(105, 215, 105, 0.07)"
+  );
+  ring(
+    def.range || 5,
+    "rgba(238, 82, 66, 0.9)",
+    "rgba(238, 82, 66, 0.08)"
+  );
+}
+
 function drawPlacementGhost(ctx, placement, offsetX, zoom) {
   const fill = placement.valid
     ? "rgba(120, 220, 120, 0.3)"
@@ -2592,7 +2628,10 @@ export class WorldRenderer {
 
     if (state.selectedBuildingId) {
       const building = this.world.buildings.find((item) => item.id === state.selectedBuildingId);
-      if (building) drawBuildingSelection(ctx, building, this.offsetX);
+      if (building) {
+        drawBuildingSelection(ctx, building, this.offsetX);
+        drawTowerRadii(ctx, this.world, building, this.offsetX, zoom);
+      }
     }
 
     if (state.placement) {
@@ -2900,7 +2939,10 @@ export class WorldRenderer {
       const building = this.world.buildings.find(
         (item) => item.id === state.selectedBuildingId
       );
-      if (building) addBuildingSelectionShapes(uiBatch, building, this.offsetX);
+      if (building) {
+        addBuildingSelectionShapes(uiBatch, building, this.offsetX);
+        addTowerRadiiShapes(uiBatch, this.world, building, this.offsetX, zoom);
+      }
     }
     if (state.placement) {
       addPlacementGhostShapes(uiBatch, state.placement, this.offsetX, zoom);
@@ -3694,6 +3736,33 @@ function addBuildingSelectionShapes(batch, building, offsetX) {
     2,
     "rgba(255, 224, 138, 0.95)",
     true
+  );
+}
+
+function addTowerRadiiShapes(batch, world, building, offsetX, zoom) {
+  if (!building || building.kind !== "tower") return;
+  const def = BUILDING_DEFS.tower;
+  const center = pointAt(
+    building.tx + building.w / 2,
+    building.ty + building.h / 2,
+    offsetX
+  );
+  const ring = (radius, stroke, fill) => {
+    if (!(radius > 0)) return;
+    const rx = (radius * TILE_W) / Math.SQRT2;
+    const ry = (radius * TILE_H) / Math.SQRT2;
+    batch.ellipseFill(center.x, center.y, rx, ry, fill, 48);
+    batch.ellipseStroke(center.x, center.y, rx, ry, 2 / zoom, stroke, 48);
+  };
+  ring(
+    towerSpacingRadius(world),
+    "rgba(105, 215, 105, 0.85)",
+    "rgba(105, 215, 105, 0.07)"
+  );
+  ring(
+    def.range || 5,
+    "rgba(238, 82, 66, 0.9)",
+    "rgba(238, 82, 66, 0.08)"
   );
 }
 

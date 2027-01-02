@@ -560,6 +560,12 @@ h1 {
   color: #c8bd9f;
 }
 
+.tech-bonuses {
+  margin-top: 5px;
+  color: #c0d49a;
+  line-height: 1.35;
+}
+
 .train-slot {
   position: relative;
   display: inline-flex;

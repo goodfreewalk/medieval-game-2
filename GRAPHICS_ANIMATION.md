@@ -47,7 +47,7 @@
 - `public/js/art.js` — ленивая загрузка спрайтов/листов (`requestArt`, `requestMask`,
   `getMask`, `img.decode()` до отдачи в рендер), поддерживает `ext` (`webp`/`png`);
   `getArtUrl(key)` отдаёт URL исходника по `meta.json` без декодирования.
-- `public/js/build.js` — версия сборки (сейчас `2027.01.02-m76`, тест).
+- `public/js/build.js` — версия сборки (сейчас `2027.01.02-m77`, тест).
 - `public/js/quality.js` — уровни графики (Низкое/Среднее/Высокое/Авто):
   `maxTextureSide`, `dprCap`, `textureBudgetMB` и автоопределение по памяти/ядрам.
 - `public/js/texture-worker.js` — Worker для фонового скачивания/декодирования/
@@ -401,6 +401,12 @@ powershell -NoProfile -Command "[Console]::OutputEncoding=[System.Text.Encoding]
   `resize()` ограничивает DPR значением уровня. Затронуты также отклик кнопок
   найма/военачальника (оптимистичное локальное применение) и реконнект без
   перезагрузки terrain (см. `FEEDBACK.md`, m67).
+- m77: при выделении башни на земле рисуются два изометрических кольца
+  (`drawTowerRadii` в 2D и `addTowerRadiiShapes` в WebGL): красное — радиус
+  атаки (`BUILDING_DEFS.tower.range = 5`), зелёное — радиус минимального
+  расстояния до других башен (`towerSpacingRadius`: 8 клеток, в «Набегах» 2).
+  Круг радиуса r в плоскости тайлов проецируется в эллипс с полуосями
+  `r * TILE_W / √2` и `r * TILE_H / √2`.
 
 Возможные дальнейшие шаги / известные ограничения:
 - Стилевой разрыв: низкополигональная гранёная лошадь Quaternius на фоне

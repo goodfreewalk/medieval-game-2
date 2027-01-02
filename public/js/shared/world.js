@@ -29,7 +29,12 @@ export const ENEMY_TOWN_BUILD_RADIUS = 16;
 export const MARKET_LOT = 10;
 // Ожидание между сделками отменено (m76); константа оставлена для совместимости.
 export const MARKET_COOLDOWN_TICKS = 0;
-export const MARKET_MAX_LOTS = 9;
+export const MARKET_MAX_LOTS = 10;
+// Минимальное расстояние между башнями в обычной игре (в клетках).
+export const TOWER_MIN_DISTANCE = 8;
+export function towerSpacingRadius(world) {
+  return world?.mode === "raids" ? 2 : TOWER_MIN_DISTANCE;
+}
 export const MARKET_PRESSURE_MAX = 6;
 export const MARKET_DRIFT_INTERVAL = 200;
 export const MARKET_MAX_SHIFT = 1;
@@ -1766,7 +1771,7 @@ function respectsTowerSpacing(world, tx, ty, def) {
       ty - (building.ty + building.h - 1),
       0
     );
-    if (Math.max(dx, dy) < 8) return false;
+    if (Math.max(dx, dy) < TOWER_MIN_DISTANCE) return false;
   }
   return true;
 }

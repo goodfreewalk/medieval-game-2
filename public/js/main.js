@@ -50,6 +50,7 @@ import {
   MARKET_LOT,
   MARKET_MAX_LOTS,
   getMarketPrice,
+  towerSpacingRadius,
   tradeAtMarket,
   getBuildingCost,
   techRequirementsMet,
@@ -3456,6 +3457,23 @@ function researchButton(tech, techDef, label, disabled, order) {
   }>${parts.join("")}</button>`;
 }
 
+// Бонусы уже изученных технологий для меню здания (после первой изученной).
+function researchedTechBonusesHtml(buildingKind) {
+  const player = getLocalPlayer();
+  if (!player) return "";
+  const learned = Object.entries(TECH_DEFS).filter(
+    ([tech, def]) =>
+      def.building === buildingKind && Boolean(player.techs?.[tech])
+  );
+  if (learned.length === 0) return "";
+  const lines = learned
+    .map(([tech]) => `${techName(tech)}: ${t(`tech.${tech}.desc`)}`)
+    .join(" · ");
+  return `<div class="panel-note tech-bonuses" data-tech-bonuses>${t(
+    "panel.techBonuses"
+  )} ${escapeHtml(lines)}</div>`;
+}
+
 function researchSectionHtml(buildingKind) {
   const player = getLocalPlayer();
   if (!player) return "";
@@ -3487,6 +3505,9 @@ function researchSectionHtml(buildingKind) {
       tech: techName(player.research.tech),
       seconds: Math.ceil((player.research.remaining * TICK_MS) / 1000)
     })}</div>`;
+  }
+  if (buildingKind === "lumberCamp" || buildingKind === "mill") {
+    html += researchedTechBonusesHtml(buildingKind);
   }
   return html;
 }
@@ -3645,6 +3666,13 @@ function renderCommandPanel() {
     if (building.kind === "house") {
       html += `<div class="panel-note" data-house-cap>${t("panel.houseCap", {
         n: BUILDING_DEFS.house.pop
+      })}</div>`;
+    }
+    if (building.kind === "tower") {
+      const towerDef = BUILDING_DEFS.tower;
+      html += `<div class="panel-note" data-tower-info>${t("panel.towerInfo", {
+        attack: towerDef.attack,
+        distance: towerSpacingRadius(world)
       })}</div>`;
     }
 
@@ -3811,6 +3839,7 @@ function renderCommandPanel() {
       }</div>`;
     } else if (building.kind === "farm") {
       html += `<div class="panel-note">${t("panel.farm")}</div>`;
+      if (own) html += researchedTechBonusesHtml("mill");
     } else {
       html += `<div class="panel-note">${
         building.kind === "warehouse" ? t("panel.warehouse") : t("panel.buildingReady")
